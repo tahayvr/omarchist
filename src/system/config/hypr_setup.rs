@@ -148,7 +148,7 @@ fn ensure_omarchist_lua_stub() -> Result<bool> {
     if !dir.exists() {
         return Err(Error::UnknownDirectory("Hyprland config"));
     }
-    manager::write_omarchist_lua(&manager::saved_overrides())
+    manager::regenerate_omarchist_lua()
 }
 
 /// The user's `~/.config/hypr/hyprland.lua`.

@@ -46,5 +46,5 @@ pub fn save_overrides(overrides: &KeybindOverrides) -> Result<bool> {
         .map_err(|e| Error::json("Failed to serialize keybinds", e))?;
     write_atomic(&path, content, "keybinds.json")?;
 
-    manager::write_omarchist_lua(&manager::saved_overrides())
+    manager::regenerate_omarchist_lua()
 }

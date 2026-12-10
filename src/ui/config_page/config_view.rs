@@ -17,11 +17,11 @@ use std::time::{Duration, Instant};
 
 use gpui::*;
 use gpui_component::{
-    ActiveTheme, Disableable as _, Icon, IndexPath, Sizable as _,
+    ActiveTheme, Disableable as _, Icon, IndexPath, Sizable as _, WindowExt,
     button::{Button, ButtonVariants as _},
     group_box::{GroupBox, GroupBoxVariant, GroupBoxVariants},
     h_flex,
-    input::{InputEvent, InputState, NumberInput},
+    input::{Input, InputEvent, InputState, NumberInput},
     menu::{DropdownMenu, PopupMenuItem},
     scroll::ScrollableElement as _,
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
@@ -43,6 +43,7 @@ use crate::ui::config_page::pages::{
 use crate::ui::explain::{explain, explained_label};
 use crate::ui::focus::{self, FocusSection, FocusableSwitch};
 use crate::ui::heading;
+use crate::ui::notify;
 use crate::ui::palette::{self, Area};
 use crate::ui::text::selectable;
 use crate::ui::toolbar;
@@ -553,6 +554,12 @@ impl ConfigView {
     fn item_value(&self, item: &ItemDef) -> Option<Value> {
         match &item.source {
             Source::Hyprland(path) => self.config_manager.borrow().value(path),
+            Source::CursorSize => Some(Value::String(
+                self.config_manager
+                    .borrow()
+                    .cursor_size()
+                    .map_or_else(|| "default".into(), |size| size.to_string()),
+            )),
             Source::Omarchy(_) | Source::None => self.omarchy.values.get(item.id).cloned(),
         }
     }
@@ -619,6 +626,16 @@ impl ConfigView {
     fn write_item(&mut self, item: &'static ItemDef, value: Value, cx: &mut Context<Self>) {
         match &item.source {
             Source::Hyprland(path) => self.set_hyprland(path, value, cx),
+            Source::CursorSize => match value.as_str().unwrap_or_default() {
+                "default" => self.set_cursor_size(None, cx),
+                size => {
+                    if let Ok(size) = size.parse::<u16>()
+                        && manager::valid_cursor_size(size)
+                    {
+                        self.set_cursor_size(Some(size), cx);
+                    }
+                }
+            },
             Source::Omarchy(backing) => {
                 // Optimistic: the control shows the choice at once and the
                 // read-back after the write corrects it if Omarchy disagreed.
@@ -745,6 +762,71 @@ impl ConfigView {
     fn set_hyprland(&mut self, path: &str, value: Value, cx: &mut Context<Self>) {
         self.config_manager.borrow_mut().set_value(path, value);
         self.persist(cx);
+    }
+
+    fn set_cursor_size(&mut self, size: Option<u16>, cx: &mut Context<Self>) {
+        if self.hyprland_unavailable || self.config_manager.borrow().cursor_size() == size {
+            return;
+        }
+        self.config_manager.borrow_mut().set_cursor_size(size);
+        self.persist(cx);
+    }
+
+    fn edit_cursor_size(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self
+            .config_manager
+            .borrow()
+            .cursor_size()
+            .map(|size| size.to_string());
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("38"));
+        if let Some(current) = current {
+            input.update(cx, |input, cx| input.set_value(current, window, cx));
+        }
+        let view = cx.weak_entity();
+        let focus = input.clone();
+        window.open_dialog(cx, move |dialog, window, _| {
+            let input = input.clone();
+            let view = view.clone();
+            dialog
+                .title("Custom cursor size")
+                .w(focus::dialog_width(360., window))
+                .child(
+                    v_flex()
+                        .gap_3()
+                        .child(format!(
+                            "Enter 1 to {} logical pixels.",
+                            manager::MAX_CURSOR_SIZE
+                        ))
+                        .child(Input::new(&input))
+                        .child(
+                            Button::new("apply-cursor-size")
+                                .primary()
+                                .label("Apply")
+                                .on_click(move |_, window, cx| {
+                                    let size = input
+                                        .read(cx)
+                                        .value()
+                                        .trim()
+                                        .parse::<u16>()
+                                        .ok()
+                                        .filter(|size| manager::valid_cursor_size(*size));
+                                    let Some(size) = size else {
+                                        notify::error(
+                                            window,
+                                            "Enter a whole number in the displayed range",
+                                            cx,
+                                        );
+                                        return;
+                                    };
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.set_cursor_size(Some(size), cx)
+                                    });
+                                    window.close_dialog(cx);
+                                }),
+                        ),
+                )
+        });
+        window.on_next_frame(move |window, cx| focus.read(cx).focus_handle(cx).focus(window, cx));
     }
 
     /// Drops the user's override so the setting follows Omarchy again, and
@@ -1482,7 +1564,8 @@ impl ConfigView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = cx.entity();
-        let disabled = matches!(item.source, Source::Hyprland(_)) && self.hyprland_unavailable;
+        let disabled = matches!(item.source, Source::Hyprland(_) | Source::CursorSize)
+            && self.hyprland_unavailable;
         Button::new(item.id)
             .label(label)
             .dropdown_caret(true)
@@ -1500,10 +1583,16 @@ impl ConfigView {
                     menu.item(
                         PopupMenuItem::new(SharedString::from(label.clone()))
                             .checked(*checked)
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 let value = value.clone();
                                 view.update(cx, |this, cx| {
-                                    this.write_item(item, Value::String(value), cx);
+                                    if matches!(item.source, Source::CursorSize)
+                                        && value == "custom"
+                                    {
+                                        this.edit_cursor_size(window, cx);
+                                    } else {
+                                        this.write_item(item, Value::String(value), cx);
+                                    }
                                 });
                             }),
                     )
@@ -1553,7 +1642,13 @@ impl ConfigView {
                     .iter()
                     .find(|(value, _)| *value == current)
                     .map(|(_, label)| label.to_string())
-                    .unwrap_or_else(|| current.clone());
+                    .unwrap_or_else(|| {
+                        if matches!(item.source, Source::CursorSize) {
+                            format!("{current} px")
+                        } else {
+                            current.clone()
+                        }
+                    });
                 let choices = options
                     .iter()
                     .map(|(value, label)| (value.to_string(), label.to_string(), *value == current))
@@ -1749,6 +1844,12 @@ impl ConfigView {
                             .child(control),
                     ),
             )
+            .children(matches!(item.source, Source::CursorSize).then(|| {
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Sign out and back in to apply.")
+            }))
             .children(error.map(|message| {
                 div()
                     .text_xs()
@@ -2105,6 +2206,7 @@ mod tests {
                     "{}: an Omarchy item needs a value control",
                     item.id
                 ),
+                (Source::CursorSize, field) => assert!(matches!(field, FieldDef::Dropdown { .. })),
                 (Source::None, field) => assert!(
                     matches!(field, FieldDef::Action { .. } | FieldDef::Feature { .. }),
                     "{}: an item without a value must be an action or a feature",
@@ -2248,7 +2350,7 @@ mod tests {
                     }
                     _ => {}
                 },
-                Source::Hyprland(_) => {}
+                Source::Hyprland(_) | Source::CursorSize => {}
             }
         }
         assert!(

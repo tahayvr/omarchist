@@ -60,8 +60,19 @@ fn lua_literal(value: &Value) -> String {
 /// Renders `omarchist.lua` in full: the settings, the keybind overrides
 /// block (see `keybinds::overrides::emit_keybinds_lua`), and the submap the
 /// keystroke recorder relies on (see `keybinds::submap`).
-pub fn render_omarchist_lua(overrides: &Value, keybinds_lua: &str) -> String {
+pub fn render_omarchist_lua(
+    overrides: &Value,
+    keybinds_lua: &str,
+    cursor_size: Option<u16>,
+) -> String {
     let mut output = write_lua_config(overrides);
+    if let Some(size) = cursor_size {
+        output.push_str(&format!(
+            "\n-- Cursor size (logical pixels)\n\
+             hl.env(\"HYPRCURSOR_SIZE\", \"{size}\")\n\
+             hl.env(\"XCURSOR_SIZE\", \"{size}\")\n"
+        ));
+    }
     if !keybinds_lua.is_empty() {
         output.push_str("\n-- Keybinds (managed on the Keybinds page)\n");
         output.push_str(keybinds_lua);
@@ -90,6 +101,15 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn cursor_size_sets_both_backends_without_changing_themes() {
+        let output = render_omarchist_lua(&json!({}), "", Some(38));
+        assert!(output.contains("hl.env(\"HYPRCURSOR_SIZE\", \"38\")"));
+        assert!(output.contains("hl.env(\"XCURSOR_SIZE\", \"38\")"));
+        assert!(!output.contains("CURSOR_THEME"));
+        assert!(!render_omarchist_lua(&json!({}), "", None).contains("CURSOR_SIZE"));
+    }
 
     #[test]
     fn no_overrides_emit_no_config_calls() {
@@ -140,12 +160,12 @@ mod tests {
     fn render_omarchist_lua_appends_keybinds_after_settings() {
         let overrides = json!({ "general": { "border_size": 4 } });
 
-        let plain = render_omarchist_lua(&overrides, "");
+        let plain = render_omarchist_lua(&overrides, "", None);
         assert!(plain.starts_with(&write_lua_config(&overrides)));
         assert!(plain.contains("hl.define_submap(\"omarchist-recording\""));
         assert!(!plain.contains("-- Keybinds (managed"));
 
-        let with_keybinds = render_omarchist_lua(&overrides, "hl.unbind(\"SUPER + K\")\n");
+        let with_keybinds = render_omarchist_lua(&overrides, "hl.unbind(\"SUPER + K\")\n", None);
         let settings_at = with_keybinds.find("hl.config").unwrap();
         let keybinds_at = with_keybinds.find("hl.unbind").unwrap();
         assert!(settings_at < keybinds_at);
