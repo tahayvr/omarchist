@@ -17,13 +17,20 @@ use crate::system::omarchy_paths::{omarchy_install_dir, omarchy_state_dir, shell
 /// Where a setting's current value comes from.
 #[derive(Debug, Clone, Copy)]
 pub enum Read {
+    ConnectedDevices,
     /// A dotted key in `~/.config/omarchy/shell.json` (`idle.lock`).
     ShellJson(&'static str),
     /// A setting of a bar widget's layout entry in `shell.json`.
-    ShellWidget { id: &'static str, key: &'static str },
+    ShellWidget {
+        id: &'static str,
+        key: &'static str,
+    },
     /// A flag file under `~/.local/state/omarchy/` (`toggles/bar-off`):
     /// `true` when it exists, or when it does not if `inverted`.
-    Flag { flag: &'static str, inverted: bool },
+    Flag {
+        flag: &'static str,
+        inverted: bool,
+    },
     /// The trimmed content of a file under `~/.local/state/omarchy/`.
     StateFile(&'static str),
     /// A `KEY=value` line of a shell-style file (`/etc/vconsole.conf`).
@@ -61,6 +68,7 @@ impl Read {
     /// What announces a change of this value.
     pub fn changes(&self) -> Changes {
         match self {
+            Read::ConnectedDevices => Changes::Poll,
             Read::ShellJson(_) | Read::ShellWidget { .. } => Changes::Config("omarchy/shell.json"),
             Read::Flag { flag, .. } => Changes::State(flag),
             Read::StateFile(rel) => Changes::State(rel),
@@ -221,6 +229,7 @@ pub fn read_until(
 
 pub fn read_from(read: &Read) -> Option<Value> {
     match read {
+        Read::ConnectedDevices => serde_json::to_value(super::connected_devices::inventory()).ok(),
         Read::ShellJson(path) => get_path(&load_shell_json()?, path).cloned(),
         Read::ShellWidget { id, key } => {
             let shell = load_shell_json()?;
