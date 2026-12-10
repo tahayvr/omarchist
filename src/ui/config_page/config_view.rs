@@ -32,6 +32,7 @@ use gpui_component::{
 use serde_json::Value;
 
 use crate::system::config::hypr_setup::{self, HOOK_RESTORED_MESSAGE};
+use crate::system::connected_devices::Device;
 use crate::system::hyprland_config::HyprlandConfigManager;
 use crate::system::hyprland_config::manager;
 use crate::system::omarchy_settings::{self, Changes, Choice, Read};
@@ -149,18 +150,10 @@ fn load_omarchy_page(page_ix: usize) -> PageLoad {
             load.hidden.push(item.id);
             continue;
         }
-        match (&item.source, &item.field) {
-            (Source::Omarchy(backing), _) => {
-                if let Some(value) = omarchy_settings::read(backing) {
-                    load.values.push((item.id, value));
-                }
-            }
-            (Source::None, FieldDef::Feature { status, .. }) => {
-                if let Some(value) = omarchy_settings::read_from(status) {
-                    load.values.push((item.id, value));
-                }
-            }
-            _ => {}
+        if let Some(read) = read_of(item)
+            && let Some(value) = omarchy_settings::read_from(&read)
+        {
+            load.values.push((item.id, value));
         }
         if let FieldDef::DynamicDropdown { options } = &item.field {
             load.choices
@@ -175,7 +168,7 @@ fn load_omarchy_page(page_ix: usize) -> PageLoad {
 fn page_needs_load(page: &PageDef) -> bool {
     page.groups.iter().flat_map(|g| g.items).any(|item| {
         item.when.is_some()
-            || matches!(item.source, Source::Omarchy(_))
+            || matches!(item.source, Source::Omarchy(_) | Source::ReadOnly(_))
             || matches!(item.field, FieldDef::Feature { .. })
     })
 }
@@ -184,6 +177,7 @@ fn page_needs_load(page: &PageDef) -> bool {
 fn read_of(item: &ItemDef) -> Option<Read> {
     match (&item.source, &item.field) {
         (Source::Omarchy(backing), _) => Some(backing.read),
+        (Source::ReadOnly(read), _) => Some(*read),
         (Source::None, FieldDef::Feature { status, .. }) => Some(*status),
         _ => None,
     }
@@ -553,7 +547,9 @@ impl ConfigView {
     fn item_value(&self, item: &ItemDef) -> Option<Value> {
         match &item.source {
             Source::Hyprland(path) => self.config_manager.borrow().value(path),
-            Source::Omarchy(_) | Source::None => self.omarchy.values.get(item.id).cloned(),
+            Source::Omarchy(_) | Source::ReadOnly(_) | Source::None => {
+                self.omarchy.values.get(item.id).cloned()
+            }
         }
     }
 
@@ -692,7 +688,7 @@ impl ConfigView {
                 })
                 .detach();
             }
-            Source::None => {}
+            Source::ReadOnly(_) | Source::None => {}
         }
     }
 
@@ -1512,7 +1508,57 @@ impl ConfigView {
             .into_any_element()
     }
 
-    fn render_item(&self, item: &'static ItemDef, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_devices(&self, item: &ItemDef, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let Some(devices) = self
+            .item_value(item)
+            .and_then(|value| serde_json::from_value::<Vec<Device>>(value).ok())
+        else {
+            return div()
+                .py_2()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child("Reading connected devices…")
+                .into_any_element();
+        };
+        if devices.is_empty() {
+            return div()
+                .py_2()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child("No connected Bluetooth or USB devices found")
+                .into_any_element();
+        }
+        v_flex()
+            .children(devices.into_iter().map(|device| {
+                h_flex()
+                    .justify_between()
+                    .gap_4()
+                    .py_2()
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .gap_1()
+                            .child(div().text_sm().truncate().child(device.name))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(device.transport.label()),
+                            ),
+                    )
+                    .children(device.battery.map(|battery| {
+                        div()
+                            .flex_none()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(battery.label())
+                    }))
+            }))
+            .into_any_element()
+    }
+
+    fn render_item(&self, item: &'static ItemDef, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         // An Omarchy toggle that overrides this setting is on.
         let disabled = item
@@ -1524,6 +1570,7 @@ impl ConfigView {
             // not be loaded; the controls must not pretend otherwise.
             || (matches!(item.source, Source::Hyprland(_)) && self.hyprland_unavailable);
         let control: AnyElement = match &item.field {
+            FieldDef::DeviceList => return self.render_devices(item, cx),
             FieldDef::Number { .. } | FieldDef::Pair { .. } => {
                 match self.number_inputs.get(item.id) {
                     Some(input) => NumberInput::new(input)
@@ -1761,6 +1808,7 @@ impl ConfigView {
                     .text_color(theme.muted_foreground)
                     .child("Running in the terminal…")
             }))
+            .into_any_element()
     }
 
     fn render_group(
@@ -1780,7 +1828,7 @@ impl ConfigView {
                     || self.omarchy.loaded.contains(&page_ix)
                     || matches!(item.field, FieldDef::KeyboardLayout)
             })
-            .map(|item| self.render_item(item, cx).into_any_element())
+            .map(|item| self.render_item(item, cx))
             .collect();
         if items.is_empty() {
             return None;
@@ -2087,6 +2135,7 @@ mod tests {
                         }
                         FieldDef::KeyboardLayout
                         | FieldDef::DynamicDropdown { .. }
+                        | FieldDef::DeviceList
                         | FieldDef::Action { .. }
                         | FieldDef::Feature { .. } => {
                             panic!("{}: a Hyprland item needs a value control", item.id)
@@ -2105,6 +2154,7 @@ mod tests {
                     "{}: an Omarchy item needs a value control",
                     item.id
                 ),
+                (Source::ReadOnly(_), field) => assert!(matches!(field, FieldDef::DeviceList)),
                 (Source::None, field) => assert!(
                     matches!(field, FieldDef::Action { .. } | FieldDef::Feature { .. }),
                     "{}: an item without a value must be an action or a feature",
@@ -2248,7 +2298,7 @@ mod tests {
                     }
                     _ => {}
                 },
-                Source::Hyprland(_) => {}
+                Source::Hyprland(_) | Source::ReadOnly(_) => {}
             }
         }
         assert!(

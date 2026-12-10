@@ -2,6 +2,7 @@ pub mod apps;
 pub mod bar_widget;
 pub mod binary;
 pub mod config;
+pub mod connected_devices;
 pub mod flows;
 pub mod fs;
 pub mod hyprland_config;

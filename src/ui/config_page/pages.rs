@@ -12,6 +12,8 @@ pub enum Source {
     Hyprland(&'static str),
     /// An Omarchy setting.
     Omarchy(Backing),
+    /// A value that is displayed without a write action.
+    ReadOnly(Read),
     /// An action with no value.
     None,
 }
@@ -25,6 +27,7 @@ pub enum PageGroup {
 
 /// How an item is edited.
 pub enum FieldDef {
+    DeviceList,
     Number {
         min: f64,
         max: f64,
@@ -2805,8 +2808,20 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
         title: "Devices",
         icon: "icons/usb.svg",
         group: PageGroup::Omarchy,
-        description: "Touchpad, touchscreen, and Bluetooth",
+        description: "Connected devices, input, and Bluetooth",
         groups: &[
+            GroupDef {
+                title: "Connected Devices",
+                items: &[ItemDef {
+                    id: "connected-devices",
+                    source: Source::ReadOnly(Read::ConnectedDevices),
+                    label: "Connected Devices",
+                    description: "Bluetooth and USB peripherals and their reported battery levels",
+                    field: FieldDef::DeviceList,
+                    when: None,
+                    disabled_by: None,
+                }],
+            },
             GroupDef {
                 title: "Input",
                 items: &[
