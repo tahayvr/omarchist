@@ -2576,6 +2576,7 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                     "Editor",
                     "Opens config files and text",
                     Options::Installed(&[
+                        ("plain", "plain", "Plain", "plain"),
                         ("nvim", "nvim", "Neovim", "nvim"),
                         ("code", "code", "VS Code", "code"),
                         ("cursor", "cursor", "Cursor", "cursor"),
