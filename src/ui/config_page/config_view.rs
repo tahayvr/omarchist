@@ -2232,7 +2232,13 @@ mod tests {
                     }
                 }
                 Source::None => match &item.field {
-                    FieldDef::Action { argv, .. } => check(argv[0], item.id),
+                    FieldDef::Action { argv, .. } => {
+                        // An action that explicitly checks for its own command
+                        // is hidden on Omarchy versions where it is missing.
+                        if item.when != Some(&["omarchy-cmd-present", argv[0]]) {
+                            check(argv[0], item.id);
+                        }
+                    }
                     FieldDef::Feature {
                         status,
                         setup,

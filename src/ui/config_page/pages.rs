@@ -3089,7 +3089,8 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                         "Reset the Plymouth boot and unlock screen",
                         "Reset…",
                         &["omarchy-refresh-plymouth"],
-                        true
+                        true,
+                        Some(&["omarchy-cmd-present", "omarchy-refresh-plymouth"])
                     ),
                 ],
             },
