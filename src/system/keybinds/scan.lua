@@ -252,6 +252,13 @@ local function classify(bind_dispatcher)
   return "lua", tostring(bind_dispatcher)
 end
 
+local list_getters = {
+  get_monitors = true,
+  get_windows = true,
+  get_workspace_windows = true,
+  get_workspaces = true,
+}
+
 hl = setmetatable({
   dsp = dsp_proxy("hl.dsp"),
   bind = function(keys, bind_dispatcher, opts)
@@ -289,11 +296,15 @@ hl = setmetatable({
     end
   end,
 }, {
-  -- Getters (hl.get_config, hl.get_active_monitor, ...) answer nil, as they
-  -- do in Hyprland when nothing matches, so config code that inspects the
-  -- result takes its "absent" branch instead of comparing a table with a
-  -- number. Everything else (hl.on, hl.env, hl.monitor...) is a noop.
+  -- Collection queries return empty lists so configs can count or iterate
+  -- them during the scan. Other getters return nil for an absent value.
+  -- Everything else (hl.on, hl.env, hl.monitor...) is a noop.
   __index = function(_, key)
+    if list_getters[key] then
+      return function()
+        return {}
+      end
+    end
     if type(key) == "string" and key:sub(1, 4) == "get_" then
       return function()
         return nil

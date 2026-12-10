@@ -356,6 +356,14 @@ end
                 r#"
 dofile("{helpers}")
 print("user noise")
+assert(#hl.get_monitors() == 0)
+assert(#hl.get_windows({{ tag = "floating" }}) == 0)
+assert(#hl.get_workspace_windows("1") == 0)
+for _ in ipairs(hl.get_workspaces()) do
+  error("the scanner has no live workspaces")
+end
+assert(hl.get_config("general.gaps_in") == nil)
+assert(hl.get_active_window() == nil)
 o.bind("SUPER + K", "Keybindings", "omarchy-menu-keybindings")
 o.bind("SUPER + W", "Close window", hl.dsp.window.close())
 o.bind("SUPER + 1", "Workspace 1", hl.dsp.focus({{ workspace = "1" }}))
