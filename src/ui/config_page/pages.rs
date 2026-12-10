@@ -10,6 +10,8 @@ use crate::system::omarchy_settings::{Backing, Changes, Options, Parse, Read, Wr
 pub enum Source {
     /// A Hyprland option by dotted path.
     Hyprland(&'static str),
+    /// Managed Hyprland startup environment for both cursor backends.
+    CursorSize,
     /// An Omarchy setting.
     Omarchy(Backing),
     /// An action with no value.
@@ -1749,8 +1751,29 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
         title: "Cursor",
         icon: "icons/mouse-pointer.svg",
         group: PageGroup::Hyprland,
-        description: "Hiding, warping, and zooming the pointer",
+        description: "Sizing, hiding, warping, and zooming the pointer",
         groups: &[
+            GroupDef {
+                title: "Appearance",
+                items: &[ItemDef {
+                    id: "cursor-size",
+                    source: Source::CursorSize,
+                    label: "Cursor Size",
+                    description: "Logical pixels for the whole session",
+                    field: FieldDef::Dropdown {
+                        options: &[
+                            ("default", "System default"),
+                            ("24", "24 px"),
+                            ("32", "32 px"),
+                            ("48", "48 px"),
+                            ("64", "64 px"),
+                            ("custom", "Custom…"),
+                        ],
+                    },
+                    when: None,
+                    disabled_by: None,
+                }],
+            },
             GroupDef {
                 title: "Hiding",
                 items: &[

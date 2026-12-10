@@ -22,18 +22,35 @@ const STATE_FILE: &str = "state.json";
 const LEGACY_STATE_FILE: &str = "state.json.legacy";
 const LUA_FILE: &str = "omarchist.lua";
 const STATE_VERSION: u32 = 2;
+pub const MAX_CURSOR_SIZE: u16 = 256;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct StateFile {
     version: u32,
     /// Sparse object in the shape of `HyprlandConfig`: only changed keys.
     overrides: Value,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_cursor_size"
+    )]
+    cursor_size: Option<u16>,
+}
+
+fn deserialize_cursor_size<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> std::result::Result<Option<u16>, D::Error> {
+    Ok(Value::deserialize(de)?
+        .as_u64()
+        .and_then(|size| u16::try_from(size).ok())
+        .filter(|size| valid_cursor_size(*size)))
 }
 
 pub struct HyprlandConfigManager {
     state_path: PathBuf,
     overrides: Value,
     baseline: Value,
+    cursor_size: Option<u16>,
     /// Set by [`Self::unavailable`]: nothing is saved.
     unavailable: bool,
 }
@@ -45,13 +62,14 @@ impl HyprlandConfigManager {
 
         let live = to_object(&super::hyprctl_reader::read_from_hyprctl());
         let scanned = scan_user_config();
-        let overrides = load_overrides(&state_path, &scanned)?;
-        let baseline = baseline::compute_baseline(&live, &scanned, &overrides, &defaults());
+        let state = load_state(&state_path, &scanned)?;
+        let baseline = baseline::compute_baseline(&live, &scanned, &state.overrides, &defaults());
 
         Ok(Self {
             state_path,
-            overrides,
+            overrides: state.overrides,
             baseline,
+            cursor_size: state.cursor_size,
             unavailable: false,
         })
     }
@@ -62,6 +80,7 @@ impl HyprlandConfigManager {
             state_path,
             overrides,
             baseline,
+            cursor_size: None,
             unavailable: false,
         }
     }
@@ -74,6 +93,7 @@ impl HyprlandConfigManager {
             state_path: PathBuf::new(),
             overrides: Value::Object(Map::new()),
             baseline: defaults(),
+            cursor_size: None,
             unavailable: true,
         }
     }
@@ -138,6 +158,17 @@ impl HyprlandConfigManager {
 
     pub fn reset_all(&mut self) {
         self.overrides = Value::Object(Map::new());
+        self.cursor_size = None;
+    }
+
+    pub fn cursor_size(&self) -> Option<u16> {
+        self.cursor_size
+    }
+
+    pub fn set_cursor_size(&mut self, size: Option<u16>) {
+        if !self.unavailable && size.is_none_or(valid_cursor_size) {
+            self.cursor_size = size;
+        }
     }
 
     pub fn overrides(&self) -> &Value {
@@ -153,10 +184,10 @@ impl HyprlandConfigManager {
                 "Hyprland settings could not be loaded, so they are not saved".into(),
             ));
         }
-        write_state(&self.state_path, &self.overrides)?;
+        write_state(&self.state_path, &self.overrides, self.cursor_size)?;
         // The caller reloads Hyprland (checked, so a rejected value is
         // reported rather than shown as applied).
-        write_omarchist_lua(&self.overrides)
+        write_omarchist_lua(&self.overrides, self.cursor_size)
     }
 
     pub fn config_path(&self) -> Result<PathBuf> {
@@ -170,6 +201,7 @@ impl Clone for HyprlandConfigManager {
             state_path: self.state_path.clone(),
             overrides: self.overrides.clone(),
             baseline: self.baseline.clone(),
+            cursor_size: self.cursor_size,
             unavailable: self.unavailable,
         }
     }
@@ -202,9 +234,13 @@ fn scan_user_config() -> Scanned {
 
 /// Reads the overrides, migrating a 1.x state file (the whole
 /// configuration) in place and keeping it as `state.json.legacy`.
-fn load_overrides(state_path: &Path, scanned: &Scanned) -> Result<Value> {
+fn load_state(state_path: &Path, scanned: &Scanned) -> Result<StateFile> {
     if !state_path.exists() {
-        return Ok(Value::Object(Map::new()));
+        return Ok(StateFile {
+            version: STATE_VERSION,
+            overrides: Value::Object(Map::new()),
+            cursor_size: None,
+        });
     }
     let content =
         fs::read_to_string(state_path).map_err(|e| Error::io("Failed to read state file", e))?;
@@ -217,29 +253,39 @@ fn load_overrides(state_path: &Path, scanned: &Scanned) -> Result<Value> {
             state_path.display()
         ))
     })?;
-    if let Ok(state) = serde_json::from_value::<StateFile>(parsed.clone())
+    if let Ok(mut state) = serde_json::from_value::<StateFile>(parsed.clone())
         && state.version >= STATE_VERSION
     {
-        return Ok(baseline::sanitize(&state.overrides, &defaults()));
+        state.overrides = baseline::sanitize(&state.overrides, &defaults());
+        return Ok(state);
     }
 
     let overrides = baseline::migrate_legacy(&parsed, scanned, &defaults());
     let legacy_path = state_path.with_file_name(LEGACY_STATE_FILE);
     fs::rename(state_path, &legacy_path)
         .map_err(|e| Error::io("Failed to keep the old Hyprland state file", e))?;
-    write_state(state_path, &overrides)?;
+    write_state(state_path, &overrides, None)?;
     eprintln!(
         "Migrated Hyprland settings: {} setting(s) kept, previous file at {}",
         baseline::flatten(&overrides).len(),
         legacy_path.display()
     );
-    Ok(overrides)
+    Ok(StateFile {
+        version: STATE_VERSION,
+        overrides,
+        cursor_size: None,
+    })
 }
 
-fn write_state(state_path: &Path, overrides: &Value) -> Result<()> {
+pub fn valid_cursor_size(size: u16) -> bool {
+    (1..=MAX_CURSOR_SIZE).contains(&size)
+}
+
+fn write_state(state_path: &Path, overrides: &Value, cursor_size: Option<u16>) -> Result<()> {
     let state = StateFile {
         version: STATE_VERSION,
         overrides: overrides.clone(),
+        cursor_size,
     };
     let content = serde_json::to_string_pretty(&state)
         .map_err(|e| Error::json("Failed to serialize Hyprland state", e))?;
@@ -280,12 +326,9 @@ pub fn reload_hyprland_checked() -> Result<Option<String>> {
     Ok((!errors.is_empty()).then(|| errors.join("\n")))
 }
 
-/// The overrides last saved by the Configuration page, without touching
-/// hyprctl. Used when only the keybinds block changed.
-pub fn saved_overrides() -> Value {
-    let Ok(state_path) = get_state_path() else {
-        return Value::Object(Map::new());
-    };
+/// Regenerate the Lua from disk when the keybinds change or the app starts.
+pub fn regenerate_omarchist_lua() -> Result<bool> {
+    let state_path = get_state_path()?;
     // A 1.x file is migrated here too, so it needs the scan.
     let scanned = if state_path.exists()
         && fs::read_to_string(&state_path)
@@ -297,10 +340,8 @@ pub fn saved_overrides() -> Value {
     } else {
         Scanned::new()
     };
-    load_overrides(&state_path, &scanned).unwrap_or_else(|e| {
-        eprintln!("Failed to read Hyprland settings: {e}");
-        Value::Object(Map::new())
-    })
+    let state = load_state(&state_path, &scanned)?;
+    write_omarchist_lua(&state.overrides, state.cursor_size)
 }
 
 /// Regenerates `~/.config/hypr/omarchist.lua` from the overrides plus the
@@ -312,14 +353,15 @@ pub fn saved_overrides() -> Value {
 /// replaces the user's `hyprland.lua` with a copy that has no such line,
 /// after which every save here would be inert. `Ok(true)` when the line had
 /// to be put back, so the caller can say so.
-pub fn write_omarchist_lua(overrides: &Value) -> Result<bool> {
+fn write_omarchist_lua(overrides: &Value, cursor_size: Option<u16>) -> Result<bool> {
     // A keybinds.json that cannot be read must not become "no keybinds":
     // the file (and the user's binds) is still there to be repaired.
     let keybinds = crate::system::keybinds::store::load_overrides()
         .map_err(|e| Error::Invalid(format!("keybinds.json could not be read: {e}")))?
         .valid_only();
     let keybinds_lua = crate::system::keybinds::overrides::emit_keybinds_lua(&keybinds);
-    let lua_content = super::lua_writer::render_omarchist_lua(overrides, &keybinds_lua);
+    let lua_content =
+        super::lua_writer::render_omarchist_lua(overrides, &keybinds_lua, cursor_size);
     let lua_path = get_lua_path()?;
     // Hyprland reloads on every write to ~/.config/hypr, so leave an
     // up-to-date file alone.
@@ -357,7 +399,7 @@ pub fn delete_config() -> Result<()> {
         fs::remove_file(&state_path).map_err(|e| Error::io("Failed to delete state file", e))?;
     }
     // Keep the file (hyprland.lua requires it) with only the keybinds left.
-    write_omarchist_lua(&Value::Object(Map::new())).map(|_| ())
+    write_omarchist_lua(&Value::Object(Map::new()), None).map(|_| ())
 }
 
 #[cfg(test)]
@@ -443,6 +485,24 @@ mod tests {
     }
 
     #[test]
+    fn cursor_size_is_optional_in_existing_state() {
+        let old = r#"{"version":2,"overrides":{"general":{"gaps_in":2}}}"#;
+        let state: StateFile = serde_json::from_str(old).unwrap();
+        assert_eq!(state.cursor_size, None);
+
+        let with_size = r#"{"version":2,"overrides":{},"cursor_size":38}"#;
+        let state: StateFile = serde_json::from_str(with_size).unwrap();
+        assert_eq!(state.cursor_size, Some(38));
+        let encoded = serde_json::to_value(state).unwrap();
+        assert_eq!(encoded["cursor_size"], 38);
+
+        let invalid = r#"{"version":2,"overrides":{"general":{"gaps_in":2}},"cursor_size":257}"#;
+        let state: StateFile = serde_json::from_str(invalid).unwrap();
+        assert_eq!(state.cursor_size, None);
+        assert_eq!(state.overrides["general"]["gaps_in"], 2);
+    }
+
+    #[test]
     fn legacy_state_file_is_migrated_and_kept() {
         let dir = std::env::temp_dir().join(format!("omarchist-manager-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -453,7 +513,7 @@ mod tests {
         fs::write(&state_path, serde_json::to_string(&legacy).unwrap()).unwrap();
 
         let scanned = Scanned::from([("input.repeat_rate".to_string(), json!(40))]);
-        let overrides = load_overrides(&state_path, &scanned).unwrap();
+        let overrides = load_state(&state_path, &scanned).unwrap().overrides;
         assert_eq!(overrides, json!({ "general": { "gaps_in": 2 } }));
         assert!(dir.join(LEGACY_STATE_FILE).exists());
         let written: StateFile =
@@ -463,7 +523,7 @@ mod tests {
 
         // A second load reads the new format without scanning.
         assert_eq!(
-            load_overrides(&state_path, &Scanned::new()).unwrap(),
+            load_state(&state_path, &Scanned::new()).unwrap().overrides,
             overrides
         );
         fs::remove_dir_all(&dir).ok();
