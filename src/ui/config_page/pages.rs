@@ -25,6 +25,7 @@ pub enum PageGroup {
 
 /// How an item is edited.
 pub enum FieldDef {
+    EthernetProfiles,
     Number {
         min: f64,
         max: f64,
@@ -2869,50 +2870,68 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
         title: "Network",
         icon: "icons/wifi.svg",
         group: PageGroup::Omarchy,
-        description: "DNS and Wi-Fi",
-        groups: &[GroupDef {
-            title: "Network",
-            items: &[
-                o_dropdown!(
-                    "dns",
-                    Backing {
-                        read: Read::Command {
-                            argv: &["omarchy-dns"],
-                            parse: Parse::Line,
-                            changes: Changes::Rarely,
+        description: "DNS, Wi-Fi, and Ethernet",
+        groups: &[
+            GroupDef {
+                title: "Network",
+                items: &[
+                    o_dropdown!(
+                        "dns",
+                        Backing {
+                            read: Read::Command {
+                                argv: &["omarchy-dns"],
+                                parse: Parse::Line,
+                                changes: Changes::Rarely,
+                            },
+                            write: Write::Command(&["omarchy-dns"]),
                         },
-                        write: Write::Command(&["omarchy-dns"]),
-                    },
-                    "DNS",
-                    "Resolver for every connection; asks for your password",
-                    Options::Static(&[
-                        ("DHCP", "From the network (DHCP)"),
-                        ("Cloudflare", "Cloudflare"),
-                        ("Google", "Google"),
-                    ])
-                ),
-                o_dropdown!(
-                    "wifi-band",
-                    Backing {
-                        read: Read::Command {
-                            argv: &["omarchy-network-band"],
-                            // `band` is the one in use; `selected` is the pin.
-                            parse: Parse::TokenOfLine("selected"),
-                            changes: Changes::Rarely,
+                        "DNS",
+                        "Resolver for every connection; asks for your password",
+                        Options::Static(&[
+                            ("DHCP", "From the network (DHCP)"),
+                            ("Cloudflare", "Cloudflare"),
+                            ("Google", "Google"),
+                        ])
+                    ),
+                    o_dropdown!(
+                        "wifi-band",
+                        Backing {
+                            read: Read::Command {
+                                argv: &["omarchy-network-band"],
+                                // `band` is the one in use; `selected` is the pin.
+                                parse: Parse::TokenOfLine("selected"),
+                                changes: Changes::Rarely,
+                            },
+                            write: Write::Command(&["omarchy-network-band"]),
                         },
-                        write: Write::Command(&["omarchy-network-band"]),
-                    },
-                    "Wi-Fi Band",
-                    "Pin the band of the active connection",
-                    Options::Static(&[
-                        ("auto", "Automatic"),
-                        ("2.4", "2.4 GHz"),
-                        ("5", "5 GHz"),
-                        ("6", "6 GHz"),
-                    ])
-                ),
-            ],
-        }],
+                        "Wi-Fi Band",
+                        "Pin the band of the active connection",
+                        Options::Static(&[
+                            ("auto", "Automatic"),
+                            ("2.4", "2.4 GHz"),
+                            ("5", "5 GHz"),
+                            ("6", "6 GHz"),
+                        ])
+                    ),
+                ],
+            },
+            GroupDef {
+                title: "Ethernet",
+                items: &[ItemDef {
+                    id: "ethernet-profiles",
+                    source: Source::None,
+                    label: "Ethernet IPv4",
+                    description: "View wired interfaces and configure DHCP or a static address",
+                    field: FieldDef::EthernetProfiles,
+                    when: Some(&[
+                        "omarchy-cmd-present",
+                        crate::system::omarchy::ethernet::PROGRAM,
+                        "nmcli",
+                    ]),
+                    disabled_by: None,
+                }],
+            },
+        ],
     },
     PageDef {
         title: "Security",

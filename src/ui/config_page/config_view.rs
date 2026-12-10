@@ -36,6 +36,7 @@ use crate::system::hyprland_config::HyprlandConfigManager;
 use crate::system::hyprland_config::manager;
 use crate::system::omarchy_settings::{self, Changes, Choice, Read};
 use crate::system::settings_watch::{Change, SettingsWatch};
+use crate::ui::config_page::ethernet_view::EthernetView;
 use crate::ui::config_page::pages::{
     FieldDef, GroupDef, ItemDef, KEYBOARD_LAYOUT_PATH, PageDef, PageGroup, Source, items, page,
     page_count, pages,
@@ -254,6 +255,7 @@ impl SelectItem for KeyboardLayoutItem {
 
 pub struct ConfigView {
     config_manager: Rc<RefCell<HyprlandConfigManager>>,
+    ethernet: Entity<EthernetView>,
     omarchy: OmarchyState,
     keyboard_layout_select: Entity<SelectState<SearchableVec<KeyboardLayoutItem>>>,
     /// A searchable select for each dynamic dropdown with more choices than
@@ -383,6 +385,7 @@ impl ConfigView {
             keyboard_layout_select,
             long_selects: HashMap::new(),
             number_inputs: HashMap::new(),
+            ethernet: cx.new(|_| EthernetView::default()),
             search,
             active_page: 0,
             focus_handle: cx.focus_handle(),
@@ -1524,6 +1527,7 @@ impl ConfigView {
             // not be loaded; the controls must not pretend otherwise.
             || (matches!(item.source, Source::Hyprland(_)) && self.hyprland_unavailable);
         let control: AnyElement = match &item.field {
+            FieldDef::EthernetProfiles => return self.ethernet.clone().into_any_element(),
             FieldDef::Number { .. } | FieldDef::Pair { .. } => {
                 match self.number_inputs.get(item.id) {
                     Some(input) => NumberInput::new(input)
@@ -1761,6 +1765,7 @@ impl ConfigView {
                     .text_color(theme.muted_foreground)
                     .child("Running in the terminal…")
             }))
+            .into_any_element()
     }
 
     fn render_group(
@@ -1776,7 +1781,8 @@ impl ConfigView {
             .filter(|item| Self::item_matches(item, query))
             .filter(|item| !self.omarchy.hidden.contains(item.id))
             .filter(|item| {
-                !matches!(item.source, Source::Omarchy(_))
+                (!matches!(item.source, Source::Omarchy(_))
+                    && !matches!(item.field, FieldDef::EthernetProfiles))
                     || self.omarchy.loaded.contains(&page_ix)
                     || matches!(item.field, FieldDef::KeyboardLayout)
             })
@@ -2087,6 +2093,7 @@ mod tests {
                         }
                         FieldDef::KeyboardLayout
                         | FieldDef::DynamicDropdown { .. }
+                        | FieldDef::EthernetProfiles
                         | FieldDef::Action { .. }
                         | FieldDef::Feature { .. } => {
                             panic!("{}: a Hyprland item needs a value control", item.id)
@@ -2106,7 +2113,12 @@ mod tests {
                     item.id
                 ),
                 (Source::None, field) => assert!(
-                    matches!(field, FieldDef::Action { .. } | FieldDef::Feature { .. }),
+                    matches!(
+                        field,
+                        FieldDef::Action { .. }
+                            | FieldDef::Feature { .. }
+                            | FieldDef::EthernetProfiles
+                    ),
                     "{}: an item without a value must be an action or a feature",
                     item.id
                 ),
