@@ -25,6 +25,7 @@ pub enum PageGroup {
 
 /// How an item is edited.
 pub enum FieldDef {
+    WifiNetworks,
     Number {
         min: f64,
         max: f64,
@@ -2870,49 +2871,63 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
         icon: "icons/wifi.svg",
         group: PageGroup::Omarchy,
         description: "DNS and Wi-Fi",
-        groups: &[GroupDef {
-            title: "Network",
-            items: &[
-                o_dropdown!(
-                    "dns",
-                    Backing {
-                        read: Read::Command {
-                            argv: &["omarchy-dns"],
-                            parse: Parse::Line,
-                            changes: Changes::Rarely,
+        groups: &[
+            GroupDef {
+                title: "Network",
+                items: &[
+                    o_dropdown!(
+                        "dns",
+                        Backing {
+                            read: Read::Command {
+                                argv: &["omarchy-dns"],
+                                parse: Parse::Line,
+                                changes: Changes::Rarely,
+                            },
+                            write: Write::Command(&["omarchy-dns"]),
                         },
-                        write: Write::Command(&["omarchy-dns"]),
-                    },
-                    "DNS",
-                    "Resolver for every connection; asks for your password",
-                    Options::Static(&[
-                        ("DHCP", "From the network (DHCP)"),
-                        ("Cloudflare", "Cloudflare"),
-                        ("Google", "Google"),
-                    ])
-                ),
-                o_dropdown!(
-                    "wifi-band",
-                    Backing {
-                        read: Read::Command {
-                            argv: &["omarchy-network-band"],
-                            // `band` is the one in use; `selected` is the pin.
-                            parse: Parse::TokenOfLine("selected"),
-                            changes: Changes::Rarely,
+                        "DNS",
+                        "Resolver for every connection; asks for your password",
+                        Options::Static(&[
+                            ("DHCP", "From the network (DHCP)"),
+                            ("Cloudflare", "Cloudflare"),
+                            ("Google", "Google"),
+                        ])
+                    ),
+                    o_dropdown!(
+                        "wifi-band",
+                        Backing {
+                            read: Read::Command {
+                                argv: &["omarchy-network-band"],
+                                // `band` is the one in use; `selected` is the pin.
+                                parse: Parse::TokenOfLine("selected"),
+                                changes: Changes::Rarely,
+                            },
+                            write: Write::Command(&["omarchy-network-band"]),
                         },
-                        write: Write::Command(&["omarchy-network-band"]),
-                    },
-                    "Wi-Fi Band",
-                    "Pin the band of the active connection",
-                    Options::Static(&[
-                        ("auto", "Automatic"),
-                        ("2.4", "2.4 GHz"),
-                        ("5", "5 GHz"),
-                        ("6", "6 GHz"),
-                    ])
-                ),
-            ],
-        }],
+                        "Wi-Fi Band",
+                        "Pin the band of the active connection",
+                        Options::Static(&[
+                            ("auto", "Automatic"),
+                            ("2.4", "2.4 GHz"),
+                            ("5", "5 GHz"),
+                            ("6", "6 GHz"),
+                        ])
+                    ),
+                ],
+            },
+            GroupDef {
+                title: "Nearby Wi-Fi Networks",
+                items: &[ItemDef {
+                    id: "wifi-networks",
+                    source: Source::None,
+                    label: "Nearby Wi-Fi Networks",
+                    description: "Find and connect to nearby wireless networks",
+                    field: FieldDef::WifiNetworks,
+                    when: Some(&["omarchy-cmd-present", crate::system::omarchy::wifi::PROGRAM]),
+                    disabled_by: None,
+                }],
+            },
+        ],
     },
     PageDef {
         title: "Security",
