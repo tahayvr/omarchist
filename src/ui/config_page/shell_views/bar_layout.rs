@@ -204,7 +204,12 @@ impl BarLayoutView {
                 danger: true,
             },
             move |window, cx| {
-                view.update(cx, |this, cx| this.remove_now(at, window, cx));
+                view.update(cx, |this, cx| {
+                    // Only if the bar did not change under the dialog.
+                    if this.layout().and_then(|l| l.get(at)).map(|p| &p.id) == Some(&placed.id) {
+                        this.remove_now(at, window, cx);
+                    }
+                });
             },
             window,
             cx,

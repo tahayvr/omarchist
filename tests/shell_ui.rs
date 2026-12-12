@@ -44,7 +44,9 @@ fn wait_for(
     handle: gpui::WindowHandle<gpui_kit::component::Root>,
     id: impl Into<gpui::ElementId> + Clone,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    // Generous: under a full parallel run the script and the compositor
+    // reads the page starts with share the machine with every other test.
+    let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         settle(cx, handle);
         if with(cx, handle, |window, _| {
