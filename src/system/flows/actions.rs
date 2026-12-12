@@ -752,16 +752,17 @@ fi"#,
         group: ActionGroup::Desktop,
         icon: "icons/speaker.svg",
         keywords: "sound speakers headphones switch device sink",
-        fields: &[listed("output", "Output", Listed::AudioOutputs)],
+        // Not `output`: that is every step's own "save output as" key.
+        fields: &[listed("device", "Output", Listed::AudioOutputs)],
         saves_as: "",
-        title: "Play sound through {output}",
+        title: "Play sound through {device}",
         requires: &["omarchy-audio-output-set-default", "pactl", "jq"],
         // The output is named by its description, which a list of sinks
         // turns into the id and name Omarchy's script takes.
         run: Run::Shell(
-            r#"pick=$(LC_ALL=C pactl -f json list sinks | jq -r --arg want "$ARG_OUTPUT" \
+            r#"pick=$(LC_ALL=C pactl -f json list sinks | jq -r --arg want "$ARG_DEVICE" \
   'first(.[] | select((.description // .name) == $want or .name == $want)) | "\(.index) \(.name)"')
-[ -n "$pick" ] || { echo "No audio output is called $ARG_OUTPUT" >&2; exit 1; }
+[ -n "$pick" ] || { echo "No audio output is called $ARG_DEVICE" >&2; exit 1; }
 set -- $pick
 omarchy-audio-output-set-default "$1" "$2""#,
         ),
@@ -1314,6 +1315,24 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.clone()))
             .collect()
+    }
+
+    /// An action's fields are written next to the step's own keys in the
+    /// TOML, so a field named like one of those would be read as it: an
+    /// `output` field made every flow using its action invalid.
+    #[test]
+    fn no_field_is_named_like_a_key_of_the_step() {
+        const STEP_KEYS: &[&str] = &["type", "action", "enabled", "output"];
+        for action in ACTIONS {
+            for field in action.fields {
+                assert!(
+                    !STEP_KEYS.contains(&field.key),
+                    "{}: a field cannot be called {}",
+                    action.id,
+                    field.key
+                );
+            }
+        }
     }
 
     #[test]

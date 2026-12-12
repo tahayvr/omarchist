@@ -327,7 +327,48 @@ pub fn refresh_all(flows: &[Flow]) -> Result<()> {
         }
         sync_hook_scripts(flow)?;
     }
+    remove_orphan_hook_scripts(&super::store::existing_ids());
     Ok(())
+}
+
+/// The id in a hook script's file name, when the file is one of ours.
+fn hook_script_id(name: &str) -> Option<&str> {
+    name.strip_prefix("omarchist-flow-")
+        .filter(|id| !id.is_empty())
+}
+
+/// Removes the hook scripts of flows that are gone: a flow file deleted
+/// by hand (or synced away) leaves its script in Omarchy's hook folders,
+/// where it would start a flow that no longer exists at every theme
+/// change. `ids` is every flow file there is, readable or not, so a flow
+/// that only fails to parse keeps its script. Only files Omarchist wrote
+/// (its name pattern and its first comment line) are touched.
+fn remove_orphan_hook_scripts(ids: &[String]) {
+    for hook in HOOK_EVENTS.iter().filter_map(|event| event.hook()) {
+        let Ok(dir) =
+            home().map(|home| home.join(".config/omarchy/hooks").join(format!("{hook}.d")))
+        else {
+            continue;
+        };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(id) = hook_script_id(&name) else {
+                continue;
+            };
+            if ids.iter().any(|known| known == id) {
+                continue;
+            }
+            let path = entry.path();
+            let ours =
+                fs::read_to_string(&path).is_ok_and(|text| text.contains("# Managed by Omarchist"));
+            if ours && remove(&path, "Omarchy hook").is_ok() {
+                log::info!("Removed the hook script of the missing flow {id}");
+            }
+        }
+    }
 }
 
 fn icon_svg(icon: &str) -> Option<String> {
@@ -488,6 +529,17 @@ mod tests {
             icon_svg("not-an-icon").is_some(),
             "falls back to the default icon"
         );
+    }
+
+    #[test]
+    fn only_omarchists_own_hook_scripts_are_named_for_a_flow() {
+        assert_eq!(
+            hook_script_id("omarchist-flow-new-theme"),
+            Some("new-theme")
+        );
+        assert_eq!(hook_script_id("omarchist-flow-"), None);
+        assert_eq!(hook_script_id("10-owe-sync"), None);
+        assert_eq!(hook_script_id("show-theme-notification.sample"), None);
     }
 
     #[test]
