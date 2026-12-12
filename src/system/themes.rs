@@ -1,5 +1,6 @@
 pub mod color_extractor;
 pub mod color_utils;
+pub mod community;
 pub mod custom_themes;
 pub mod parse_colors;
 pub mod preview_img;

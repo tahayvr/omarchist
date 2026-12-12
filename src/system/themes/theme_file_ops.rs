@@ -422,11 +422,19 @@ pub fn is_system_theme(theme_name: &str) -> bool {
 
 /// Whether Omarchist created the theme: a folder under
 /// `~/.config/omarchy/themes` with an `omarchist.json`. Only these are edited.
+/// A folder `omarchy-theme-install` cloned is someone else's even when it
+/// holds an `omarchist.json` (a shared Omarchist theme): `omarchy-theme-update`
+/// pulls it, so an edit here would be lost or block the pull.
 pub fn is_omarchist_theme(theme_name: &str) -> bool {
     !theme_name.is_empty()
         && !theme_name.contains('/')
         && !theme_name.starts_with('.')
-        && get_custom_theme_path(theme_name).is_some_and(|dir| dir.join("omarchist.json").is_file())
+        && get_custom_theme_path(theme_name).is_some_and(|dir| is_omarchist_dir(&dir))
+}
+
+/// Whether the theme folder `dir` is one Omarchist made and edits.
+pub fn is_omarchist_dir(dir: &Path) -> bool {
+    dir.join("omarchist.json").is_file() && !super::community::is_git_install(dir)
 }
 
 /// The folder of an Omarchist theme, or the reason it may not be written to.

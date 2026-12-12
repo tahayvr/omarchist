@@ -2,6 +2,7 @@ use crate::system::themes::custom_themes::get_user_themes;
 use crate::system::themes::system_themes::get_system_themes;
 use crate::types::themes::ThemeOrigin;
 use crate::ui::dialogs::create_theme_dialog::open_create_theme_dialog;
+use crate::ui::dialogs::install_theme_dialog::{open_install_theme_dialog, update_themes};
 use crate::ui::focus::{self, tab_strip_container};
 use crate::ui::menu::app_menu::NewTheme;
 use crate::ui::notify;
@@ -9,7 +10,7 @@ use crate::ui::themes_page::theme_grid::{self, ThemeFilter, ThemeGrid};
 use crate::ui::toolbar;
 use gpui::*;
 use gpui_component::{
-    Icon, Sizable as _,
+    Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     input::{InputEvent, InputState},
     tab::{Tab, TabBar},
@@ -30,6 +31,9 @@ pub struct ThemesPage {
     /// The "All / Omarchist" strip is one tab stop; left/right switch tabs.
     tabs_focus: FocusHandle,
     search: Entity<InputState>,
+    /// How many installed community themes `omarchy-theme-update` would
+    /// pull, read with the grid.
+    installed: usize,
     pub focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -60,6 +64,7 @@ impl ThemesPage {
             theme_grid,
             tabs_focus: focus::tab_stop(cx),
             search,
+            installed: 0,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -110,8 +115,18 @@ impl ThemesPage {
     /// would otherwise look like "no themes".
     fn spawn_load(window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
-            let (themes, errors) = cx.background_spawn(async { Self::load_all_themes() }).await;
+            let (themes, errors, installed) = cx
+                .background_spawn(async {
+                    let (themes, errors) = Self::load_all_themes();
+                    (
+                        themes,
+                        errors,
+                        crate::system::themes::community::git_themes().len(),
+                    )
+                })
+                .await;
             this.update_in(cx, |this, window, cx| {
+                this.installed = installed;
                 this.theme_grid.update(cx, |grid, cx| {
                     grid.update_themes(themes, cx);
                 });
@@ -236,6 +251,33 @@ impl Render for ThemesPage {
                         .key_context(SEARCH_CONTEXT),
                     )
                     .child(toolbar::spacer())
+                    .child(
+                        Button::new("update-themes")
+                            .outline()
+                            .small()
+                            .icon(Icon::new(Icon::empty()).path("icons/refresh-cw.svg"))
+                            .label("Update themes")
+                            .disabled(self.installed == 0)
+                            .tooltip(if self.installed == 0 {
+                                "No installed themes to update"
+                            } else {
+                                "Pull the themes installed from git"
+                            })
+                            .cursor_pointer()
+                            .on_click(|_, window, cx| update_themes(window, cx)),
+                    )
+                    .child(
+                        Button::new("install-theme")
+                            .outline()
+                            .small()
+                            .icon(Icon::new(Icon::empty()).path("icons/download.svg"))
+                            .label("Install theme")
+                            .tooltip("Install a theme from a git repository")
+                            .cursor_pointer()
+                            .on_click(|_, window, cx| {
+                                open_install_theme_dialog(window, cx);
+                            }),
+                    )
                     .child(
                         Button::new("new-theme")
                             .primary()

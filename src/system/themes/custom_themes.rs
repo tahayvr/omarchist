@@ -29,8 +29,9 @@ fn load_theme_from_dir(theme_dir: &Path) -> Option<ThemeEntry> {
 
     let image = find_preview_image(theme_dir).unwrap_or_default();
 
-    // Themes with omarchist.json were created by this app; everything else is Community.
-    let origin = if theme_dir.join("omarchist.json").exists() {
+    // Themes with omarchist.json were created by this app; everything else,
+    // an installed copy of a shared Omarchist theme included, is Community.
+    let origin = if super::theme_file_ops::is_omarchist_dir(theme_dir) {
         ThemeOrigin::Omarchist
     } else {
         ThemeOrigin::Community
