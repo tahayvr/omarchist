@@ -124,9 +124,16 @@ pub const KEYBOARD_LAYOUT: Backing = Backing {
     write: Write::X11Keymap,
 };
 
-/// Every page in nav order: Hyprland first, then Omarchy.
+/// Every page in nav order: Hyprland first, then Omarchy. The Omarchy
+/// pages of one area live in a file of their own under `pages/`, so work
+/// on one area does not touch another's.
 pub fn pages() -> impl Iterator<Item = &'static PageDef> {
-    HYPRLAND_PAGES.iter().chain(OMARCHY_PAGES.iter())
+    HYPRLAND_PAGES
+        .iter()
+        .chain(appearance::PAGES.iter())
+        .chain(OMARCHY_PAGES.iter())
+        .chain(shell::PAGES.iter())
+        .chain(system::PAGES.iter())
 }
 
 pub fn page(index: usize) -> Option<&'static PageDef> {
@@ -134,7 +141,7 @@ pub fn page(index: usize) -> Option<&'static PageDef> {
 }
 
 pub fn page_count() -> usize {
-    HYPRLAND_PAGES.len() + OMARCHY_PAGES.len()
+    pages().count()
 }
 
 /// Every item of every page.
@@ -3098,6 +3105,11 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
         ],
     },
 ];
+
+// Declared after the item macros above, which they use.
+mod appearance;
+mod shell;
+mod system;
 
 #[cfg(test)]
 mod tests {
