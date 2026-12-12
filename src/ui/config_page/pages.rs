@@ -367,24 +367,6 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         100.0,
                         1.0
                     ),
-                    ItemDef {
-                        id: "no-gaps",
-                        source: Source::Omarchy(Backing {
-                            read: Read::Flag {
-                                flag: "toggles/hypr/window-no-gaps.lua",
-                                inverted: false,
-                            },
-                            write: Write::Bool {
-                                on: &[&["omarchy-hyprland-toggle", "window-no-gaps", "on"]],
-                                off: &[&["omarchy-hyprland-toggle", "window-no-gaps", "off"]],
-                            },
-                        }),
-                        label: "No Gaps",
-                        description: "Omarchy's toggle: no gaps, borders, or rounding, overriding the fields above",
-                        field: FieldDef::Switch,
-                        when: None,
-                        disabled_by: None,
-                    },
                 ],
             },
             GroupDef {
@@ -479,7 +461,7 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
         ],
     },
     PageDef {
-        title: "Appearance",
+        title: "Decoration",
         icon: "icons/palette.svg",
         group: PageGroup::Hyprland,
         description: "Rounding, opacity, dimming, blur, shadows, and animations",
@@ -591,12 +573,15 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
             GroupDef {
                 title: "Blur",
                 items: &[
-                    switch_item!(
-                        "blur-enabled",
-                        "decoration.blur.enabled",
-                        "Blur",
-                        "Blur what is behind translucent windows"
-                    ),
+                    ItemDef {
+                        id: "blur-enabled",
+                        source: Source::Hyprland("decoration.blur.enabled"),
+                        label: "Blur",
+                        description: "Blur what is behind translucent windows",
+                        field: FieldDef::Switch,
+                        when: None,
+                        disabled_by: Some("no-animations"),
+                    },
                     choice_item!(
                         "blur-variant",
                         "decoration.blur.variant",
@@ -968,12 +953,15 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
             GroupDef {
                 title: "Shadow",
                 items: &[
-                    switch_item!(
-                        "shadow-enabled",
-                        "decoration.shadow.enabled",
-                        "Shadows",
-                        "Draw a drop shadow under windows"
-                    ),
+                    ItemDef {
+                        id: "shadow-enabled",
+                        source: Source::Hyprland("decoration.shadow.enabled"),
+                        label: "Shadows",
+                        description: "Draw a drop shadow under windows",
+                        field: FieldDef::Switch,
+                        when: None,
+                        disabled_by: Some("no-animations"),
+                    },
                     int_item!(
                         "shadow-range",
                         "decoration.shadow.range",
@@ -1061,12 +1049,15 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
             GroupDef {
                 title: "Animations",
                 items: &[
-                    switch_item!(
-                        "animations-enabled",
-                        "animations.enabled",
-                        "Animations",
-                        "Animate windows, workspaces, and fades"
-                    ),
+                    ItemDef {
+                        id: "animations-enabled",
+                        source: Source::Hyprland("animations.enabled"),
+                        label: "Animations",
+                        description: "Animate windows, workspaces, and fades",
+                        field: FieldDef::Switch,
+                        when: None,
+                        disabled_by: Some("no-animations"),
+                    },
                     switch_item!(
                         "workspace-wraparound",
                         "animations.workspace_wraparound",
@@ -1152,32 +1143,6 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                             step: 0.05,
                             integer: false,
                         },
-                        when: None,
-                        disabled_by: Some("square-single-window"),
-                    },
-                    ItemDef {
-                        id: "square-single-window",
-                        source: Source::Omarchy(Backing {
-                            read: Read::Flag {
-                                flag: "toggles/hypr/single-window-aspect-ratio.lua",
-                                inverted: false,
-                            },
-                            write: Write::Bool {
-                                on: &[&[
-                                    "omarchy-hyprland-toggle",
-                                    "single-window-aspect-ratio",
-                                    "on",
-                                ]],
-                                off: &[&[
-                                    "omarchy-hyprland-toggle",
-                                    "single-window-aspect-ratio",
-                                    "off",
-                                ]],
-                            },
-                        }),
-                        label: "Square Single Window",
-                        description: "Omarchy's toggle: a lone window is kept square, overriding the ratio above",
-                        field: FieldDef::Switch,
                         when: None,
                         disabled_by: None,
                     },
