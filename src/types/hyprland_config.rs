@@ -185,6 +185,21 @@ pub struct BlurConfig {
     pub popups_ignorealpha: f64,
     pub input_methods: bool,
     pub input_methods_ignorealpha: f64,
+    /// Hyprland 0.57's blur variants: 0 is the plain (Kawase) blur, the
+    /// others add an effect on top of it. Each has a section of its own
+    /// below; the variants' colour options are left to the theme.
+    pub variant: i32,
+    /// Blur strength follows each pixel's opacity.
+    pub proportional: bool,
+    pub glass: BlurGlassConfig,
+    pub acrylic: BlurAcrylicConfig,
+    pub drops: BlurSpeedConfig,
+    pub heat_shimmer: BlurSpeedConfig,
+    pub aurora: BlurAuroraConfig,
+    pub haze: BlurHazeConfig,
+    pub ripple: BlurRippleConfig,
+    pub water: BlurWaterConfig,
+    pub fluid_jar: BlurFluidJarConfig,
 }
 
 impl Default for BlurConfig {
@@ -206,6 +221,175 @@ impl Default for BlurConfig {
             popups_ignorealpha: 0.2,
             input_methods: false,
             input_methods_ignorealpha: 0.2,
+            variant: 0,
+            proportional: false,
+            glass: BlurGlassConfig::default(),
+            acrylic: BlurAcrylicConfig::default(),
+            drops: BlurSpeedConfig { speed: 3.0 },
+            heat_shimmer: BlurSpeedConfig { speed: 1.0 },
+            aurora: BlurAuroraConfig::default(),
+            haze: BlurHazeConfig::default(),
+            ripple: BlurRippleConfig::default(),
+            water: BlurWaterConfig::default(),
+            fluid_jar: BlurFluidJarConfig::default(),
+        }
+    }
+}
+
+/// `decoration.blur.glass`: shared by the glass blur variants.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlurGlassConfig {
+    pub refraction: f64,
+    pub size: f64,
+    pub roughness: f64,
+}
+
+impl Default for BlurGlassConfig {
+    fn default() -> Self {
+        Self {
+            refraction: 20.0,
+            size: 40.0,
+            roughness: 1.0,
+        }
+    }
+}
+
+/// `decoration.blur.acrylic` (its `tint` colour is not modelled).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlurAcrylicConfig {
+    pub refraction: f64,
+    pub bulb: f64,
+    pub clarity: f64,
+    pub aberration: f64,
+}
+
+impl Default for BlurAcrylicConfig {
+    fn default() -> Self {
+        Self {
+            refraction: 24.0,
+            bulb: 48.0,
+            clarity: 0.82,
+            aberration: 0.025,
+        }
+    }
+}
+
+/// A variant whose only option is its animation speed
+/// (`decoration.blur.drops`, `decoration.blur.heat_shimmer`); each sets its
+/// own default in `BlurConfig::default`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlurSpeedConfig {
+    pub speed: f64,
+}
+
+impl Default for BlurSpeedConfig {
+    fn default() -> Self {
+        Self { speed: 1.0 }
+    }
+}
+
+/// `decoration.blur.aurora` (its two colours are not modelled).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlurAuroraConfig {
+    pub speed: f64,
+    pub intensity: f64,
+}
+
+impl Default for BlurAuroraConfig {
+    fn default() -> Self {
+        Self {
+            speed: 1.0,
+            intensity: 0.35,
+        }
+    }
+}
+
+/// `decoration.blur.haze`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlurHazeConfig {
+    pub intensity: f64,
+    pub iridescence: f64,
+}
+
+impl Default for BlurHazeConfig {
+    fn default() -> Self {
+        Self {
+            intensity: 0.35,
+            iridescence: 0.7,
+        }
+    }
+}
+
+/// `decoration.blur.ripple`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlurRippleConfig {
+    pub strength: f64,
+    pub radius: f64,
+    pub width: f64,
+    pub duration: f64,
+}
+
+impl Default for BlurRippleConfig {
+    fn default() -> Self {
+        Self {
+            strength: 30.0,
+            radius: 400.0,
+            width: 32.0,
+            duration: 0.45,
+        }
+    }
+}
+
+/// `decoration.blur.water`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlurWaterConfig {
+    pub strength: f64,
+    pub radius: f64,
+    pub speed: f64,
+    pub damping: f64,
+    pub duration: f64,
+}
+
+impl Default for BlurWaterConfig {
+    fn default() -> Self {
+        Self {
+            strength: 32.0,
+            radius: 20.0,
+            speed: 0.76,
+            damping: 0.95,
+            duration: 12.0,
+        }
+    }
+}
+
+/// `decoration.blur.fluid_jar` (its `color` is not modelled).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlurFluidJarConfig {
+    pub speed: f64,
+    pub fill_amount: f64,
+    pub mass: f64,
+    pub precision: f64,
+    pub turbulence: f64,
+    pub distortion: f64,
+}
+
+impl Default for BlurFluidJarConfig {
+    fn default() -> Self {
+        Self {
+            speed: 3.7,
+            fill_amount: 0.5,
+            mass: 1.4,
+            precision: 2.0,
+            turbulence: 1.2,
+            distortion: 8.0,
         }
     }
 }

@@ -250,6 +250,21 @@ macro_rules! choice_item {
 
 const ON_OFF_AUTO: &[(i64, &str)] = &[(0, "Off"), (1, "On"), (2, "Auto")];
 
+/// `decoration.blur.variant`, in Hyprland's order.
+const BLUR_VARIANTS: &[(i64, &str)] = &[
+    (0, "Plain"),
+    (1, "Frost"),
+    (2, "Ripple"),
+    (3, "Drops"),
+    (4, "Water"),
+    (5, "Fluid jar"),
+    (6, "Prism"),
+    (7, "Heat shimmer"),
+    (8, "Acrylic"),
+    (9, "Aurora"),
+    (10, "Haze"),
+];
+
 pub const HYPRLAND_PAGES: &[PageDef] = &[
     PageDef {
         title: "General",
@@ -582,6 +597,19 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Blur",
                         "Blur what is behind translucent windows"
                     ),
+                    choice_item!(
+                        "blur-variant",
+                        "decoration.blur.variant",
+                        "Blur Variant",
+                        "An effect on top of the blur; animated ones cost GPU time",
+                        BLUR_VARIANTS
+                    ),
+                    switch_item!(
+                        "blur-proportional",
+                        "decoration.blur.proportional",
+                        "Proportional Blur",
+                        "Blur strength follows how opaque each pixel is"
+                    ),
                     int_item!(
                         "blur-size",
                         "decoration.blur.size",
@@ -677,6 +705,263 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         0.0,
                         1.0,
                         0.05
+                    ),
+                ],
+            },
+            GroupDef {
+                title: "Blur Variants",
+                items: &[
+                    float_item!(
+                        "blur-glass-refraction",
+                        "decoration.blur.glass.refraction",
+                        "Glass Refraction",
+                        "Glass variants: how far the glass bends what is behind it, in pixels",
+                        0.0,
+                        20.0,
+                        1.0
+                    ),
+                    float_item!(
+                        "blur-glass-size",
+                        "decoration.blur.glass.size",
+                        "Glass Pattern Size",
+                        "Glass variants: size of the pattern in pixels",
+                        4.0,
+                        512.0,
+                        4.0
+                    ),
+                    float_item!(
+                        "blur-glass-roughness",
+                        "decoration.blur.glass.roughness",
+                        "Glass Roughness",
+                        "Glass variants: strength of the relief shading",
+                        0.0,
+                        1.0,
+                        0.05
+                    ),
+                    float_item!(
+                        "blur-acrylic-refraction",
+                        "decoration.blur.acrylic.refraction",
+                        "Acrylic Refraction",
+                        "Acrylic: how far the lens bends what is behind it, in pixels",
+                        0.0,
+                        48.0,
+                        1.0
+                    ),
+                    float_item!(
+                        "blur-acrylic-bulb",
+                        "decoration.blur.acrylic.bulb",
+                        "Acrylic Edge",
+                        "Acrylic: width of the curved edge in pixels",
+                        4.0,
+                        256.0,
+                        4.0
+                    ),
+                    float_item!(
+                        "blur-acrylic-clarity",
+                        "decoration.blur.acrylic.clarity",
+                        "Acrylic Clarity",
+                        "Acrylic: how much of the sharp background shows through",
+                        0.0,
+                        1.0,
+                        0.05
+                    ),
+                    float_item!(
+                        "blur-acrylic-aberration",
+                        "decoration.blur.acrylic.aberration",
+                        "Acrylic Color Fringe",
+                        "Acrylic: chromatic separation at the lens",
+                        0.0,
+                        0.25,
+                        0.005
+                    ),
+                    float_item!(
+                        "blur-drops-speed",
+                        "decoration.blur.drops.speed",
+                        "Drops Speed",
+                        "Drops: animation speed; 0 stops it",
+                        0.0,
+                        10.0,
+                        0.1
+                    ),
+                    float_item!(
+                        "blur-heat-shimmer-speed",
+                        "decoration.blur.heat_shimmer.speed",
+                        "Heat Shimmer Speed",
+                        "Heat shimmer: animation speed; 0 stops it",
+                        0.0,
+                        10.0,
+                        0.1
+                    ),
+                    float_item!(
+                        "blur-aurora-speed",
+                        "decoration.blur.aurora.speed",
+                        "Aurora Speed",
+                        "Aurora: animation speed; 0 freezes it",
+                        0.0,
+                        10.0,
+                        0.1
+                    ),
+                    float_item!(
+                        "blur-aurora-intensity",
+                        "decoration.blur.aurora.intensity",
+                        "Aurora Intensity",
+                        "Aurora: strength of its colors",
+                        0.0,
+                        1.0,
+                        0.05
+                    ),
+                    float_item!(
+                        "blur-haze-intensity",
+                        "decoration.blur.haze.intensity",
+                        "Haze Intensity",
+                        "Haze: strength of the pearly sheen",
+                        0.0,
+                        1.0,
+                        0.05
+                    ),
+                    float_item!(
+                        "blur-haze-iridescence",
+                        "decoration.blur.haze.iridescence",
+                        "Haze Iridescence",
+                        "Haze: strength of the color shift",
+                        0.0,
+                        1.0,
+                        0.05
+                    ),
+                    float_item!(
+                        "blur-ripple-strength",
+                        "decoration.blur.ripple.strength",
+                        "Ripple Strength",
+                        "Ripple: how far a click ripple bends the background, in pixels",
+                        0.0,
+                        32.0,
+                        1.0
+                    ),
+                    float_item!(
+                        "blur-ripple-radius",
+                        "decoration.blur.ripple.radius",
+                        "Ripple Radius",
+                        "Ripple: how far a click ripple spreads, in pixels",
+                        1.0,
+                        1000.0,
+                        10.0
+                    ),
+                    float_item!(
+                        "blur-ripple-width",
+                        "decoration.blur.ripple.width",
+                        "Ripple Width",
+                        "Ripple: width of a wave in pixels",
+                        1.0,
+                        200.0,
+                        1.0
+                    ),
+                    float_item!(
+                        "blur-ripple-duration",
+                        "decoration.blur.ripple.duration",
+                        "Ripple Duration",
+                        "Ripple: seconds a click ripple lasts",
+                        0.05,
+                        5.0,
+                        0.05
+                    ),
+                    float_item!(
+                        "blur-water-strength",
+                        "decoration.blur.water.strength",
+                        "Water Strength",
+                        "Water: how far the waves bend the background, in pixels",
+                        0.0,
+                        32.0,
+                        1.0
+                    ),
+                    float_item!(
+                        "blur-water-radius",
+                        "decoration.blur.water.radius",
+                        "Water Radius",
+                        "Water: size of the pointer's touch in pixels",
+                        1.0,
+                        1000.0,
+                        5.0
+                    ),
+                    float_item!(
+                        "blur-water-speed",
+                        "decoration.blur.water.speed",
+                        "Water Speed",
+                        "Water: how fast waves travel",
+                        0.0,
+                        10.0,
+                        0.05
+                    ),
+                    float_item!(
+                        "blur-water-damping",
+                        "decoration.blur.water.damping",
+                        "Water Damping",
+                        "Water: how slowly waves die down",
+                        0.0,
+                        1.0,
+                        0.05
+                    ),
+                    float_item!(
+                        "blur-water-duration",
+                        "decoration.blur.water.duration",
+                        "Water Duration",
+                        "Water: longest a wave animates, in seconds",
+                        0.5,
+                        60.0,
+                        0.5
+                    ),
+                    float_item!(
+                        "blur-fluid-jar-speed",
+                        "decoration.blur.fluid_jar.speed",
+                        "Fluid Jar Speed",
+                        "Fluid jar: animation speed",
+                        0.0,
+                        10.0,
+                        0.1
+                    ),
+                    float_item!(
+                        "blur-fluid-jar-fill-amount",
+                        "decoration.blur.fluid_jar.fill_amount",
+                        "Fluid Jar Fill",
+                        "Fluid jar: how full the jar is",
+                        0.0,
+                        1.0,
+                        0.05
+                    ),
+                    float_item!(
+                        "blur-fluid-jar-mass",
+                        "decoration.blur.fluid_jar.mass",
+                        "Fluid Jar Mass",
+                        "Fluid jar: how heavily the fluid follows movement",
+                        0.1,
+                        10.0,
+                        0.1
+                    ),
+                    float_item!(
+                        "blur-fluid-jar-precision",
+                        "decoration.blur.fluid_jar.precision",
+                        "Fluid Jar Precision",
+                        "Fluid jar: simulation detail; 2 is a good balance, 4 is expensive",
+                        0.5,
+                        8.0,
+                        0.5
+                    ),
+                    float_item!(
+                        "blur-fluid-jar-turbulence",
+                        "decoration.blur.fluid_jar.turbulence",
+                        "Fluid Jar Turbulence",
+                        "Fluid jar: how restless the fluid is",
+                        0.0,
+                        5.0,
+                        0.1
+                    ),
+                    float_item!(
+                        "blur-fluid-jar-distortion",
+                        "decoration.blur.fluid_jar.distortion",
+                        "Fluid Jar Distortion",
+                        "Fluid jar: how much the fluid bends the background",
+                        0.0,
+                        10.0,
+                        0.5
                     ),
                 ],
             },
