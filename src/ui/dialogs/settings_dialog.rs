@@ -52,6 +52,7 @@ const STARTUP_PAGES: &[(&str, &str)] = &[
     ("config", "Configuration"),
     ("keybinds", "Keybinds"),
     ("flows", "Flows"),
+    ("software", "Software"),
     ("last", "Last page used"),
 ];
 const LOG_KEEP_DAYS: &[(u32, &str)] = &[(3, "3 days"), (7, "7 days"), (30, "30 days")];

@@ -47,6 +47,7 @@ Panel {
         { label: "Configuration", view: "config", glyph: "\u{f0493}", font: "" },
         { label: "Keybinds", view: "keybinds", glyph: "\u{f030c}", font: "" },
         { label: "Flows", view: "flows", glyph: "\u{f04aa}", font: "" },
+        { label: "Software", view: "software", glyph: "\u{f03d7}", font: "" },
         { label: "Omarchy", view: "omarchy", glyph: "\ue900", font: "omarchy" },
         { label: "Settings", view: "settings", glyph: "\u{f1542}", font: "" }
     ]
