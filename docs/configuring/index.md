@@ -29,18 +29,23 @@ Below the Hyprland pages, the list continues with Omarchy's own settings. These 
 | Page | Settings |
 | --- | --- |
 | **Lock & Idle** | Seconds before the screensaver and the lock, stay awake, screensaver on or off, Suspend in the system menu, and a Lock button. |
-| **Power** | The power profile on power and on battery, the battery percentage in the bar, and the hybrid GPU switch. |
+| **Power** | The power profile on power and on battery, the battery percentage in the bar, the battery's charge limit, the hybrid GPU switch, and hibernation. |
 | **Notifications** | Do not disturb and crash capture. |
-| **Default Apps** | The browser, terminal, and editor; only installed apps are offered. |
+| **Default Apps** | The browser, terminal, editor, and dictation; only installed browsers, terminals, and editors are offered, and picking a dictation app installs it. |
 | **Bar** | Show the bar, its position, and its background: solid, glass, or none. |
 | **Fonts** | The monospace font and the text size for the shell, GTK apps, and terminals. |
-| **Displays** | The focused monitor's scale, night light and its temperature, and the laptop display. |
-| **Devices** | Touchpad, touchscreen, and Bluetooth. |
-| **Network** | The DNS provider and the Wi-Fi band. |
-| **Security** | Fingerprint, FIDO2 key, SSH server, and sudoless Docker each show whether they are set up and open Omarchy's terminal to set them up or remove them. |
-| **Updates & Resets** | The package channel, firmware updates, the timezone (type to search the list) and **Automatic Time**, and resets of the Hyprland, shell, and tmux configs. Changing the timezone or automatic time asks for your password in Omarchy's terminal. |
+| **Displays** | The focused monitor's resolution, rotation, and scale, night light and its temperature, and the laptop display. |
+| **Devices** | Touchpad, touchscreen, what the keyboard's top row sends (media keys or F1 to F12), and Bluetooth. |
+| **Network** | The Wi-Fi radio and band, the DNS provider, custom DNS servers, and the computer's name. |
+| **Security** | Fingerprint, FIDO2 key, passwordless sudo, passwordless login, Secure Boot, the SSH server and agent, and sudoless Docker each show whether they are set up and open Omarchy's terminal to set them up or remove them. **Git Identity** sets the name and email on your commits. |
+| **Updates & Resets** | The package channel, the kernel that boots by default, a snapshot, firmware updates, restarts of audio, Wi-Fi, Bluetooth, the trackpad, and the shell, and resets of the Hyprland, shell, dock, night light, and tmux configs. |
+| **Region** | The language, how dates and numbers are written (**Formats**, type to search), the timezone and **Automatic Time**, and the edition (global or China). |
 
-Pages show only what applies to this machine: laptop-only rows appear on laptops, and the fingerprint row when a reader is present. Settings that need your password or a confirmation open in Omarchy's floating terminal, the same as from the menu.
+Pages show only what applies to this machine: laptop-only rows appear on laptops, the fingerprint row when a reader is present, the charge limit when the battery supports one, **Top Row** when Linux sets your keyboard's Fn lock, **Passwordless Login** when your disk is encrypted, and **Show Suspend** and **Hibernation** unless Omarchy turned sleep off. Settings that need your password or a confirmation open in Omarchy's floating terminal, the same as from the menu. Changing the timezone, automatic time, the top row, or the edition asks for your password there; the language, formats, kernel, and DNS ask on screen when they need it.
+
+The **Displays** rows work on the monitor that has focus, the same as Omarchy's monitor keys. A resolution you pick runs at the fastest refresh rate the monitor offers at that size, and Omarchy remembers resolution, rotation, and scale for that monitor.
+
+When you pick **Custom DNS**, you type your servers in the terminal. The **DNS** row then reads **Custom**.
 
 ## Settings you changed
 
