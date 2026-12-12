@@ -250,11 +250,11 @@ mod tests {
   // A comment
   "install.browser": {"icon":"","label":"Browser"},
   "install.browser.chrome": {"label":"Chrome","when":"! omarchy-pkg-present google-chrome","action":"omarchy-launch-floating-terminal-with-presentation 'omarchy-install-browser chrome'"},
-  "install.ai.dictation": {"label":"Dictation","when":"! omarchy-pkg-present voxtype-bin","action":"omarchy-voxtype-install"},
+  "install.ai.dictation": {"label":"Dictation","when":"! omarchy-pkg-present voxtype-bin","action":"omarchy-install-dictation-voxtype"},
   "install.ai": {"label":"AI"},
   "install.webapp": {"label":"Web App","action":"omarchy-webapp-install"},
   "remove.browser.chrome": {"label":"Chrome","when":"omarchy-pkg-present google-chrome","action":"omarchy-remove-browser chrome"},
-  "remove.dictation": {"label":"Dictation","when":"omarchy-pkg-present voxtype-bin","action":"omarchy-voxtype-remove"},
+  "remove.dictation": {"label":"Dictation","when":"omarchy-pkg-present voxtype-bin","action":"omarchy-remove-dictation-voxtype"},
   "trigger.emoji": {"label":"Emoji","action":"omarchy-menu-emoji", "url": "https://x/y"},
 }"#;
 
@@ -284,7 +284,7 @@ mod tests {
         let dictation = &groups[0].items[0];
         assert_eq!(
             dictation.remove.as_ref().unwrap().action,
-            "omarchy-voxtype-remove",
+            "omarchy-remove-dictation-voxtype",
             "a remove entry one level up is matched by its leaf name"
         );
         let webapp = &groups[2].items[0];

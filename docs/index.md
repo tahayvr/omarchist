@@ -18,7 +18,7 @@ yay -S omarchist-bin
 ```
 
 ::: tip
-Omarchist 2.x requires Omarchy Quattro (v4). Use an Omarchist 1.x release with Omarchy 3.x.
+Omarchist 2.3 and newer require Omarchy 4.6 or newer. Use an Omarchist 1.x release with Omarchy 3.x.
 :::
 
 ### Uninstall

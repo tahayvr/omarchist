@@ -19,7 +19,7 @@ yay -S omarchist-bin
 ```
 
 > [!NOTE]
-> Omarchist only works on Omarchy Linux. Version 2.x targets Omarchy Quattro (v4); for Omarchy 3.x use an Omarchist 1.x release.
+> Omarchist only works on Omarchy Linux. Version 2.3 and newer targets Omarchy 4.6 and newer; for Omarchy 3.x use an Omarchist 1.x release.
 
 Docs: [omarchist.com](https://omarchist.com/)
 

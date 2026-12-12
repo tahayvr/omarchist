@@ -220,6 +220,15 @@ impl MainWindowView {
                     cx,
                 );
             });
+        } else if !crate::system::omarchy_paths::is_supported_omarchy() {
+            window.defer(cx, |window, cx| {
+                notify::warning(
+                    window,
+                    "This Omarchist is made for Omarchy 4.6 or newer; update Omarchy, or some \
+                     settings will not work",
+                    cx,
+                );
+            });
         }
 
         // A settings.json that could not be read was set aside at startup.
