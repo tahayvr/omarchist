@@ -149,7 +149,7 @@ prompt = "Restart now?"
 
 [[step.choice.do]]
 type = "exec"
-command = "omarchy-system-reboot"
+command = "omarchy-system reboot"
 ```
 
 Flows that use these steps are written as file format 2.

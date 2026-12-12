@@ -48,6 +48,13 @@ pub fn startup_hook_path(id: &str) -> Result<PathBuf> {
 
 /// `$XDG_DATA_HOME/nautilus/scripts`, whose executables Files lists under
 /// Scripts in its right-click menu.
+/// Whether a file manager that lists that folder is installed. Omarchy 4.6
+/// replaced Nautilus with Folio, which has no Scripts menu, so the trigger
+/// is offered only where Nautilus is.
+pub fn files_menu_available() -> bool {
+    crate::system::flows::requirements::is_installed("nautilus")
+}
+
 pub fn file_scripts_dir() -> Result<PathBuf> {
     Ok(data_dir()?.join("nautilus/scripts"))
 }

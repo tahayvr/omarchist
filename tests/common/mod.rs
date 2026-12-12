@@ -24,6 +24,24 @@ pub fn home() -> &'static PathBuf {
         let dir = std::env::temp_dir().join(format!("omarchist-ui-tests-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(".config/omarchist/flows")).expect("test home");
+        // A stand-in file manager: the editor offers the Files menu trigger
+        // only where Nautilus is installed.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let bin = dir.join("bin");
+            std::fs::create_dir_all(&bin).expect("test bin");
+            let nautilus = bin.join("nautilus");
+            std::fs::write(&nautilus, "#!/bin/sh\nexit 0\n").expect("stand-in nautilus");
+            std::fs::set_permissions(&nautilus, std::fs::Permissions::from_mode(0o755))
+                .expect("stand-in nautilus");
+            let mut paths = vec![bin];
+            paths.extend(std::env::split_paths(
+                &std::env::var_os("PATH").unwrap_or_default(),
+            ));
+            unsafe {
+                std::env::set_var("PATH", std::env::join_paths(paths).expect("PATH"));
+            }
+        }
         // Every test calls this first, so the variables are set before any
         // thread of the binary reads them. The data directory is named by
         // its own variable, which a desktop session exports as a path into

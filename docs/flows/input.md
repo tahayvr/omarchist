@@ -38,7 +38,9 @@ Once a flow uses **Input**, the **Run it from** card shows **Started without inp
 
 ## Run a flow on files
 
-Turn on **Files menu** in **Run it from** and save. In the Files app, right-click one or more files, open **Scripts**, and pick the flow. Its input is the files, one path per line.
+This needs Nautilus (`omarchy-pkg-add nautilus`); Folio, Omarchy's file manager since 4.6, has no Scripts menu, and you can pass files on the command line instead: `omarchist flow run <name> -- file1 file2`.
+
+Turn on **Files menu** in **Run it from** and save. In Nautilus, right-click one or more files, open **Scripts**, and pick the flow. Its input is the files, one path per line.
 
 **Repeat with each** goes through them one at a time:
 

@@ -519,6 +519,8 @@ wpctl set-mute @DEFAULT_AUDIO_SOURCE@ "$mute""#,
                     ("region", "A region"),
                     ("windows", "A window"),
                     ("fullscreen", "The whole screen"),
+                    ("smart", "Whatever I point at"),
+                    ("scroll", "A scrolling page"),
                 ],
             ),
             choice(
@@ -527,7 +529,10 @@ wpctl set-mute @DEFAULT_AUDIO_SOURCE@ "$mute""#,
                 &[
                     ("copy", "Copy it"),
                     ("save", "Save it"),
-                    ("slurp", "Edit it"),
+                    // Omarchy's screenshot tool dropped the editor step;
+                    // the value stays for flows that hold it and now means
+                    // neither flag, which is the tool's own default.
+                    ("slurp", "Omarchy's default"),
                 ],
             ),
         ],
@@ -552,7 +557,7 @@ wpctl set-mute @DEFAULT_AUDIO_SOURCE@ "$mute""#,
         requires: &["omarchy-capture-screenrecording"],
         run: Run::Shell(
             r#"if [ "$ARG_STATE" = on ]; then
-  pgrep -f '^gpu-screen-recorder' >/dev/null || omarchy-capture-screenrecording
+  omarchy-capture-screenrecording --status || omarchy-capture-screenrecording
 else
   omarchy-capture-screenrecording --stop-recording
 fi"#,

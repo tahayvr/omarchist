@@ -1825,12 +1825,26 @@ impl FlowEditPage {
                             this.set_trigger(None, Some(*checked), cx)
                         })),
                     )
-                    .child(
-                        switch("flow-trigger-files", "Files menu", self.flow.triggers.files)
-                            .on_change(cx.listener(|this, checked, _, cx| {
-                                this.flow.triggers.files = *checked;
-                                cx.notify();
-                            })),
+                    // A flow that already has the trigger keeps its switch, so
+                    // it can be turned off where no file manager shows it.
+                    .when(
+                        self.flow.triggers.files
+                            || crate::system::flows::launcher::files_menu_available(),
+                        |this| {
+                            this.child(
+                                switch(
+                                    "flow-trigger-files",
+                                    "Files menu",
+                                    self.flow.triggers.files,
+                                )
+                                .on_change(cx.listener(
+                                    |this, checked, _, cx| {
+                                        this.flow.triggers.files = *checked;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        },
                     ),
             )
             .children(input_fallback)

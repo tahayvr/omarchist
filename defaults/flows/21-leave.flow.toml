@@ -36,7 +36,7 @@ prompt = "Restart now?"
 
 [[step.choice.do]]
 type = "exec"
-command = "omarchy-system-reboot"
+command = "omarchy-system reboot"
 
 [[step.choice]]
 label = "Shut down"
@@ -47,4 +47,4 @@ prompt = "Shut down now?"
 
 [[step.choice.do]]
 type = "exec"
-command = "omarchy-system-shutdown"
+command = "omarchy-system shutdown"
