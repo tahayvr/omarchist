@@ -1,6 +1,6 @@
 use crate::error::{Error, Result};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn get_system_theme_path(theme_name: &str) -> Option<PathBuf> {
@@ -75,35 +75,146 @@ pub fn ensure_backgrounds_dir(theme_name: &str, is_system: bool) -> Result<PathB
     Ok(backgrounds_dir)
 }
 
-pub fn list_background_images(theme_name: &str, is_system: bool) -> Result<Vec<PathBuf>> {
-    let backgrounds_dir =
-        get_backgrounds_dir(theme_name, is_system).ok_or(Error::UnknownDirectory("backgrounds"))?;
+/// Stills Omarchy plays an intro and a loop for (`omarchy-theme-bg-boot-intro`'s
+/// `resolve_intro`); `gif` is a background too, but never gets either.
+pub const STILL_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "bmp", "webp"];
 
+/// What `omarchy-theme-set` lists as a background besides the stills.
+pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "m4v", "mov", "webm", "mkv", "avi"];
+
+/// The folder under `backgrounds/` holding a still's intro, named after it
+/// (`intros/<stem>.<video extension>`).
+pub const INTROS_DIR: &str = "intros";
+
+/// The folder under `backgrounds/` holding a still's loop
+/// (`loops/<stem>.mp4`, as Omarchy's own themes ship them).
+pub const LOOPS_DIR: &str = "loops";
+
+/// The only extension a loop is looked up with.
+pub const LOOP_EXTENSION: &str = "mp4";
+
+/// A file in a theme's `backgrounds/` folder that Omarchy cycles through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Background {
+    pub path: PathBuf,
+    pub filename: String,
+    pub kind: BackgroundKind,
+    /// The clip played when a still becomes the background.
+    pub intro: Option<PathBuf>,
+    /// The clip played over a still while it is the background.
+    pub loop_clip: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackgroundKind {
+    /// An image that can have an intro and a loop.
+    Still,
+    /// An animated `gif`: a background, without an intro or a loop.
+    Gif,
+    Video,
+}
+
+fn lowercase_extension(path: &Path) -> Option<String> {
+    path.extension()
+        .map(|ext| ext.to_string_lossy().to_lowercase())
+}
+
+/// What kind of background a file is, by its extension (any case), or
+/// `None` for a file Omarchy does not use as one.
+pub fn background_kind(path: &Path) -> Option<BackgroundKind> {
+    let ext = lowercase_extension(path)?;
+    if STILL_EXTENSIONS.contains(&ext.as_str()) {
+        Some(BackgroundKind::Still)
+    } else if ext == "gif" {
+        Some(BackgroundKind::Gif)
+    } else if VIDEO_EXTENSIONS.contains(&ext.as_str()) {
+        Some(BackgroundKind::Video)
+    } else {
+        None
+    }
+}
+
+fn is_video(path: &Path) -> bool {
+    background_kind(path) == Some(BackgroundKind::Video)
+}
+
+fn file_stem(filename: &str) -> &str {
+    Path::new(filename)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(filename)
+}
+
+/// A still's intro in `backgrounds_dir`, looked up the way
+/// `omarchy-theme-bg-boot-intro` does: `intros/<stem>.<ext>` for each video
+/// extension in turn, the first that exists.
+pub fn intro_for(backgrounds_dir: &Path, still: &str) -> Option<PathBuf> {
+    let stem = file_stem(still);
+    VIDEO_EXTENSIONS
+        .iter()
+        .map(|ext| {
+            backgrounds_dir
+                .join(INTROS_DIR)
+                .join(format!("{stem}.{ext}"))
+        })
+        .find(|path| path.is_file())
+}
+
+/// A still's loop in `backgrounds_dir`: `loops/<stem>.mp4`.
+pub fn loop_for(backgrounds_dir: &Path, still: &str) -> Option<PathBuf> {
+    let path = loop_path(backgrounds_dir, still);
+    path.is_file().then_some(path)
+}
+
+fn loop_path(backgrounds_dir: &Path, still: &str) -> PathBuf {
+    backgrounds_dir
+        .join(LOOPS_DIR)
+        .join(format!("{}.{LOOP_EXTENSION}", file_stem(still)))
+}
+
+/// Every background in `backgrounds_dir`, in the order Omarchy cycles them
+/// (`omarchy-theme-set` sorts by name), each still with its intro and loop.
+pub fn list_backgrounds_in(backgrounds_dir: &Path) -> Result<Vec<Background>> {
     if !backgrounds_dir.exists() {
         return Ok(Vec::new());
     }
-
-    let images: Vec<PathBuf> = fs::read_dir(&backgrounds_dir)
+    let mut backgrounds: Vec<Background> = fs::read_dir(backgrounds_dir)
         .map_err(|e| Error::io("Failed to read backgrounds directory", e))?
         .filter_map(|entry| entry.ok())
-        .filter(|entry| {
-            if let Some(ext) = entry.path().extension() {
-                let ext = ext.to_string_lossy().to_lowercase();
-                matches!(
-                    ext.as_str(),
-                    "jpg" | "jpeg" | "png" | "webp" | "bmp" | "gif"
-                )
-            } else {
-                false
-            }
-        })
         .map(|entry| entry.path())
+        .filter(|path| path.is_file())
+        .filter_map(|path| {
+            let kind = background_kind(&path)?;
+            let filename = path.file_name()?.to_string_lossy().to_string();
+            let still = kind == BackgroundKind::Still;
+            Some(Background {
+                intro: still
+                    .then(|| intro_for(backgrounds_dir, &filename))
+                    .flatten(),
+                loop_clip: still
+                    .then(|| loop_for(backgrounds_dir, &filename))
+                    .flatten(),
+                path,
+                filename,
+                kind,
+            })
+        })
         .collect();
+    backgrounds.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(backgrounds)
+}
 
-    // The order Omarchy cycles them in (`omarchy-theme-set` sorts by name).
-    let mut images = images;
-    images.sort();
-    Ok(images)
+pub fn list_backgrounds(theme_name: &str, is_system: bool) -> Result<Vec<Background>> {
+    let backgrounds_dir =
+        get_backgrounds_dir(theme_name, is_system).ok_or(Error::UnknownDirectory("backgrounds"))?;
+    list_backgrounds_in(&backgrounds_dir)
+}
+
+pub fn list_background_images(theme_name: &str, is_system: bool) -> Result<Vec<PathBuf>> {
+    Ok(list_backgrounds(theme_name, is_system)?
+        .into_iter()
+        .map(|background| background.path)
+        .collect())
 }
 
 pub fn add_background_image(
@@ -112,6 +223,12 @@ pub fn add_background_image(
     source_path: &std::path::Path,
 ) -> Result<PathBuf> {
     omarchist_theme_dir(theme_name)?;
+    if background_kind(source_path).is_none() {
+        return Err(Error::Invalid(format!(
+            "{} is not an image or a video Omarchy can show",
+            source_path.display()
+        )));
+    }
     // Ensure backgrounds directory exists
     let backgrounds_dir = ensure_backgrounds_dir(theme_name, is_system)?;
 
@@ -136,11 +253,23 @@ pub fn add_background_image(
     Ok(dest_path)
 }
 
+/// Removes a background, and a still's intro and loop with it.
 pub fn remove_background_image(theme_name: &str, is_system: bool, filename: &str) -> Result<()> {
     omarchist_theme_dir(theme_name)?;
     let backgrounds_dir =
         get_backgrounds_dir(theme_name, is_system).ok_or(Error::UnknownDirectory("backgrounds"))?;
+    remove_background_in(&backgrounds_dir, filename)
+}
 
+fn plain_filename(filename: &str) -> Result<&str> {
+    if filename.is_empty() || filename.contains('/') || filename == "." || filename == ".." {
+        return Err(Error::Invalid(format!("Not a background: {filename}")));
+    }
+    Ok(filename)
+}
+
+fn remove_background_in(backgrounds_dir: &Path, filename: &str) -> Result<()> {
+    let filename = plain_filename(filename)?;
     let file_path = backgrounds_dir.join(filename);
 
     if !file_path.exists() {
@@ -152,6 +281,111 @@ pub fn remove_background_image(theme_name: &str, is_system: bool, filename: &str
 
     fs::remove_file(&file_path).map_err(|e| Error::io("Failed to remove background image", e))?;
 
+    if background_kind(&file_path) == Some(BackgroundKind::Still) {
+        remove_intro_in(backgrounds_dir, filename)?;
+        remove_loop_in(backgrounds_dir, filename)?;
+    }
+
+    Ok(())
+}
+
+/// Which clip of a still: the intro played when it becomes the background,
+/// or the loop played over it while it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clip {
+    Intro,
+    Loop,
+}
+
+impl Clip {
+    pub fn noun(self) -> &'static str {
+        match self {
+            Clip::Intro => "intro",
+            Clip::Loop => "loop",
+        }
+    }
+}
+
+/// Gives the still `still` the clip copied from `source`, replacing any it
+/// had. An intro can be any video Omarchy plays; a loop must be an `.mp4`.
+pub fn set_clip(theme_name: &str, still: &str, clip: Clip, source: &Path) -> Result<PathBuf> {
+    let backgrounds_dir = omarchist_theme_dir(theme_name)?.join("backgrounds");
+    set_clip_in(&backgrounds_dir, still, clip, source)
+}
+
+/// Removes the still's clip, if it has one.
+pub fn remove_clip(theme_name: &str, still: &str, clip: Clip) -> Result<()> {
+    let backgrounds_dir = omarchist_theme_dir(theme_name)?.join("backgrounds");
+    let still = plain_filename(still)?;
+    match clip {
+        Clip::Intro => remove_intro_in(&backgrounds_dir, still)?,
+        Clip::Loop => remove_loop_in(&backgrounds_dir, still)?,
+    }
+    log::info!("removed the {} of {still} in {theme_name}", clip.noun());
+    Ok(())
+}
+
+fn set_clip_in(backgrounds_dir: &Path, still: &str, clip: Clip, source: &Path) -> Result<PathBuf> {
+    let still = plain_filename(still)?;
+    if background_kind(Path::new(still)) != Some(BackgroundKind::Still)
+        || !backgrounds_dir.join(still).is_file()
+    {
+        return Err(Error::Invalid(format!(
+            "Only a still image in this theme can have an {}",
+            clip.noun()
+        )));
+    }
+    let ext = lowercase_extension(source).unwrap_or_default();
+    let dest = match clip {
+        Clip::Intro if is_video(source) => backgrounds_dir
+            .join(INTROS_DIR)
+            .join(format!("{}.{ext}", file_stem(still))),
+        Clip::Loop if ext == LOOP_EXTENSION => loop_path(backgrounds_dir, still),
+        Clip::Intro => {
+            return Err(Error::Invalid(format!(
+                "An intro must be a video ({})",
+                VIDEO_EXTENSIONS.join(", ")
+            )));
+        }
+        Clip::Loop => return Err(Error::Invalid("A loop must be an .mp4 video".into())),
+    };
+    let dir = dest
+        .parent()
+        .ok_or(Error::UnknownDirectory("backgrounds"))?;
+    fs::create_dir_all(dir)
+        .map_err(|e| Error::io(format!("Failed to create the {} folder", clip.noun()), e))?;
+    // Copy beside the destination first, so a failed copy never leaves the
+    // still without the clip it had.
+    let staged = dir.join(format!(".{}.omarchist-new", file_stem(still)));
+    fs::copy(source, &staged)
+        .map_err(|e| Error::io(format!("Failed to copy the {}", clip.noun()), e))?;
+    if clip == Clip::Intro {
+        // Omarchy plays the first extension it finds, so an intro of
+        // another type must go.
+        remove_intro_in(backgrounds_dir, still)?;
+    }
+    fs::rename(&staged, &dest).map_err(|e| {
+        let _ = fs::remove_file(&staged);
+        Error::io(format!("Failed to save the {}", clip.noun()), e)
+    })?;
+    log::info!("set the {} of {still} to {}", clip.noun(), dest.display());
+    Ok(dest)
+}
+
+fn remove_intro_in(backgrounds_dir: &Path, still: &str) -> Result<()> {
+    while let Some(intro) = intro_for(backgrounds_dir, still) {
+        fs::remove_file(&intro).map_err(|e| Error::io("Failed to remove the intro", e))?;
+    }
+    let _ = fs::remove_dir(backgrounds_dir.join(INTROS_DIR));
+    Ok(())
+}
+
+fn remove_loop_in(backgrounds_dir: &Path, still: &str) -> Result<()> {
+    if let Some(clip) = loop_for(backgrounds_dir, still) {
+        fs::remove_file(&clip).map_err(|e| Error::io("Failed to remove the loop", e))?;
+    }
+    // Only goes when empty.
+    let _ = fs::remove_dir(backgrounds_dir.join(LOOPS_DIR));
     Ok(())
 }
 
@@ -159,15 +393,8 @@ pub fn clear_background_images(theme_name: &str, is_system: bool) -> Result<()> 
     let backgrounds_dir =
         get_backgrounds_dir(theme_name, is_system).ok_or(Error::UnknownDirectory("backgrounds"))?;
 
-    if !backgrounds_dir.exists() {
-        return Ok(());
-    }
-
-    // List all images and delete them
-    let images = list_background_images(theme_name, is_system)?;
-    for image_path in images {
-        fs::remove_file(&image_path)
-            .map_err(|e| Error::io("Failed to remove background image", e))?;
+    for background in list_backgrounds_in(&backgrounds_dir)? {
+        remove_background_in(&backgrounds_dir, &background.filename)?;
     }
 
     Ok(())
@@ -219,5 +446,122 @@ pub fn is_custom_theme(theme_name: &str) -> bool {
         path.exists()
     } else {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        BackgroundKind, Clip, intro_for, list_backgrounds_in, loop_for, remove_background_in,
+        set_clip_in,
+    };
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "omarchist-backgrounds-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The layout of Omarchy 4.6's `catppuccin` theme.
+    fn catppuccin(dir: &std::path::Path) {
+        for file in [
+            "1-totoro.webp",
+            "2-waves.webp",
+            "3-blue-eye.webp",
+            "omarchy.webp",
+            "rain.MP4",
+            "cat.gif",
+            "notes.txt",
+            "intros/1-totoro.mp4",
+            "intros/2-waves.mp4",
+            "loops/1-totoro.mp4",
+        ] {
+            let path = dir.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "x").unwrap();
+        }
+    }
+
+    #[test]
+    fn backgrounds_list_stills_gifs_and_videos_with_their_clips() {
+        let dir = scratch("list");
+        catppuccin(&dir);
+        let list = list_backgrounds_in(&dir).unwrap();
+        let names: Vec<_> = list.iter().map(|b| b.filename.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "1-totoro.webp",
+                "2-waves.webp",
+                "3-blue-eye.webp",
+                "cat.gif",
+                "omarchy.webp",
+                "rain.MP4"
+            ]
+        );
+        assert_eq!(list[0].intro, Some(dir.join("intros/1-totoro.mp4")));
+        assert_eq!(list[0].loop_clip, Some(dir.join("loops/1-totoro.mp4")));
+        assert_eq!(list[1].intro, Some(dir.join("intros/2-waves.mp4")));
+        assert_eq!(list[1].loop_clip, None);
+        assert_eq!(list[3].kind, BackgroundKind::Gif);
+        assert_eq!(list[5].kind, BackgroundKind::Video);
+        assert_eq!(list[5].intro, None, "a video has no intro");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_intro_is_found_under_any_video_extension() {
+        let dir = scratch("intro-ext");
+        fs::create_dir_all(dir.join("intros")).unwrap();
+        fs::write(dir.join("intros/dusk.webm"), "x").unwrap();
+        assert_eq!(
+            intro_for(&dir, "dusk.png"),
+            Some(dir.join("intros/dusk.webm"))
+        );
+        assert_eq!(intro_for(&dir, "dawn.png"), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_still_gets_and_loses_its_clips() {
+        let dir = scratch("clips");
+        let source = scratch("clips-source");
+        fs::write(dir.join("dusk.png"), "still").unwrap();
+        fs::write(source.join("old.webm"), "old").unwrap();
+        fs::write(source.join("new.MP4"), "new").unwrap();
+        fs::write(source.join("photo.jpg"), "no").unwrap();
+
+        set_clip_in(&dir, "dusk.png", Clip::Intro, &source.join("old.webm")).unwrap();
+        assert_eq!(
+            intro_for(&dir, "dusk.png"),
+            Some(dir.join("intros/dusk.webm"))
+        );
+        // A new intro of another type replaces the old one.
+        set_clip_in(&dir, "dusk.png", Clip::Intro, &source.join("new.MP4")).unwrap();
+        assert!(!dir.join("intros/dusk.webm").exists());
+        assert_eq!(
+            fs::read_to_string(dir.join("intros/dusk.mp4")).unwrap(),
+            "new"
+        );
+
+        assert!(set_clip_in(&dir, "dusk.png", Clip::Loop, &source.join("old.webm")).is_err());
+        assert!(set_clip_in(&dir, "dusk.png", Clip::Intro, &source.join("photo.jpg")).is_err());
+        assert!(set_clip_in(&dir, "gone.png", Clip::Intro, &source.join("new.MP4")).is_err());
+        set_clip_in(&dir, "dusk.png", Clip::Loop, &source.join("new.MP4")).unwrap();
+        assert_eq!(loop_for(&dir, "dusk.png"), Some(dir.join("loops/dusk.mp4")));
+
+        // Removing the still takes its clips, and their empty folders, too.
+        remove_background_in(&dir, "dusk.png").unwrap();
+        assert!(!dir.join("intros").exists());
+        assert!(!dir.join("loops").exists());
+        assert!(remove_background_in(&dir, "../dusk.png").is_err());
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&source);
     }
 }
