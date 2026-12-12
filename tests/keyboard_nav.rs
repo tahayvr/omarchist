@@ -384,3 +384,133 @@ async fn the_themes_page_searches_by_name(cx: &mut TestAppContext) {
         assert_eq!(window.find("theme-grid").focused(), Some(true));
     });
 }
+
+/// The Theme Designer on `tab` (0 General, 1 Colors, 2 Backgrounds), from
+/// the tab strip it opens on.
+fn open_designer_tab(
+    cx: &mut TestAppContext,
+    theme: &str,
+    tab: usize,
+) -> gpui_kit::WindowHandle<gpui_kit::component::Root> {
+    let (handle, _) = open(cx, ActivePage::ThemeEdit(theme.into()));
+    for _ in 0..tab {
+        with(cx, handle, |window, cx| window.press("right", cx));
+        settle(cx, handle);
+    }
+    handle
+}
+
+#[gpui_kit::test]
+fn a_derived_colour_is_overridden_and_handed_back(cx: &mut TestAppContext) {
+    use omarchist::system::themes::theme_management::create_theme_from_defaults;
+    // The test home first, so the theme is never made in the real one.
+    common::home();
+    create_theme_from_defaults("ui-shades").expect("a theme in the test home");
+    let colors = common::home().join(".config/omarchy/themes/ui-shades/colors.toml");
+    let toml = std::fs::read_to_string(&colors).unwrap();
+    std::fs::write(&colors, format!("{toml}orange = \"#ff8000\"\n")).unwrap();
+
+    let handle = open_designer_tab(cx, "ui-shades", 1);
+    // The shades and the splash are below the fold; only what is on screen
+    // is drawn.
+    with(cx, handle, |window, cx| {
+        window.scroll(
+            "colors-normal-red",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-2000.))),
+            cx,
+        )
+    });
+    settle(cx, handle);
+    with(cx, handle, |window, cx| {
+        // Brown is derived (marked auto); orange is the theme's own.
+        assert!(window.find("colors-shades-brown-hex-auto").visible());
+        assert!(window.try_find("colors-shades-brown-reset").is_none());
+        assert!(window.try_find("colors-shades-orange-hex-auto").is_none());
+        assert!(
+            window
+                .find("colors-splash-splash-accent-hex-auto")
+                .visible()
+        );
+        window.click("colors-shades-orange-reset", cx);
+    });
+    // The save waits for edits to stop.
+    cx.executor().advance_clock(Duration::from_millis(400));
+    settle(cx, handle);
+    with(cx, handle, |window, _| {
+        assert!(window.find("colors-shades-orange-hex-auto").visible());
+        assert!(window.try_find("colors-shades-orange-reset").is_none());
+    });
+    let saved = std::fs::read_to_string(&colors).unwrap();
+    assert!(!saved.contains("orange"), "{saved}");
+    assert!(saved.contains("muted = "), "{saved}");
+}
+
+#[gpui_kit::test]
+fn a_still_shows_its_clips_and_loses_its_intro(cx: &mut TestAppContext) {
+    use omarchist::system::themes::theme_management::create_theme_from_defaults;
+    common::home();
+    create_theme_from_defaults("ui-clips").expect("a theme in the test home");
+    let backgrounds = common::home().join(".config/omarchy/themes/ui-clips/backgrounds");
+    // The default theme ships two stills, which sort first.
+    std::fs::create_dir_all(backgrounds.join("intros")).unwrap();
+    std::fs::write(backgrounds.join("dusk.png"), "still").unwrap();
+    std::fs::write(backgrounds.join("rain.mp4"), "video").unwrap();
+    std::fs::write(backgrounds.join("intros/dusk.mp4"), "intro").unwrap();
+
+    let handle = open_designer_tab(cx, "ui-clips", 2);
+    with(cx, handle, |window, cx| {
+        assert!(
+            window.find(("bg-intro", 2usize)).visible(),
+            "a still has clips"
+        );
+        assert!(window.find(("bg-loop", 2usize)).visible());
+        assert!(
+            window.try_find(("bg-intro", 3usize)).is_none(),
+            "a video has none"
+        );
+        window.click(("bg-intro", 2usize), cx);
+    });
+    settle(cx, handle);
+    // Removing a clip asks first.
+    assert!(backgrounds.join("intros/dusk.mp4").exists());
+    with(cx, handle, |window, cx| window.click("ok", cx));
+    settle(cx, handle);
+    assert!(!backgrounds.join("intros/dusk.mp4").exists());
+    assert!(backgrounds.join("dusk.png").exists());
+}
+
+#[gpui_kit::test]
+fn the_install_dialog_refuses_what_it_must_not_clone(cx: &mut TestAppContext) {
+    use omarchist::system::themes::theme_management::create_theme_from_defaults;
+    common::home();
+    create_theme_from_defaults("ui-mine").expect("a theme in the test home");
+    let (handle, _) = open(cx, ActivePage::Themes);
+    with(cx, handle, |window, cx| window.click("install-theme", cx));
+    settle(cx, handle);
+    // Neither address is installed: the first is not https, the second
+    // gives no usable folder name. Nothing is cloned, and the dialog stays
+    // open with an error. (An address naming one of the person's own
+    // themes is refused the same way, before anything runs; a unit test in
+    // `community.rs` covers it, so no test here can reach the script.)
+    for url in [
+        "git@github.com:me/omarchy-ui-mine-theme.git",
+        "https://github.com/me/..",
+    ] {
+        with(cx, handle, |window, cx| {
+            assert_eq!(window.find("install-theme-url").focused(), Some(true));
+            window.press("ctrl-a", cx);
+            window.input(url, cx);
+            window.click("install-theme-submit", cx);
+        });
+        settle(cx, handle);
+        with(cx, handle, |window, cx| {
+            assert!(window.find("install-theme-dialog").visible());
+            window.clear_notifications(cx);
+            window.click("install-theme-url", cx);
+        });
+        settle(cx, handle);
+    }
+    let mine = common::home().join(".config/omarchy/themes/ui-mine");
+    assert!(mine.join("omarchist.json").exists());
+    assert!(!mine.join(".git").exists());
+}

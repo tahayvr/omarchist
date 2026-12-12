@@ -14,6 +14,7 @@ use gpui_component::{
     switch::Switch,
     v_flex,
 };
+use gpui_kit::TestSupportExt;
 
 pub struct FormField {
     label: String,
@@ -271,6 +272,7 @@ pub fn color_field(
 
     v_flex()
         .id(id.clone())
+        .test_support()
         .gap_2()
         .child(field_label(label, Some(trailing)))
         .child(ColorPicker::new(picker_state))
@@ -309,6 +311,7 @@ impl RenderOnce for HexValue {
                 this.child(
                     div()
                         .id(SharedString::from(format!("{}-auto", self.id)))
+                        .test_support()
                         .child("auto"),
                 )
             })
