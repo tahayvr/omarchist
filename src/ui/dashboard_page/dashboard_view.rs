@@ -122,22 +122,27 @@ impl Render for DashboardView {
             3
         };
         let on = |id: &str| !self.hidden.iter().any(|hidden| hidden == id);
-        let small: Vec<AnyElement> = [
-            ("look", self.look.clone().into_any_element()),
-            ("quick", self.quick.clone().into_any_element()),
-            ("system", self.system.clone().into_any_element()),
-            ("keybinds", self.keybinds.clone().into_any_element()),
-        ]
-        .into_iter()
-        .filter_map(|(id, card)| on(id).then_some(card))
-        .collect();
+        // Each with roughly how tall it is, in rows, so the columns come
+        // out even: a card goes into the shortest column so far.
+        let small = [
+            ("look", 7, self.look.clone().into_any_element()),
+            ("quick", 4, self.quick.clone().into_any_element()),
+            ("system", 5, self.system.clone().into_any_element()),
+            ("keybinds", 3, self.keybinds.clone().into_any_element()),
+        ];
         let flows = on("flows").then(|| self.flows.clone());
-        // The small cards deal out into columns of equal width; the Flows
-        // card, which holds two lists side by side, takes a full row.
-        let mut dealt: Vec<Vec<AnyElement>> = (0..columns).map(|_| Vec::new()).collect();
-        for (ix, card) in small.into_iter().enumerate() {
-            dealt[ix % columns].push(card);
+        let mut dealt: Vec<(u32, Vec<AnyElement>)> =
+            (0..columns).map(|_| (0, Vec::new())).collect();
+        for (id, height, card) in small {
+            if !on(id) {
+                continue;
+            }
+            if let Some(column) = dealt.iter_mut().min_by_key(|(filled, _)| *filled) {
+                column.0 += height;
+                column.1.push(card);
+            }
         }
+        let dealt = dealt.into_iter().map(|(_, cards)| cards);
         v_flex()
             .id("dashboard-view")
             .key_context(KEY_CONTEXT)
@@ -149,7 +154,6 @@ impl Render for DashboardView {
             .child(
                 div().flex().flex_row().items_start().gap_4().children(
                     dealt
-                        .into_iter()
                         .filter(|column| !column.is_empty())
                         .map(|column| v_flex().flex_1().min_w_0().gap_4().children(column)),
                 ),

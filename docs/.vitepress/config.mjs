@@ -83,6 +83,7 @@ export default defineConfig({
         items: [
           { text: "Introduction", link: "/" },
           { text: "Installation", link: "/#installation" },
+          { text: "Dashboard", link: "/dashboard" },
           { text: "Settings", link: "/#settings" },
           { text: "CLI", link: "/cli" },
           { text: "Keyboard Navigation", link: "/keyboard" },

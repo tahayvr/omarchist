@@ -250,7 +250,7 @@ Centralized in `MainWindowView`:
 
 ```rust
 pub enum ActivePage {
-    Dashboard,             // the landing page (Ctrl+0): cards in `src/ui/dashboard_page/` (the Flows card so far: the last 6 runs of any flow, and up to 6 automations that are on with their state)
+    Dashboard,             // the landing page (Ctrl+0): see "Dashboard" below
     Themes,
     ThemeEdit(String),
     Configuration,
@@ -265,6 +265,17 @@ pub enum ActivePage {
     About,
 }
 ```
+
+### Dashboard
+
+`src/ui/dashboard_page/`: `dashboard_view.rs` lays the cards out, each card an entity of its own that reads off the UI thread in `refresh` and draws through `card::frame(Head { id, icon, title, accent, note, link }, body, cx)` (the frame, `card::fact`, `card::rows`, `card::empty` are the only shapes a card uses).
+
+- **Layout**: one, two or three columns by the usual breakpoints; a small card goes into the shortest column so far (each has a rough height in `DashboardView::render`), the Flows card and Needs attention take a full row. `settings.dashboard_hidden_cards` (ids `look`, `quick`, `system`, `keybinds`, `flows`) switches cards off from the Settings dialog's Dashboard page, which emits `AppEvent::RefreshDashboard`.
+- **Needs attention** (`attention_card.rs`) is the only place a standing state is gathered across areas: `gather(live)` fills a `Facts`, and the pure `notices(&Facts)` turns it into lines, each with an area, a sentence and a `Target` (a page, the Omarchy dialog, Settings). The page draws the card only when it has lines. A new standing state anywhere in the app is a field of `Facts` and an arm of `notices`, with a unit test. What asks the compositor or the package repositories (`hyprctl configerrors`, `omarchy-update-available`, at most every 30 minutes) runs only once `set_live` was called.
+- **Quick settings** (`quick_card.rs`) holds no setting of its own: `DEFAULT_ITEMS` are ids of Configuration items (`config_page::pages`), read and written through the same `Backing`, optimistic with a read-back. Add a row by adding an id; only Omarchy-backed switches and dropdowns qualify (a test checks every id resolves).
+- **Look** reads `~/.local/state/omarchy/current/` and Omarchy's own `omarchy-theme-color --all`, `omarchy-icons-current`, `omarchy-font-current`; **System** reads `/proc`, sysfs, `hyprctl -j` and `df`; **Keybinds** reads `keybinds.json` and a scan. A video background is named, not drawn.
+- **Pinned flows**: `settings.dashboard_pinned_flows`, toggled by `flows::PinFlow` in a flow card's menu, drawn by `FlowsCard::render_pinned`; an id whose flow is gone is skipped.
+- **Live**: `DashboardView::watch_runs` (from `main.rs` only) reads Look, Quick settings and System again every 4 s and Needs attention every 20 s, and only while `set_shown(true)` (the main view says so in `sync_settings_watch`). A test window has no loop; `tests/dashboard_ui.rs` waits for the first read.
 
 ### Focus and Keyboard Navigation
 

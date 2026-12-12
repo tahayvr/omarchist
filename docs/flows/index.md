@@ -64,6 +64,7 @@ The id comes from the flow's name and never changes, so renaming a flow breaks n
 - **App launcher** adds the flow to your app menu with its own icon.
 - **At startup** runs it after every login through Omarchy's `post-boot` hook.
 - **Files menu** adds it to Nautilus's right-click **Scripts** menu. The files you picked become the flow's [input](/flows/input). The switch shows only when Nautilus is installed: Folio, the file manager Omarchy 4.6 ships, has no Scripts menu.
+- **Pin to Dashboard**, in a flow card's menu, adds it to the [Dashboard](/dashboard) as a run button.
 - **Automations** start it by themselves: at a time, when an app opens, when the charger is unplugged. See [Automations](/flows/automations).
 
 A flow can be given something to work on: words on the command line, piped text, files, or the text you have selected. See [Input](/flows/input).
