@@ -182,7 +182,9 @@ fn automations(
                 .iter()
                 .find(|past| past.flow_id == flow.id && past.run.trigger == label);
             let last_text = last.map(|past| history::ago(past.run.started, now_ts));
-            let (state, detail) = if !service_on {
+            // An automation started by an Omarchy hook runs without the
+            // service, so the service being off does not pause it.
+            let (state, detail) = if !service_on && automation.event.needs_service() {
                 (AutoState::Paused, "Automations are off".to_string())
             } else if let Some(run) = live {
                 let at = run

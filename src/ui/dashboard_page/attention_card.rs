@@ -339,7 +339,8 @@ fn gather(live: bool) -> Facts {
                 .triggers
                 .automations
                 .iter()
-                .filter(|automation| automation.enabled)
+                // One started by an Omarchy hook runs without the service.
+                .filter(|automation| automation.enabled && automation.event.needs_service())
                 .count();
         }
         if automations > 0 && !service::is_enabled() {
