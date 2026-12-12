@@ -2390,7 +2390,9 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                             },
                         },
                         "Show Suspend",
-                        "Offer Suspend in the system menu"
+                        "Offer Suspend in the system menu",
+                        // Omarchy turns sleep off on machines where it fails.
+                        Some(&["sh", "-c", "! omarchy-sleep-disabled"])
                     ),
                     action!(
                         "lock-now",
@@ -2408,7 +2410,7 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
         title: "Power",
         icon: "icons/power.svg",
         group: PageGroup::Omarchy,
-        description: "Power profiles and the battery",
+        description: "Power profiles, the battery, and hibernation",
         groups: &[
             GroupDef {
                 title: "Power Profile",
@@ -2458,6 +2460,31 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                         "Show the percentage next to the battery in the bar",
                         LAPTOP
                     ),
+                    o_dropdown!(
+                        "battery-limit",
+                        Backing {
+                            read: Read::Command {
+                                argv: &["omarchy-battery-limit", "status"],
+                                parse: Parse::Line,
+                                // UPower announces nothing to watch, and the
+                                // bar's battery panel can change it.
+                                changes: Changes::Poll,
+                            },
+                            write: Write::Command(&["omarchy-battery-limit"]),
+                        },
+                        "Charge Limit",
+                        "Stop charging at the battery's limit to make it last longer",
+                        Options::Static(&[
+                            ("on", "Limit"),
+                            ("once", "Full once, then limit"),
+                            ("off", "Charge to full"),
+                        ]),
+                        Some(&[
+                            "sh",
+                            "-c",
+                            "[ \"$(omarchy-battery-limit status)\" != unsupported ]",
+                        ])
+                    ),
                     action!(
                         "hybrid-gpu",
                         "Hybrid GPU",
@@ -2468,6 +2495,29 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                         Some(&["omarchy-hw-hybrid-gpu"])
                     ),
                 ],
+            },
+            GroupDef {
+                title: "Sleep",
+                items: &[feature!(
+                    "hibernation",
+                    "Hibernation",
+                    "Save the session to disk and power off; uses disk space the size of your memory",
+                    Read::Command {
+                        argv: &["omarchy-hibernation-available"],
+                        parse: Parse::Succeeds,
+                        changes: Changes::Rarely,
+                    },
+                    &["omarchy-hibernation-setup"],
+                    Some(&["omarchy-hibernation-remove"]),
+                    // Where the setup script would only say it cannot.
+                    Some(&[
+                        "sh",
+                        "-c",
+                        "! omarchy-sleep-disabled && ! omarchy-hw-aarch64-apple \
+                         && [ \"$(omarchy-boot-backend)\" != none ] \
+                         && grep -qw disk /sys/power/state",
+                    ])
+                )],
             },
         ],
     },
@@ -2528,7 +2578,7 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
         title: "Default Apps",
         icon: "icons/blocks.svg",
         group: PageGroup::Omarchy,
-        description: "The browser, terminal, and editor Omarchy opens",
+        description: "The browser, terminal, editor, and dictation Omarchy uses",
         groups: &[GroupDef {
             title: "Defaults",
             items: &[
@@ -2595,12 +2645,34 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                         ("plain", "plain", "Plain", "plain"),
                         ("nvim", "nvim", "Neovim", "nvim"),
                         ("code", "code", "VS Code", "code"),
-                        ("cursor", "cursor", "Cursor", "cursor"),
+                        // Omarchy's name for the `cursor` package's editor.
+                        ("cursor", "cursor", "Grok Build", "cursor"),
                         ("zed", "zeditor", "Zed", "zeditor"),
                         ("sublime_text", "subl", "Sublime Text", "subl"),
                         ("helix", "helix", "Helix", "helix"),
                         ("vim", "vim", "Vim", "vim"),
                         ("emacs", "emacs", "Emacs", "emacs"),
+                    ])
+                ),
+                o_dropdown!(
+                    "default-dictation",
+                    Backing {
+                        read: Read::Command {
+                            argv: &["omarchy-default-dictation"],
+                            parse: Parse::Line,
+                            // Written once the installer in the terminal
+                            // has set the backend up.
+                            changes: Changes::Config("omarchy/defaults/dictation"),
+                        },
+                        // Opens the backend's installer in Omarchy's terminal.
+                        write: Write::Command(&["omarchy-default-dictation"]),
+                    },
+                    "Dictation",
+                    "Turns speech into text; picking one installs and sets it up",
+                    Options::Static(&[
+                        ("voxtype", "Voxtype"),
+                        ("hex", "Hex"),
+                        ("superwhisper", "Superwhisper"),
                     ])
                 ),
             ],
@@ -2708,31 +2780,76 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
         title: "Displays",
         icon: "icons/monitor.svg",
         group: PageGroup::Omarchy,
-        description: "Scale, night light, and the laptop display",
+        description: "Resolution, rotation, scale, night light, and the laptop display",
         groups: &[
+            // Each script works on the focused monitor and saves what it
+            // sets for that monitor in `monitors/settings`. The focused
+            // monitor changes whenever focus moves, so these are polled.
             GroupDef {
-                title: "Scale",
-                items: &[o_dropdown!(
-                    "monitor-scale",
-                    Backing {
-                        read: Read::Command {
-                            argv: &["omarchy-hyprland-monitor-scaling"],
-                            parse: Parse::Line,
-                            changes: Changes::Poll,
+                title: "Focused Monitor",
+                items: &[
+                    o_dropdown!(
+                        "monitor-resolution",
+                        Backing {
+                            read: Read::Command {
+                                argv: &["omarchy-hyprland-monitor-resolution"],
+                                parse: Parse::Line,
+                                changes: Changes::Poll,
+                            },
+                            // A size alone takes the fastest refresh rate.
+                            write: Write::Command(&["omarchy-hyprland-monitor-resolution"]),
                         },
-                        write: Write::Command(&["omarchy-hyprland-monitor-scaling"]),
-                    },
-                    "Scale",
-                    "Scale of the focused monitor",
-                    Options::Static(&[
-                        ("1", "1×"),
-                        ("1.25", "1.25×"),
-                        ("1.6", "1.6×"),
-                        ("2", "2×"),
-                        ("3", "3×"),
-                        ("4", "4×"),
-                    ])
-                )],
+                        "Resolution",
+                        "Size of the focused monitor, at its fastest refresh rate",
+                        Options::Lines(&[
+                            "sh",
+                            "-c",
+                            "hyprctl monitors -j \
+                             | jq -r '.[] | select(.focused == true) | .availableModes[]' \
+                             | sed 's/@.*//' | sort -u -t x -k1,1nr -k2,2nr",
+                        ])
+                    ),
+                    o_dropdown!(
+                        "monitor-rotation",
+                        Backing {
+                            read: Read::Command {
+                                argv: &["omarchy-hyprland-monitor-rotate"],
+                                parse: Parse::Line,
+                                changes: Changes::Poll,
+                            },
+                            write: Write::Command(&["omarchy-hyprland-monitor-rotate"]),
+                        },
+                        "Rotation",
+                        "Turn the focused monitor clockwise",
+                        Options::Static(&[
+                            ("0", "Normal"),
+                            ("90", "90°"),
+                            ("180", "180°"),
+                            ("270", "270°"),
+                        ])
+                    ),
+                    o_dropdown!(
+                        "monitor-scale",
+                        Backing {
+                            read: Read::Command {
+                                argv: &["omarchy-hyprland-monitor-scaling"],
+                                parse: Parse::Line,
+                                changes: Changes::Poll,
+                            },
+                            write: Write::Command(&["omarchy-hyprland-monitor-scaling"]),
+                        },
+                        "Scale",
+                        "Scale of the focused monitor",
+                        Options::Static(&[
+                            ("1", "1×"),
+                            ("1.25", "1.25×"),
+                            ("1.6", "1.6×"),
+                            ("2", "2×"),
+                            ("3", "3×"),
+                            ("4", "4×"),
+                        ])
+                    ),
+                ],
             },
             GroupDef {
                 title: "Night Light",
@@ -2821,7 +2938,7 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
         title: "Devices",
         icon: "icons/usb.svg",
         group: PageGroup::Omarchy,
-        description: "Touchpad, touchscreen, and Bluetooth",
+        description: "Keyboard, touchpad, touchscreen, and Bluetooth",
         groups: &[
             GroupDef {
                 title: "Input",
@@ -2861,6 +2978,32 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                 ],
             },
             GroupDef {
+                title: "Keyboard",
+                items: &[o_dropdown!(
+                    "keyboard-top-row",
+                    Backing {
+                        read: Read::Command {
+                            argv: &["omarchy-device-keyboard-toprow"],
+                            parse: Parse::Line,
+                            changes: Changes::Rarely,
+                        },
+                        // Writes a modprobe option and rebuilds the boot
+                        // image, which asks for the password.
+                        write: Write::Terminal(&["omarchy-device-keyboard-toprow"]),
+                    },
+                    "Top Row",
+                    "What the top row sends without Fn; Fn gives the other",
+                    Options::Static(&[("mediakeys", "Media keys"), ("fnkeys", "F1–F12"),]),
+                    // Only ASUS and Apple keyboard drivers keep Fn-lock on
+                    // the host; others keep it in their own firmware.
+                    Some(&[
+                        "sh",
+                        "-c",
+                        "[ \"$(omarchy-device-keyboard-toprow)\" != unsupported ]",
+                    ])
+                )],
+            },
+            GroupDef {
                 title: "Bluetooth",
                 items: &[o_switch!(
                     "bluetooth-power",
@@ -2885,117 +3028,264 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
         title: "Network",
         icon: "icons/wifi.svg",
         group: PageGroup::Omarchy,
-        description: "DNS and Wi-Fi",
-        groups: &[GroupDef {
-            title: "Network",
-            items: &[
-                o_dropdown!(
-                    "dns",
-                    Backing {
-                        read: Read::Command {
-                            argv: &["omarchy-dns"],
-                            parse: Parse::Line,
-                            changes: Changes::Rarely,
+        description: "Wi-Fi, DNS, and the computer's name",
+        groups: &[
+            GroupDef {
+                title: "Wi-Fi",
+                items: &[
+                    o_switch!(
+                        "wifi-radio",
+                        Backing {
+                            read: Read::Command {
+                                argv: &["omarchy-network-wifi", "status", "--json"],
+                                parse: Parse::JsonStrIs {
+                                    field: "radio",
+                                    value: "on",
+                                },
+                                // NetworkManager announces nothing to watch,
+                                // and the bar's Wi-Fi panel can change it.
+                                changes: Changes::Poll,
+                            },
+                            write: Write::Bool {
+                                on: &[&["omarchy-network-wifi", "on"]],
+                                off: &[&["omarchy-network-wifi", "off"]],
+                            },
                         },
-                        write: Write::Command(&["omarchy-dns"]),
-                    },
-                    "DNS",
-                    "Resolver for every connection; asks for your password",
-                    Options::Static(&[
-                        ("DHCP", "From the network (DHCP)"),
-                        ("Cloudflare", "Cloudflare"),
-                        ("Google", "Google"),
-                        ("AliDNS", "AliDNS"),
-                    ])
-                ),
-                o_dropdown!(
-                    "wifi-band",
-                    Backing {
-                        read: Read::Command {
-                            argv: &["omarchy-network-band"],
-                            // `band` is the one in use; `selected` is the pin.
-                            parse: Parse::TokenOfLine("selected"),
-                            changes: Changes::Rarely,
+                        "Wi-Fi",
+                        "Turn the Wi-Fi radio on or off",
+                        Some(&["sh", "-c", "nmcli -t -f TYPE device | grep -qx wifi"])
+                    ),
+                    o_dropdown!(
+                        "wifi-band",
+                        Backing {
+                            read: Read::Command {
+                                argv: &["omarchy-network-band"],
+                                // `band` is the one in use; `selected` is the pin.
+                                parse: Parse::TokenOfLine("selected"),
+                                changes: Changes::Rarely,
+                            },
+                            write: Write::Command(&["omarchy-network-band"]),
                         },
-                        write: Write::Command(&["omarchy-network-band"]),
-                    },
-                    "Wi-Fi Band",
-                    "Pin the band of the active connection",
-                    Options::Static(&[
-                        ("auto", "Automatic"),
-                        ("2.4", "2.4 GHz"),
-                        ("5", "5 GHz"),
-                        ("6", "6 GHz"),
-                    ])
-                ),
-            ],
-        }],
+                        "Wi-Fi Band",
+                        "Pin the band of the active connection",
+                        Options::Static(&[
+                            ("auto", "Automatic"),
+                            ("2.4", "2.4 GHz"),
+                            ("5", "5 GHz"),
+                            ("6", "6 GHz"),
+                        ])
+                    ),
+                ],
+            },
+            GroupDef {
+                title: "DNS",
+                items: &[
+                    // Custom servers read back as `Custom`, which the menu
+                    // shows as it is; they are typed in the terminal below.
+                    o_dropdown!(
+                        "dns",
+                        Backing {
+                            read: Read::Command {
+                                argv: &["omarchy-dns"],
+                                parse: Parse::Line,
+                                // Every provider rewrites it.
+                                changes: Changes::File("/etc/systemd/resolved.conf"),
+                            },
+                            write: Write::Command(&["omarchy-dns"]),
+                        },
+                        "DNS",
+                        "Resolver for every connection; may ask for your password",
+                        Options::Static(&[
+                            ("DHCP", "From the network (DHCP)"),
+                            ("Cloudflare", "Cloudflare"),
+                            ("Google", "Google"),
+                            ("AliDNS", "AliDNS"),
+                        ])
+                    ),
+                    action!(
+                        "dns-custom",
+                        "Custom DNS",
+                        "Use DNS servers you type in",
+                        "Set…",
+                        &["omarchy-dns", "Custom"],
+                        true
+                    ),
+                ],
+            },
+            GroupDef {
+                title: "Computer",
+                items: &[action!(
+                    "hostname",
+                    "Computer Name",
+                    "How this computer shows up on the network",
+                    "Rename…",
+                    &["omarchy-setup-hostname"],
+                    true
+                )],
+            },
+        ],
     },
     PageDef {
         title: "Security",
         icon: "icons/shield.svg",
         group: PageGroup::Omarchy,
-        description: "Ways to unlock and log in; each opens a terminal",
-        groups: &[GroupDef {
-            title: "Authentication",
-            items: &[
-                feature!(
-                    "fingerprint",
-                    "Fingerprint",
-                    "Unlock, sudo, and polkit with a fingerprint",
-                    Read::Command {
-                        argv: &["pacman", "-Q", "fprintd"],
-                        parse: Parse::Succeeds,
-                        changes: Changes::Rarely,
-                    },
-                    &["omarchy-setup-security-fingerprint"],
-                    Some(&["omarchy-remove-security-fingerprint"]),
-                    Some(&["omarchy-hw-fingerprint"])
-                ),
-                feature!(
-                    "fido2",
-                    "FIDO2 Key",
-                    "Sudo and polkit with a hardware security key",
-                    Read::Command {
-                        argv: &["pacman", "-Q", "pam-u2f"],
-                        parse: Parse::Succeeds,
-                        changes: Changes::Rarely,
-                    },
-                    &["omarchy-setup-security-fido2"],
-                    Some(&["omarchy-remove-security-fido2"])
-                ),
-                feature!(
-                    "sshd",
-                    "SSH Server",
-                    "Accept SSH logins with a key; opens the firewall",
-                    Read::Command {
-                        argv: &["systemctl", "is-enabled", "sshd"],
-                        parse: Parse::Succeeds,
-                        changes: Changes::Rarely,
-                    },
-                    &["omarchy-setup-security-sshd"],
-                    Some(&["omarchy-remove-security-sshd"])
-                ),
-                feature!(
-                    "sudoless-docker",
-                    "Sudoless Docker",
-                    "Use Docker without sudo; equivalent to root",
-                    Read::Command {
-                        argv: &["omarchy-sudo-docker", "--configured"],
-                        parse: Parse::Fails,
-                        changes: Changes::Rarely,
-                    },
-                    &["omarchy-setup-security-sudoless-docker"],
-                    Some(&["omarchy-remove-security-sudoless-docker"])
-                ),
-            ],
-        }],
+        description: "Ways to unlock, log in, and sign; each opens a terminal",
+        groups: &[
+            GroupDef {
+                title: "Authentication",
+                items: &[
+                    feature!(
+                        "fingerprint",
+                        "Fingerprint",
+                        "Unlock, sudo, and polkit with a fingerprint",
+                        Read::Command {
+                            argv: &["pacman", "-Q", "fprintd"],
+                            parse: Parse::Succeeds,
+                            changes: Changes::Rarely,
+                        },
+                        &["omarchy-setup-security-fingerprint"],
+                        Some(&["omarchy-remove-security-fingerprint"]),
+                        Some(&["omarchy-hw-fingerprint"])
+                    ),
+                    feature!(
+                        "fido2",
+                        "FIDO2 Key",
+                        "Sudo and polkit with a hardware security key",
+                        Read::Command {
+                            argv: &["pacman", "-Q", "pam-u2f"],
+                            parse: Parse::Succeeds,
+                            changes: Changes::Rarely,
+                        },
+                        &["omarchy-setup-security-fido2"],
+                        Some(&["omarchy-remove-security-fido2"])
+                    ),
+                    // `--active` asks sudo's policy without a prompt.
+                    feature!(
+                        "passwordless-sudo",
+                        "Passwordless Sudo",
+                        "Sudo without a password for a while or for good, for agents that need it",
+                        Read::Command {
+                            argv: &["omarchy-sudo-passwordless", "--active"],
+                            parse: Parse::Succeeds,
+                            changes: Changes::Rarely,
+                        },
+                        &["omarchy-sudo-passwordless"],
+                        Some(&["omarchy-sudo-passwordless", "--disable"])
+                    ),
+                    feature!(
+                        "passwordless-login",
+                        "Passwordless Login",
+                        "Unlock the encrypted disk at boot without its password; weakens the encryption",
+                        Read::Command {
+                            argv: &["omarchy-setup-security-passwordless-login", "--active"],
+                            parse: Parse::Succeeds,
+                            changes: Changes::Rarely,
+                        },
+                        &["omarchy-setup-security-passwordless-login"],
+                        Some(&["omarchy-setup-security-passwordless-login", "--disable"]),
+                        // It only applies to a root drive encrypted with LUKS.
+                        Some(&[
+                            "sh",
+                            "-c",
+                            "src=$(findmnt -no SOURCE /) \
+                             && lsblk -nsro FSTYPE \"${src%%[*}\" | grep -qx crypto_LUKS",
+                        ])
+                    ),
+                    // One guide enables, checks, and disables it.
+                    feature!(
+                        "secure-boot",
+                        "Secure Boot",
+                        "Have the firmware start only Omarchy's signed boot chain",
+                        Read::Command {
+                            argv: &[
+                                "od",
+                                "-An",
+                                "-tu1",
+                                "-j4",
+                                "-N1",
+                                "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c",
+                            ],
+                            parse: Parse::LineIs("1"),
+                            changes: Changes::Rarely,
+                        },
+                        &["omarchy-setup-security-secure-boot"],
+                        Some(&["omarchy-setup-security-secure-boot"]),
+                        // Omarchy's menu offers it under the same condition.
+                        Some(&[
+                            "sh",
+                            "-c",
+                            "[ -x /usr/bin/omarchy-boot-secure ] \
+                             && { [ \"$(omarchy-boot-backend)\" = systemd-boot ] \
+                             || omarchy-boot-switch --available; }",
+                        ])
+                    ),
+                ],
+            },
+            GroupDef {
+                title: "Services",
+                items: &[
+                    feature!(
+                        "sshd",
+                        "SSH Server",
+                        "Accept SSH logins with a key; opens the firewall",
+                        Read::Command {
+                            argv: &["systemctl", "is-enabled", "sshd"],
+                            parse: Parse::Succeeds,
+                            changes: Changes::Rarely,
+                        },
+                        &["omarchy-setup-security-sshd"],
+                        Some(&["omarchy-remove-security-sshd"])
+                    ),
+                    feature!(
+                        "ssh-agent",
+                        "SSH Agent",
+                        "Keep SSH keys unlocked for the session",
+                        Read::Command {
+                            argv: &[
+                                "systemctl",
+                                "--user",
+                                "-q",
+                                "is-enabled",
+                                "gcr-ssh-agent.socket"
+                            ],
+                            parse: Parse::Succeeds,
+                            changes: Changes::Rarely,
+                        },
+                        &["omarchy-setup-security-ssh-agent"],
+                        Some(&["omarchy-remove-service-ssh-agent"])
+                    ),
+                    feature!(
+                        "sudoless-docker",
+                        "Sudoless Docker",
+                        "Use Docker without sudo; equivalent to root",
+                        Read::Command {
+                            argv: &["omarchy-sudo-docker", "--configured"],
+                            parse: Parse::Fails,
+                            changes: Changes::Rarely,
+                        },
+                        &["omarchy-setup-security-sudoless-docker"],
+                        Some(&["omarchy-remove-security-sudoless-docker"])
+                    ),
+                ],
+            },
+            GroupDef {
+                title: "Git",
+                items: &[action!(
+                    "git-identity",
+                    "Git Identity",
+                    "The name and email on your commits, and signing in to GitHub",
+                    "Set up…",
+                    &["omarchy-setup-git"],
+                    true
+                )],
+            },
+        ],
     },
     PageDef {
         title: "Updates & Resets",
         icon: "icons/refresh-cw.svg",
         group: PageGroup::Omarchy,
-        description: "Package channel, firmware, time, and config resets",
+        description: "Channel, kernel, snapshots, restarts, and config resets",
         groups: &[
             GroupDef {
                 title: "Updates",
@@ -3019,6 +3309,33 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                             ("dev", "Development"),
                         ])
                     ),
+                    // `get` prints nothing when the boot order leaves the
+                    // choice to the loader, which reads as not set.
+                    o_dropdown!(
+                        "kernel",
+                        Backing {
+                            read: Read::Command {
+                                argv: &["omarchy-kernel", "get"],
+                                parse: Parse::Line,
+                                changes: Changes::Rarely,
+                            },
+                            // Asks for the password on screen (polkit).
+                            write: Write::Command(&["omarchy-kernel", "set"]),
+                        },
+                        "Kernel",
+                        "The kernel that boots by default, from the next restart",
+                        Options::Lines(&["omarchy-kernel", "list"]),
+                        Some(&["sh", "-c", "[ \"$(omarchy-kernel list | wc -l)\" -gt 1 ]"])
+                    ),
+                    action!(
+                        "snapshot-create",
+                        "Snapshot",
+                        "Save the system as it is now, to boot back into",
+                        "Create…",
+                        &["omarchy-snapshot", "create"],
+                        true,
+                        Some(&["omarchy-cmd-present", "snapper"])
+                    ),
                     action!(
                         "firmware-update",
                         "Firmware",
@@ -3030,46 +3347,49 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                 ],
             },
             GroupDef {
-                title: "Time",
+                title: "Restart",
                 items: &[
-                    // Picked here; the change itself needs sudo, so it runs in
-                    // Omarchy's terminal, as `omarchy-menu-timezone` does.
-                    o_dropdown!(
-                        "timezone",
-                        Backing {
-                            read: Read::Command {
-                                argv: &["timedatectl", "show", "-p", "Timezone", "--value"],
-                                parse: Parse::Line,
-                                changes: Changes::File("/etc/localtime"),
-                            },
-                            write: Write::Terminal(&[
-                                "bash",
-                                "-c",
-                                "sudo timedatectl set-timezone \"$1\" && omarchy-shell -q omarchy.clock refresh",
-                                "set-timezone",
-                            ]),
-                        },
-                        "Timezone",
-                        "The system timezone",
-                        Options::Lines(&["timedatectl", "list-timezones"])
+                    action!(
+                        "restart-audio",
+                        "Audio",
+                        "Restart the audio services and recover a stuck USB device",
+                        "Restart…",
+                        &["omarchy-restart-audio"],
+                        true
                     ),
-                    o_switch!(
-                        "time-sync",
-                        Backing {
-                            read: Read::Command {
-                                argv: &["timedatectl", "show", "-p", "NTP", "--value"],
-                                parse: Parse::LineIs("yes"),
-                                changes: Changes::Rarely,
-                            },
-                            write: Write::Terminal(&[
-                                "bash",
-                                "-c",
-                                "sudo timedatectl set-ntp \"$1\"",
-                                "set-ntp",
-                            ]),
-                        },
-                        "Automatic Time",
-                        "Keep the clock in sync over the network"
+                    action!(
+                        "restart-wifi",
+                        "Wi-Fi",
+                        "Unblock Wi-Fi and turn its radio back on",
+                        "Restart…",
+                        &["omarchy-restart-wifi"],
+                        true,
+                        Some(&["sh", "-c", "nmcli -t -f TYPE device | grep -qx wifi"])
+                    ),
+                    action!(
+                        "restart-bluetooth",
+                        "Bluetooth",
+                        "Unblock Bluetooth",
+                        "Restart…",
+                        &["omarchy-restart-bluetooth"],
+                        true
+                    ),
+                    action!(
+                        "restart-trackpad",
+                        "Trackpad",
+                        "Reset the trackpad's driver when it stops responding",
+                        "Restart…",
+                        &["omarchy-restart-trackpad"],
+                        true,
+                        Some(&["omarchy-hw-touchpad"])
+                    ),
+                    action!(
+                        "restart-shell",
+                        "Shell",
+                        "Restart the bar, notifications, and the rest of the shell",
+                        "Restart",
+                        &["omarchy-restart-shell"],
+                        false
                     ),
                 ],
             },
@@ -3090,6 +3410,22 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                         "Reset the bar layout and shell settings",
                         "Reset…",
                         &["omarchy-refresh-shell"],
+                        true
+                    ),
+                    action!(
+                        "reset-dock",
+                        "Dock",
+                        "Reset the dock's settings and pinned apps; keeps a backup of shell.json",
+                        "Reset…",
+                        &["omarchy-refresh-dock"],
+                        true
+                    ),
+                    action!(
+                        "reset-night-light",
+                        "Night Light",
+                        "Overwrite your hyprsunset config with Omarchy's and restart it",
+                        "Reset…",
+                        &["omarchy-refresh-hyprsunset"],
                         true
                     ),
                     action!(
