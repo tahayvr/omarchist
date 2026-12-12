@@ -9,7 +9,7 @@ use gpui_component::Icon;
 use crate::system::apps::DesktopApp;
 use crate::system::flows::actions::{self, FieldKind};
 use crate::system::flows::condition::Condition;
-use crate::system::flows::{Flow, OnClick, StepKind, format_duration, vars};
+use crate::system::flows::{ButtonAction, Flow, OnClick, StepKind, format_duration, vars};
 use crate::system::keybinds::Dispatcher;
 use crate::system::keybinds::action::{Action, ActionKind, program_name};
 use crate::ui::flows_page::step_types::{StepChoice, StepGroup};
@@ -114,18 +114,36 @@ impl SummaryContext<'_> {
                 title,
                 body,
                 on_click,
+                buttons,
                 ..
             } => {
-                let mut detail = body.trim().to_string();
-                if let Some(action) = on_click {
-                    if !detail.is_empty() {
-                        detail.push_str(" · ");
-                    }
-                    detail.push_str(match action {
-                        OnClick::Copy => "click to copy",
-                        OnClick::Open => "click to open",
-                    });
+                let mut parts: Vec<String> = Vec::new();
+                if !body.trim().is_empty() {
+                    parts.push(body.trim().to_string());
                 }
+                if let Some(action) = on_click {
+                    parts.push(
+                        match action {
+                            OnClick::Copy => "click to copy",
+                            OnClick::Open => "click to open",
+                        }
+                        .to_string(),
+                    );
+                }
+                // Each button with what it does, in full, so a flow from
+                // someone else is read before it runs.
+                for button in buttons {
+                    let target = button.target.trim();
+                    let does = match button.action {
+                        ButtonAction::Flow => format!("runs {}", self.flow_name(target)),
+                        ButtonAction::Open if target.is_empty() => "opens the message".to_string(),
+                        ButtonAction::Open => format!("opens {target}"),
+                        ButtonAction::Copy if target.is_empty() => "copies the message".to_string(),
+                        ButtonAction::Copy => format!("copies {target}"),
+                    };
+                    parts.push(format!("{}: {does}", button.label.trim()));
+                }
+                let detail = parts.join(" · ");
                 StepSummary {
                     icon: StepIcon::Path("icons/bell.svg"),
                     title: quoted("Notify", title),
@@ -439,6 +457,8 @@ mod tests {
             body: "{{url}}".into(),
             on_click: Some(super::OnClick::Open),
             target: String::new(),
+            sticky: false,
+            buttons: Vec::new(),
         });
         assert_eq!(notify.detail, "{{url}} · click to open");
 

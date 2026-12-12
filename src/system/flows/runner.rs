@@ -16,7 +16,8 @@ use super::prompt::{Desktop, Prompter, menu_options};
 use super::store::load_flow;
 use super::vars::Vars;
 use super::{
-    Flow, InputFallback, MAX_DEPTH, MAX_ROUNDS, OnClick, OnError, Step, StepKind, StepPath,
+    ButtonAction, Flow, InputFallback, MAX_DEPTH, MAX_ROUNDS, OnClick, OnError, SENDER_MARKERS,
+    Step, StepKind, StepPath,
 };
 
 /// How one step ended.
@@ -502,23 +503,45 @@ impl<'a> Runner<'a> {
                 body,
                 on_click,
                 target,
+                sticky,
+                buttons,
             } => {
                 let title = vars.text(title)?;
                 let body = vars.text(body)?;
+                // Without a target, a click or a button acts on what the
+                // notification shows.
+                let shown = |target: String| {
+                    [target, body.clone(), title.clone()]
+                        .into_iter()
+                        .find(|t| !t.trim().is_empty())
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string()
+                };
                 let click = match on_click {
-                    Some(action) => {
-                        let target = vars.text(target)?;
-                        // Without a target the notification acts on what
-                        // it shows.
-                        let target = [target, body.clone(), title.clone()]
-                            .into_iter()
-                            .find(|t| !t.trim().is_empty())
-                            .unwrap_or_default();
-                        Some((*action, target.trim().to_string()))
-                    }
+                    Some(action) => Some((*action, shown(vars.text(target)?))),
                     None => None,
                 };
-                notify(&title, &body, click)?;
+                let mut pressed = Vec::new();
+                for button in buttons {
+                    let label = vars.text(&button.label)?;
+                    let target = match button.action {
+                        ButtonAction::Flow => button.target.trim().to_string(),
+                        _ => shown(vars.text(&button.target)?),
+                    };
+                    pressed.push(Pressed {
+                        label: label.trim().to_string(),
+                        action: button.action,
+                        target,
+                    });
+                }
+                notify(&Notice {
+                    title,
+                    body,
+                    sticky: *sticky,
+                    click,
+                    buttons: pressed,
+                })?;
                 None
             }
             StepKind::Flow { id, input } => {
@@ -882,44 +905,48 @@ fn dispatch(expr: &str) -> Result<()> {
     }
 }
 
+/// A notification as it is sent: its text with the variables filled in,
+/// and what a click and its buttons do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub title: String,
+    pub body: String,
+    pub sticky: bool,
+    pub click: Option<(OnClick, String)>,
+    pub buttons: Vec<Pressed>,
+}
+
+/// A notification's button with its target filled in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pressed {
+    pub label: String,
+    pub action: ButtonAction,
+    pub target: String,
+}
+
+/// What a flow run from a notification's button is recorded as.
+pub const BUTTON_TRIGGER: &str = "Notification";
+
 /// A plain notification goes through `notify-send`. One that does
-/// something when clicked goes through Omarchy's own sender, whose
-/// `--exec` takes the click command as separate words, so the target is
-/// only ever one argument of it.
-fn notify(title: &str, body: &str, click: Option<(OnClick, String)>) -> Result<()> {
-    let mut cmd = match &click {
-        None => {
-            let mut cmd = Command::new("notify-send");
-            // `--` keeps a title such as "-t 5 minutes" from being read as options.
-            cmd.args(["-a", "Omarchist", "--", title.trim()]);
-            if !body.trim().is_empty() {
-                cmd.arg(body.trim());
-            }
-            cmd
+/// something when clicked, has buttons, or stays goes through Omarchy's
+/// own sender ([`sender_args`]).
+fn notify(notice: &Notice) -> Result<()> {
+    let plain = notice.click.is_none() && notice.buttons.is_empty() && !notice.sticky;
+    let mut cmd = if plain {
+        let mut cmd = Command::new("notify-send");
+        // `--` keeps a title such as "-t 5 minutes" from being read as options.
+        cmd.args(["-a", "Omarchist", "--", notice.title.trim()]);
+        if !notice.body.trim().is_empty() {
+            cmd.arg(notice.body.trim());
         }
-        Some((action, target)) => {
-            let mut cmd = Command::new("omarchy-notification-send");
-            cmd.args(["--app-name", "Omarchist", "-u", "normal"]);
-            // The script reads a leading dash as one of its options.
-            let title = title.trim();
-            if title.starts_with('-') {
-                cmd.arg(format!("\u{200b}{title}"));
-            } else {
-                cmd.arg(title);
-            }
-            let body = body.trim();
-            if body.starts_with('-') {
-                cmd.arg(format!("\u{200b}{body}"));
-            } else if !body.is_empty() {
-                cmd.arg(body);
-            }
-            cmd.arg("--exec");
-            match action {
-                OnClick::Copy => cmd.args(["wl-copy", "--", target]),
-                OnClick::Open => cmd.args(["xdg-open", &expand_home(target)]),
-            };
-            cmd
-        }
+        cmd
+    } else {
+        let mut cmd = Command::new("omarchy-notification-send");
+        cmd.args(sender_args(
+            notice,
+            &crate::system::binary::omarchist_binary(),
+        )?);
+        cmd
     };
     let status = cmd
         .stdin(Stdio::null())
@@ -933,6 +960,90 @@ fn notify(title: &str, body: &str, click: Option<(OnClick, String)>) -> Result<(
         Err(Error::Invalid(
             "The notification could not be sent".to_string(),
         ))
+    }
+}
+
+/// The arguments of `omarchy-notification-send` for `notice`. The click
+/// goes after `--exec`, which takes the rest of the line as the command's
+/// words, so the target is only ever one argument of it. Each button is
+/// `--action <label> <program> <words>…`: the program and its leading
+/// words are fixed here, the target is one word, and a target the sender
+/// would read as the end of the words (`--with`, …) is refused rather
+/// than sent. `binary` is what a button that runs a flow starts.
+pub fn sender_args(notice: &Notice, binary: &str) -> Result<Vec<String>> {
+    let mut args: Vec<String> = ["--app-name", "Omarchist", "-u", "normal"]
+        .map(String::from)
+        .to_vec();
+    if notice.sticky {
+        args.push("--sticky".into());
+    }
+    // The script reads a leading dash as one of its options.
+    let text = |value: &str| {
+        let value = value.trim();
+        if value.starts_with('-') {
+            format!("\u{200b}{value}")
+        } else {
+            value.to_string()
+        }
+    };
+    args.push(text(&notice.title));
+    if !notice.body.trim().is_empty() {
+        args.push(text(&notice.body));
+    }
+    if let Some((action, target)) = &notice.click {
+        args.push("--exec".into());
+        match action {
+            OnClick::Copy => args.extend(["wl-copy".into(), "--".into(), target.clone()]),
+            OnClick::Open => args.extend(["xdg-open".into(), open_target(target)]),
+        }
+        return Ok(args);
+    }
+    for button in notice.buttons.iter().take(super::MAX_BUTTONS) {
+        if button.label.is_empty() {
+            return Err(Error::Invalid("A button has no label".to_string()));
+        }
+        if SENDER_MARKERS.contains(&button.target.as_str()) {
+            return Err(Error::Invalid(format!(
+                "'{}' cannot use '{}' as its target",
+                button.label, button.target
+            )));
+        }
+        args.extend(["--action".into(), button.label.clone()]);
+        match button.action {
+            ButtonAction::Flow => {
+                if !super::is_slug(&button.target) {
+                    return Err(Error::Invalid(format!(
+                        "'{}' does not name a flow",
+                        button.label
+                    )));
+                }
+                args.extend([
+                    binary.to_string(),
+                    "flow".into(),
+                    "run".into(),
+                    button.target.clone(),
+                    "--trigger".into(),
+                    BUTTON_TRIGGER.into(),
+                ]);
+            }
+            ButtonAction::Open => args.extend(["xdg-open".into(), open_target(&button.target)]),
+            ButtonAction::Copy => {
+                args.extend(["wl-copy".into(), "--".into(), button.target.clone()])
+            }
+        }
+    }
+    Ok(args)
+}
+
+/// What `xdg-open` is handed: `~/notes` as a full path (it gets no shell
+/// to expand it), and a path that starts with a dash as `./-…`, so it is
+/// never read as one of its options.
+fn open_target(target: &str) -> String {
+    let target = expand_home(target);
+    if target.starts_with('-') {
+        format!("./{target}")
+    } else {
+        target
     }
 }
 
@@ -1891,5 +2002,124 @@ mod tests {
         outer.steps = vec![Step::new(StepKind::flow("missing"))];
         let (outcome, _) = events(&outer, &loader);
         assert!(outcome.failures[0].1.contains("no flow missing"));
+    }
+}
+
+#[cfg(test)]
+mod sender_tests {
+    use super::{BUTTON_TRIGGER, Notice, Pressed, sender_args};
+    use crate::system::flows::{ButtonAction, OnClick};
+
+    fn notice() -> Notice {
+        Notice {
+            title: "Done".into(),
+            body: "-5 left".into(),
+            sticky: false,
+            click: None,
+            buttons: Vec::new(),
+        }
+    }
+
+    fn pressed(label: &str, action: ButtonAction, target: &str) -> Pressed {
+        Pressed {
+            label: label.into(),
+            action,
+            target: target.into(),
+        }
+    }
+
+    #[test]
+    fn a_click_is_the_rest_of_the_line() {
+        let args = sender_args(
+            &Notice {
+                click: Some((OnClick::Copy, "a; rm -rf ~".into())),
+                ..notice()
+            },
+            "/usr/bin/omarchist",
+        )
+        .unwrap();
+        assert_eq!(
+            args,
+            [
+                "--app-name",
+                "Omarchist",
+                "-u",
+                "normal",
+                "Done",
+                "\u{200b}-5 left",
+                "--exec",
+                "wl-copy",
+                "--",
+                "a; rm -rf ~"
+            ]
+        );
+    }
+
+    #[test]
+    fn each_button_is_an_action_whose_target_is_one_word() {
+        let args = sender_args(
+            &Notice {
+                sticky: true,
+                buttons: vec![
+                    pressed("Again", ButtonAction::Flow, "my-flow"),
+                    pressed("Docs", ButtonAction::Open, "-odd name"),
+                    pressed("Copy", ButtonAction::Copy, "$(reboot)"),
+                ],
+                ..notice()
+            },
+            "/opt/omarchist",
+        )
+        .unwrap();
+        assert_eq!(
+            args,
+            [
+                "--app-name",
+                "Omarchist",
+                "-u",
+                "normal",
+                "--sticky",
+                "Done",
+                "\u{200b}-5 left",
+                "--action",
+                "Again",
+                "/opt/omarchist",
+                "flow",
+                "run",
+                "my-flow",
+                "--trigger",
+                BUTTON_TRIGGER,
+                "--action",
+                "Docs",
+                "xdg-open",
+                "./-odd name",
+                "--action",
+                "Copy",
+                "wl-copy",
+                "--",
+                "$(reboot)"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_target_the_sender_reads_as_a_marker_is_refused() {
+        for marker in ["--with", "--action", "--exec"] {
+            let refused = sender_args(
+                &Notice {
+                    buttons: vec![pressed("Open", ButtonAction::Open, marker)],
+                    ..notice()
+                },
+                "omarchist",
+            );
+            assert!(refused.is_err(), "{marker}");
+        }
+        let not_a_flow = sender_args(
+            &Notice {
+                buttons: vec![pressed("Run", ButtonAction::Flow, "x; reboot")],
+                ..notice()
+            },
+            "omarchist",
+        );
+        assert!(not_a_flow.is_err());
     }
 }

@@ -28,7 +28,7 @@ Click the name in the header to change it, and the icon next to it to pick anoth
 | **Flow** | Another flow, run to completion first. A flow cannot run itself. |
 | **Command** | Any shell command. |
 | **Wait** | Pauses for a number of milliseconds (up to ten minutes), for example to let a window appear. |
-| **Notify** | Shows a desktop notification, which can copy or open something when you click it. |
+| **Notify** | Shows a desktop notification, which can copy or open something when you click it, offer up to three buttons, and stay on screen until you dismiss it. See [Notification buttons](#notification-buttons). |
 | **Ask for text**, **Choose from a list**, **Confirm**, **Pick a file**, **Pick a folder** | Stops and asks you. See [Steps that ask](/flows/asking). |
 | **If**, **Repeat**, **Repeat with each**, **Choose from a menu**, **Stop this flow** | Decides what runs, and how often. See [If, Repeat, and menus](/flows/logic). |
 | **Set the volume**, **Copy to the clipboard**, **Take a screenshot**, and about thirty more | Ready-made actions with a form instead of a command. See [Ready-made actions](/flows/actions). |
@@ -98,7 +98,7 @@ A template is a flow to start new flows from. Omarchist ships thirty built-in on
 | **Empty the Trash** | Asks first, then empties the trash. |
 | **Open Copied Link** | Opens the link on your clipboard, or tells you there is none. Uses [If and Stop](/flows/logic). |
 | **Power by Charger** | On battery: the power-saver profile and a dimmer screen. Plugged in: balanced and bright. |
-| **Leave** | A menu to lock, suspend, restart, or shut down. Restart and shut down ask first. |
+| **Leave** | A menu to lock, suspend, log out, restart, or shut down. Everything that closes your apps asks first. |
 | **Open My Sites** | Opens each link of a list in your browser. |
 | **Four Pomodoros** | Four rounds of 25 minutes of focus and a 5-minute break. |
 | **Look up Text on Screen** | Lets you drag over any text on screen, even in a picture, and searches the web for it. Uses [ready-made actions](/flows/actions). |
@@ -108,6 +108,42 @@ A template is a flow to start new flows from. Omarchist ships thirty built-in on
 | **Archive Files** | Packs the files you start it on into one archive in your home folder. Made for the **Files menu**. |
 | **Low Battery** | Switches to power saver, dims the screen, and tells you. Made for the battery [automation](/flows/automations). |
 | **Headphones On** | Sets a comfortable volume when your headphones connect. Made for the Bluetooth automation. |
+| **Airplane Mode** | Turns Wi-Fi and Bluetooth off, or back on, and says so on screen. |
+| **New Theme** | Shows the new theme's name on screen and rounds the window corners. Made for the automation **The theme changes**. |
+| **After an Update** | Tells you Omarchy was updated, with buttons for the release notes and the manual. Made for the automation **Omarchy is updated**. |
+
+### Notification buttons
+
+A **Notify** step can offer up to three buttons. Under **Buttons**, **Add button** adds one; give it a label and pick what it does:
+
+| Button | Does |
+| --- | --- |
+| **Run a flow** | Runs one of your flows. Its run history says it started from a notification. |
+| **Open** | Opens a link, a file, or a folder. Leave it empty to open the message. |
+| **Copy** | Copies a text. Leave it empty to copy the message. |
+
+Labels and what a button opens or copies take [variables](/flows/variables). A click on the notification itself does what the first button does, so **When clicked** goes away once a notification has a button. Turn on **Stay until dismissed** to keep the notification on screen until you click or close it.
+
+In the flow file, each button is a `[[step.button]]` table:
+
+```toml
+[[step]]
+type = "notify"
+title = "Omarchy is up to date"
+sticky = true
+
+[[step.button]]
+label = "What's new"
+action = "open"
+target = "https://github.com/omacom/omarchy/releases"
+
+[[step.button]]
+label = "Snooze"
+action = "flow"
+target = "snooze"
+```
+
+`action` is `flow` (with the flow's id as `target`), `open`, or `copy`. A flow with buttons, or with `sticky = true`, is written as `format = 3`.
 
 ### Your own templates
 
@@ -165,7 +201,7 @@ body = "Everything else can wait"
 ```
 
 - Step types are `exec` (with optional `wait = true`), `lua` (only `hl.dsp.*(...)` calls), `wait` (`ms`), `notify` (`title`, `body`), `flow` (`id`), the [steps that ask](/flows/asking#in-the-flow-file), the [steps that hold steps](/flows/logic#in-the-flow-file), and `action` for a [ready-made action](/flows/actions#in-the-flow-file). `enabled = false` skips a step. `output = "name"` saves a step's output for later steps; see [Variables](/flows/variables).
-- `format` is the file layout version. Omarchist writes format 1 unless the flow uses something newer (variables, steps that ask, If and Repeat, ready-made actions), which needs format 2. A file for a newer format is refused with a message to update; a file without the line is read as format 1.
+- `format` is the file layout version. Omarchist writes format 1 unless the flow uses something newer (variables, steps that ask, If and Repeat, ready-made actions), which needs format 2, or notification buttons and [Omarchy's automations](/flows/automations#automations-omarchy-starts), which need format 3. A file for a newer format is refused with a message to update; a file without the line is read as format 1.
 - `input` and `[triggers]` `files` are described under [Input](/flows/input#in-the-flow-file).
 - `[meta]` is optional: `author`, `version`, `homepage`, `tags`, `requires` (programs the flow expects), and `source` (the URL it was imported from).
 - A file without an `id` takes its file name as the id, so `night-shift.toml` or `night-shift.flow.toml` copied in just works.

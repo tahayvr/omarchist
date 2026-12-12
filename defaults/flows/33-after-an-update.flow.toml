@@ -1,0 +1,26 @@
+# This is an Omarchist flow: https://omarchist.com/flows/
+
+format = 3
+name = "After an update"
+description = "Tells you Omarchy was updated, with buttons for what is new and the manual. Made for the automation After an Omarchy update."
+icon = "bell"
+on_error = "stop"
+
+[meta]
+author = "Omarchist"
+
+[[step]]
+type = "notify"
+title = "Omarchy is up to date"
+body = "The update finished"
+sticky = true
+
+[[step.button]]
+label = "What's new"
+action = "open"
+target = "https://github.com/omacom/omarchy/releases"
+
+[[step.button]]
+label = "Manual"
+action = "open"
+target = "https://omarchy.org/manual/"

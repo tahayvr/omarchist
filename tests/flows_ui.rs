@@ -114,8 +114,8 @@ fn the_group_filters_narrow_the_list_from_the_keyboard(cx: &mut TestAppContext) 
         window.press("tab", cx);
         window.render_frame(cx);
         assert_eq!(window.find("step-picker-groups").focused(), Some(true));
-        // All, Apps, Desktop, Ask.
-        for _ in 0..3 {
+        // All, Apps, Desktop, System, Ask.
+        for _ in 0..4 {
             window.press("right", cx);
         }
         window.render_frame(cx);
@@ -393,6 +393,8 @@ fn a_notification_can_copy_when_clicked(cx: &mut TestAppContext) {
             body: String::new(),
             on_click: Some(OnClick::Copy),
             target: "https://omarchist.com".into(),
+            sticky: false,
+            buttons: Vec::new(),
         }
     );
 }
@@ -2305,4 +2307,165 @@ fn the_dashboard_lists_runs_and_automations(cx: &mut TestAppContext) {
         matches!(page, ActivePage::FlowEdit(_)),
         "an automation opens its flow in the editor, not {page:?}"
     );
+}
+
+// MARK: Notification buttons and Omarchy's hooks
+
+#[gpui_kit::test]
+fn a_notification_offers_buttons(cx: &mut TestAppContext) {
+    use omarchist::system::flows::{ButtonAction, NotifyButton};
+
+    let (handle, view) = open(cx, ActivePage::FlowNew(None));
+    open_add_step(cx, handle);
+    pick_step_type(cx, handle, "notify");
+
+    with(cx, handle, |window, cx| {
+        window.input("Update ready", cx);
+        assert!(window.find("notify-click").visible());
+        window.click("notify-button-add", cx);
+    });
+    settle(cx, handle);
+    with(cx, handle, |window, cx| {
+        // The new button's label has the keyboard.
+        assert_eq!(
+            window.find(("notify-button-label", 0usize)).focused(),
+            Some(true)
+        );
+        window.input("Docs", cx);
+        // A card with buttons does what the first one does when clicked.
+        assert!(window.try_find("notify-click").is_none());
+        window.click(("notify-button-target", 0usize), cx);
+        window.input("https://omarchist.com", cx);
+        window.click("notify-button-add", cx);
+    });
+    settle(cx, handle);
+    with(cx, handle, |window, cx| {
+        window.input("Copy it", cx);
+        // Run a flow, Open, Copy.
+        window.click(("notify-button-action-1", 2usize), cx);
+        window.render_frame(cx);
+        window.click(("notify-button-target", 1usize), cx);
+        window.input("v4.6", cx);
+        window.click("notify-sticky", cx);
+        window.click("step-save", cx);
+    });
+    settle(cx, handle);
+
+    assert_eq!(
+        edited_flow(cx, &view).steps[0].kind,
+        StepKind::Notify {
+            title: "Update ready".into(),
+            body: String::new(),
+            on_click: None,
+            target: String::new(),
+            sticky: true,
+            buttons: vec![
+                NotifyButton {
+                    label: "Docs".into(),
+                    action: ButtonAction::Open,
+                    target: "https://omarchist.com".into(),
+                },
+                NotifyButton {
+                    label: "Copy it".into(),
+                    action: ButtonAction::Copy,
+                    target: "v4.6".into(),
+                },
+            ],
+        }
+    );
+}
+
+#[gpui_kit::test]
+fn a_button_without_a_label_is_not_added(cx: &mut TestAppContext) {
+    let (handle, view) = open(cx, ActivePage::FlowNew(None));
+    open_add_step(cx, handle);
+    pick_step_type(cx, handle, "notify");
+    with(cx, handle, |window, cx| {
+        window.input("Hello", cx);
+        window.click("notify-button-add", cx);
+    });
+    settle(cx, handle);
+    with(cx, handle, |window, cx| window.click("step-save", cx));
+    settle(cx, handle);
+    with(cx, handle, |window, cx| {
+        assert!(window.has_active_dialog(cx), "the form stays open")
+    });
+    assert!(edited_flow(cx, &view).steps.is_empty());
+    // Removed again, the notification is added.
+    with(cx, handle, |window, cx| {
+        window.click(("notify-button-remove", 0usize), cx);
+        window.render_frame(cx);
+        window.click("step-save", cx);
+    });
+    settle(cx, handle);
+    assert_eq!(
+        edited_flow(cx, &view).steps[0].kind,
+        StepKind::notify("Hello", "")
+    );
+}
+
+#[gpui_kit::test]
+fn a_hook_automation_needs_no_service(cx: &mut TestAppContext) {
+    use omarchist::system::flows::automations::Event;
+
+    let (handle, view) = open(cx, ActivePage::FlowNew(None));
+    with(cx, handle, |window, cx| {
+        window.click("flow-add-automation", cx)
+    });
+    settle(cx, handle);
+    with(cx, handle, |window, cx| {
+        window.click("automation-kind", cx);
+        window.render_frame(cx);
+        window.input("theme changes", cx);
+    });
+    settle(cx, handle);
+    with(cx, handle, |window, cx| window.press("enter", cx));
+    settle(cx, handle);
+    with(cx, handle, |window, cx| {
+        assert!(window.try_find("automation-time").is_none());
+        window.click("automation-save", cx);
+    });
+    settle(cx, handle);
+
+    let flow = edited_flow(cx, &view);
+    assert_eq!(flow.triggers.automations[0].event, Event::ThemeChanged);
+    with(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.find(("flow-automation", 0usize)).visible());
+        assert!(
+            window.try_find("automations-service-off").is_none(),
+            "Omarchy starts it from its hook"
+        );
+    });
+}
+
+#[test]
+fn a_hook_automation_is_a_script_in_omarchys_hook_folder() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use omarchist::system::flows::automations::{Automation, Event};
+    use omarchist::system::flows::{Flow, Step, store};
+
+    let home = common::home();
+    let mut flow = Flow::new("ui-hooked".into(), "UI hooked".into());
+    flow.steps = vec![Step::new(StepKind::notify("Hi", "{{input}}"))];
+    flow.triggers.automations = vec![Automation::new(Event::FontChanged)];
+    store::save_flow(&flow).unwrap();
+
+    let script = home.join(".config/omarchy/hooks/font-set.d/omarchist-flow-ui-hooked");
+    let text = std::fs::read_to_string(&script).expect("the hook script");
+    assert!(text.contains("flow run ui-hooked --trigger 'When the font changes' -- \"$@\""));
+    let mode = std::fs::metadata(&script).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o755);
+
+    // Switched off, the script goes; on again, it comes back.
+    flow.triggers.automations[0].enabled = false;
+    store::save_flow(&flow).unwrap();
+    assert!(!script.exists());
+    flow.triggers.automations[0].enabled = true;
+    store::save_flow(&flow).unwrap();
+    assert!(script.exists());
+
+    store::delete_flow("ui-hooked").unwrap();
+    assert!(!script.exists(), "deleting the flow removes its hook");
 }

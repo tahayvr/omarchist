@@ -34,12 +34,17 @@ pub const DEFAULT_ICON: &str = "workflow";
 /// one is refused; a lower one goes through [`migrate`] on read. A flow is
 /// written with the lowest format that can hold it ([`Flow::required_format`]),
 /// so flows that use nothing new stay readable by older builds.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 /// Format 2 added saved outputs, `{{variable}}` references, the steps
 /// that ask (`ask`, `choose`, `confirm`, `pick`, a notification's click),
 /// and the steps that hold other steps (`if`, `repeat`, `each`, `menu`)
 /// with `stop`.
 pub const FORMAT_VARIABLES: u32 = 2;
+/// Format 3 added a notification's buttons and its `sticky` switch, and
+/// the automations Omarchy's hooks start (`theme_changed`, …). A build
+/// that reads only format 2 would drop the buttons without a word and
+/// refuse the hook automations, so such a file says it needs format 3.
+pub const FORMAT_BUTTONS_AND_HOOKS: u32 = 3;
 /// Nesting deeper than this is treated as a mistake rather than run.
 pub const MAX_DEPTH: usize = 8;
 /// How deep steps can sit inside `if`, `repeat`, `each` and `menu` steps.
@@ -354,6 +359,9 @@ pub enum StepKind {
     Wait { ms: u64 },
     /// A desktop notification. With `on_click`, clicking it copies or opens
     /// `target` (the message when there is no target, else the title).
+    /// With `buttons`, it offers up to [`MAX_BUTTONS`] of them, and a click
+    /// on the card does what the first one does. `sticky` keeps it on
+    /// screen until it is clicked or closed.
     Notify {
         title: String,
         #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -362,6 +370,11 @@ pub enum StepKind {
         on_click: Option<OnClick>,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         target: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sticky: bool,
+        /// Written as `[[step.button]]` tables.
+        #[serde(default, rename = "button", skip_serializing_if = "Vec::is_empty")]
+        buttons: Vec<NotifyButton>,
     },
     /// Runs another flow to completion, handing it `input` as its
     /// `{{input}}`.
@@ -462,6 +475,49 @@ impl OnClick {
     }
 }
 
+/// The most buttons a notification takes; Omarchy's sender refuses more.
+pub const MAX_BUTTONS: usize = 3;
+
+/// One button of a notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotifyButton {
+    pub label: String,
+    pub action: ButtonAction,
+    /// The flow's id for [`ButtonAction::Flow`]; the link, file or text
+    /// for the others (the message when it is empty, else the title).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target: String,
+}
+
+/// What a notification's button does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ButtonAction {
+    /// Runs a flow, by its id.
+    Flow,
+    /// Opens the target: a link, a file, or a folder.
+    Open,
+    /// Puts the target on the clipboard.
+    Copy,
+}
+
+impl ButtonAction {
+    pub const ALL: [ButtonAction; 3] = [ButtonAction::Flow, ButtonAction::Open, ButtonAction::Copy];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ButtonAction::Flow => "Run a flow",
+            ButtonAction::Open => "Open",
+            ButtonAction::Copy => "Copy",
+        }
+    }
+}
+
+/// The words Omarchy's sender reads as the end of a button's command. A
+/// target that is one of them would end it early, so it is refused.
+pub const SENDER_MARKERS: [&str; 3] = ["--action", "--with", "--exec"];
+
 /// The most options a `choose` step offers; a longer list is cut.
 pub const MAX_OPTIONS: usize = 500;
 
@@ -473,6 +529,22 @@ impl StepKind {
             body: body.into(),
             on_click: None,
             target: String::new(),
+            sticky: false,
+            buttons: Vec::new(),
+        }
+    }
+
+    /// The ids of the flows the step runs: a nested flow, or the flows a
+    /// notification's buttons run when clicked.
+    pub fn flows_run(&self) -> Vec<&str> {
+        match self {
+            StepKind::Flow { id, .. } => vec![id.as_str()],
+            StepKind::Notify { buttons, .. } => buttons
+                .iter()
+                .filter(|button| button.action == ButtonAction::Flow)
+                .map(|button| button.target.as_str())
+                .collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -493,11 +565,18 @@ impl StepKind {
                 title,
                 body,
                 target,
+                buttons,
                 ..
             } => {
                 let mut names = vars::names_in(title);
                 names.extend(vars::names_in(body));
                 names.extend(vars::names_in(target));
+                for button in buttons {
+                    names.extend(vars::names_in(&button.label));
+                    if button.action != ButtonAction::Flow {
+                        names.extend(vars::names_in(&button.target));
+                    }
+                }
                 names
             }
             StepKind::Ask { prompt } | StepKind::Confirm { prompt } => vars::names_in(prompt),
@@ -547,6 +626,12 @@ impl StepKind {
             }
             _ => false,
         }
+    }
+
+    /// Whether the step uses something format 3 added: a notification's
+    /// buttons or its `sticky` switch.
+    fn needs_format_3(&self) -> bool {
+        matches!(self, StepKind::Notify { buttons, sticky, .. } if !buttons.is_empty() || *sticky)
     }
 
     /// Whether the step exists only since format 2.
@@ -826,10 +911,20 @@ impl Flow {
         Ok(format!("{FILE_HEADER}{body}"))
     }
 
-    /// The lowest format that holds this flow: 2 once a step saves an
-    /// output, uses a variable, or is one of the kinds format 2 added, 1
-    /// otherwise.
+    /// The lowest format that holds this flow: 3 once a notification has
+    /// buttons or an automation is one of Omarchy's hooks, 2 once a step
+    /// saves an output, uses a variable, or is one of the kinds format 2
+    /// added, 1 otherwise.
     pub fn required_format(&self) -> u32 {
+        let uses_format_3 = self.walk().iter().any(|(_, s)| s.kind.needs_format_3())
+            || self
+                .triggers
+                .automations
+                .iter()
+                .any(|a| a.event.hook().is_some());
+        if uses_format_3 {
+            return FORMAT_BUTTONS_AND_HOOKS;
+        }
         let uses_format_2 = self.walk().iter().any(|(_, s)| {
             s.output.is_some() || !s.kind.references().is_empty() || s.kind.needs_format_2()
         });
@@ -1072,8 +1167,18 @@ impl Flow {
                 StepKind::Lua { expr } if !is_dsp_call(expr) => {
                     return fail(format!("unsupported dispatcher '{expr}'"));
                 }
-                StepKind::Notify { title, .. } if title.trim().is_empty() => {
-                    return fail("a notification needs a title".to_string());
+                StepKind::Notify {
+                    title,
+                    on_click,
+                    buttons,
+                    ..
+                } => {
+                    if title.trim().is_empty() {
+                        return fail("a notification needs a title".to_string());
+                    }
+                    if let Err(message) = validate_buttons(buttons, on_click.is_some()) {
+                        return fail(message);
+                    }
                 }
                 StepKind::Flow { id, .. } if id.is_empty() => {
                     return fail("pick the flow to run".to_string());
@@ -1168,6 +1273,51 @@ impl Flow {
         }
         Ok(())
     }
+}
+
+/// What is wrong with a notification's buttons, if anything. `clicks`
+/// says the notification also does something when clicked, which Omarchy's
+/// sender cannot combine with buttons (a click runs the first button).
+pub fn validate_buttons(buttons: &[NotifyButton], clicks: bool) -> std::result::Result<(), String> {
+    if buttons.is_empty() {
+        return Ok(());
+    }
+    if buttons.len() > MAX_BUTTONS {
+        return Err(format!("a notification has at most {MAX_BUTTONS} buttons"));
+    }
+    if clicks {
+        return Err(
+            "a notification with buttons does what the first one does when clicked; \
+             set \"When clicked\" to Nothing"
+                .to_string(),
+        );
+    }
+    for (ix, button) in buttons.iter().enumerate() {
+        let label = button.label.trim();
+        if label.is_empty() {
+            return Err(format!("button {} has no label", ix + 1));
+        }
+        if label.chars().any(char::is_control) {
+            return Err(format!("the label of button {} is one line", ix + 1));
+        }
+        if buttons[..ix].iter().any(|b| b.label.trim() == label) {
+            return Err(format!("two buttons are called '{label}'"));
+        }
+        let target = button.target.trim();
+        match button.action {
+            ButtonAction::Flow if target.is_empty() => {
+                return Err(format!("pick the flow '{label}' runs"));
+            }
+            ButtonAction::Flow if !is_slug(target) => {
+                return Err(format!("'{label}' runs '{target}', which is not a flow id"));
+            }
+            _ if SENDER_MARKERS.contains(&target) => {
+                return Err(format!("'{label}' cannot use '{target}' as its target"));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// What validation knows at one point of a flow, walking it as written.
@@ -2359,5 +2509,163 @@ mod block_tests {
             copy.kind.branches()[0][0].uid,
             original.kind.branches()[0][0].uid
         );
+    }
+}
+
+#[cfg(test)]
+mod button_tests {
+    use super::automations::{Automation, Event};
+    use super::{
+        ButtonAction, FORMAT_BUTTONS_AND_HOOKS, FORMAT_VARIABLES, Flow, NotifyButton, OnClick,
+        Step, StepKind, parse_flow, validate_buttons,
+    };
+
+    fn button(label: &str, action: ButtonAction, target: &str) -> NotifyButton {
+        NotifyButton {
+            label: label.into(),
+            action,
+            target: target.into(),
+        }
+    }
+
+    fn notify(buttons: Vec<NotifyButton>, sticky: bool) -> StepKind {
+        StepKind::Notify {
+            title: "Done".into(),
+            body: "{{date}}".into(),
+            on_click: None,
+            target: String::new(),
+            sticky,
+            buttons,
+        }
+    }
+
+    fn flow(kind: StepKind) -> Flow {
+        let mut flow = Flow::new("f".into(), "F".into());
+        flow.steps = vec![Step::new(kind)];
+        flow
+    }
+
+    #[test]
+    fn buttons_are_tables_under_their_step_and_need_format_3() {
+        let with = flow(notify(
+            vec![
+                button("Again", ButtonAction::Flow, "f"),
+                button("Docs", ButtonAction::Open, "https://omarchist.com"),
+            ],
+            true,
+        ));
+        assert_eq!(with.required_format(), FORMAT_BUTTONS_AND_HOOKS);
+        let text = with.to_toml().unwrap();
+        assert!(text.starts_with(super::FILE_HEADER), "{text}");
+        assert!(text.contains("format = 3\n"), "{text}");
+        assert!(text.contains("sticky = true\n"), "{text}");
+        assert!(
+            text.contains(
+                "[[step.button]]\nlabel = \"Docs\"\naction = \"open\"\ntarget = \"https://omarchist.com\"\n"
+            ),
+            "{text}"
+        );
+        assert_eq!(parse_flow(&text).unwrap().steps, with.steps);
+
+        // Without them, nothing new is used.
+        assert_eq!(
+            flow(notify(Vec::new(), false)).required_format(),
+            FORMAT_VARIABLES
+        );
+        assert_eq!(flow(StepKind::notify("Hi", "")).required_format(), 1);
+        // Sticky alone needs format 3 too.
+        assert_eq!(
+            flow(notify(Vec::new(), true)).required_format(),
+            FORMAT_BUTTONS_AND_HOOKS
+        );
+    }
+
+    #[test]
+    fn an_unknown_key_in_a_button_is_refused() {
+        let text = "name = \"F\"\n[[step]]\ntype = \"notify\"\ntitle = \"T\"\n\
+                    [[step.button]]\nlabel = \"L\"\naction = \"open\"\ncommand = \"rm\"\n";
+        assert!(parse_flow(text).is_err());
+    }
+
+    #[test]
+    fn buttons_are_checked() {
+        let ok = vec![
+            button("Snooze", ButtonAction::Flow, "snooze"),
+            button("Open", ButtonAction::Open, ""),
+            button("Copy", ButtonAction::Copy, "{{date}}"),
+        ];
+        assert!(validate_buttons(&ok, false).is_ok());
+        assert!(validate_buttons(&[], true).is_ok(), "no buttons, a click");
+        let refused: Vec<(Vec<NotifyButton>, bool)> = vec![
+            (
+                [ok.clone(), vec![button("Four", ButtonAction::Copy, "x")]].concat(),
+                false,
+            ),
+            (ok.clone(), true),
+            (vec![button(" ", ButtonAction::Open, "x")], false),
+            (vec![button("Two\nlines", ButtonAction::Open, "x")], false),
+            (
+                vec![
+                    button("Same", ButtonAction::Open, "x"),
+                    button("Same", ButtonAction::Copy, "y"),
+                ],
+                false,
+            ),
+            (vec![button("Run", ButtonAction::Flow, "")], false),
+            (vec![button("Run", ButtonAction::Flow, "{{input}}")], false),
+            (vec![button("Run", ButtonAction::Flow, "Not A Slug")], false),
+            (vec![button("Open", ButtonAction::Open, "--with")], false),
+        ];
+        for (buttons, clicks) in refused {
+            assert!(
+                validate_buttons(&buttons, clicks).is_err(),
+                "{buttons:?} {clicks}"
+            );
+        }
+
+        // The flow checks them as part of the step.
+        let mut clicking = notify(ok.clone(), false);
+        if let StepKind::Notify { on_click, .. } = &mut clicking {
+            *on_click = Some(OnClick::Open);
+        }
+        assert!(flow(clicking).validate().is_err());
+        assert!(flow(notify(ok, false)).validate().is_ok());
+    }
+
+    #[test]
+    fn a_buttons_variables_need_an_earlier_step() {
+        let uses = flow(notify(
+            vec![button("Copy", ButtonAction::Copy, "{{secret}}")],
+            false,
+        ));
+        assert_eq!(uses.steps[0].kind.references(), vec!["date", "secret"]);
+        assert!(uses.validate().is_err());
+    }
+
+    #[test]
+    fn the_flows_a_step_runs_include_its_buttons() {
+        let kind = notify(
+            vec![
+                button("A", ButtonAction::Flow, "one"),
+                button("B", ButtonAction::Open, "two"),
+            ],
+            false,
+        );
+        assert_eq!(kind.flows_run(), vec!["one"]);
+        assert_eq!(StepKind::flow("x").flows_run(), vec!["x"]);
+        assert!(StepKind::Stop.flows_run().is_empty());
+    }
+
+    #[test]
+    fn a_hook_automation_needs_format_3() {
+        let mut hooked = Flow::new("f".into(), "F".into());
+        hooked.triggers.automations = vec![Automation::new(Event::ThemeChanged)];
+        assert_eq!(hooked.required_format(), FORMAT_BUTTONS_AND_HOOKS);
+        let text = hooked.to_toml().unwrap();
+        assert!(
+            text.contains("[[triggers.automation]]\non = \"theme_changed\"\n"),
+            "{text}"
+        );
+        assert_eq!(parse_flow(&text).unwrap().triggers, hooked.triggers);
     }
 }

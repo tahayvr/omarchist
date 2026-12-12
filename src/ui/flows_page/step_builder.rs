@@ -16,10 +16,14 @@ use std::collections::BTreeMap;
 
 use crate::system::flows::actions::{ActionDef, Args, FieldKind};
 use crate::system::flows::condition::Condition;
-use crate::system::flows::{MAX_ROUNDS, MenuChoice, OnClick, StepKind, format_duration, vars};
+use crate::system::flows::store::load_flows;
+use crate::system::flows::{
+    ButtonAction, MAX_BUTTONS, MAX_ROUNDS, MenuChoice, NotifyButton, OnClick, StepKind,
+    format_duration, validate_buttons, vars,
+};
 use crate::system::keybinds::action::{Action, ActionKind};
 use crate::ui::flows_page::app_picker::{AppPicker, AppPickerEvent};
-use crate::ui::flows_page::option_picker::{OptionPicker, OptionPickerEvent, installed_themes};
+use crate::ui::flows_page::option_picker::{OptionPicker, OptionPickerEvent};
 use crate::ui::flows_page::step_picker::icon_tile;
 use crate::ui::flows_page::step_types::StepChoice;
 use crate::ui::flows_page::var_token;
@@ -113,7 +117,30 @@ enum ActionControl {
     /// The index of the choice, and the row's tab stop.
     Choice(usize, FocusHandle),
     App(Entity<AppPicker>),
-    Theme(Entity<OptionPicker>),
+    /// A value picked from what the machine has (a theme, an icon set).
+    Listed(Entity<OptionPicker>),
+}
+
+/// One button of a Notify step's form.
+struct ButtonRow {
+    label: Entity<InputState>,
+    action: ButtonAction,
+    /// The tab stop of the row of actions.
+    action_focus: FocusHandle,
+    /// The link, file or text an Open or Copy button acts on.
+    target: Entity<InputState>,
+    /// The flow a Run a flow button runs.
+    flow: Entity<OptionPicker>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// The flows a notification's button can run, as `(id, title)`.
+fn flow_options() -> Vec<(String, String)> {
+    load_flows()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|flow| (flow.id, crate::ui::text::title_case(&flow.name)))
+        .collect()
 }
 
 /// One [`StepBuilder::segmented`] row: its choices, the current one, and
@@ -214,6 +241,10 @@ pub struct StepBuilder {
     notify_target: Entity<InputState>,
     on_click: Option<OnClick>,
     click_focus: FocusHandle,
+    /// The notification stays until it is clicked or closed.
+    sticky: bool,
+    /// A notification's buttons, at most [`MAX_BUTTONS`].
+    buttons: Vec<ButtonRow>,
     /// The question of an Ask, Choose or Confirm step, and the title of a
     /// file chooser.
     prompt: Entity<InputState>,
@@ -296,6 +327,7 @@ impl StepBuilder {
         let mut wait_value = String::from("1000");
         let (mut title, mut body, mut target, mut on_click) =
             (String::new(), String::new(), String::new(), None);
+        let (mut sticky, mut buttons) = (false, Vec::new());
         let (mut prompt, mut options, mut from) = (String::new(), Vec::new(), String::new());
         match initial {
             Some(StepKind::Wait { ms }) => wait_value = ms.to_string(),
@@ -304,8 +336,11 @@ impl StepBuilder {
                 body: b,
                 on_click: c,
                 target: g,
+                sticky: s,
+                buttons: n,
             }) => {
                 (title, body, target, on_click) = (t.clone(), b.clone(), g.clone(), *c);
+                (sticky, buttons) = (*s, n.clone());
             }
             Some(StepKind::Ask { prompt: p }) | Some(StepKind::Confirm { prompt: p }) => {
                 prompt = p.clone()
@@ -469,6 +504,8 @@ impl StepBuilder {
             notify_target,
             on_click,
             click_focus: focus::tab_stop(cx),
+            sticky,
+            buttons: Vec::new(),
             prompt,
             options: LineList::default(),
             from,
@@ -503,6 +540,9 @@ impl StepBuilder {
         if let (StepChoice::Do(def), Some(StepKind::Action { args, .. })) = (choice, initial) {
             this.build_action_controls(def, args, window, cx);
         }
+        for button in &buttons {
+            this.add_button(Some(button), window, cx);
+        }
         // A new list starts with two fields to fill in.
         for (which, values) in [(Lines::Options, options), (Lines::Choices, choices)] {
             let values = if values.is_empty() {
@@ -515,6 +555,85 @@ impl StepBuilder {
             }
         }
         this
+    }
+
+    /// Adds a row for a notification's button, holding `button` or empty.
+    fn add_button(
+        &mut self,
+        button: Option<&NotifyButton>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        let action = button.map_or(ButtonAction::Open, |b| b.action);
+        let label = var_token::field("Label", button.map_or("", |b| b.label.as_str()), window, cx);
+        let typed = match button {
+            Some(b) if b.action != ButtonAction::Flow => b.target.as_str(),
+            _ => "",
+        };
+        let target = var_token::field("The message", typed, window, cx);
+        let flow_id = match button {
+            Some(b) if b.action == ButtonAction::Flow => b.target.clone(),
+            _ => String::new(),
+        };
+        let flow =
+            cx.new(|cx| OptionPicker::new(&flow_id, "Choose a flow", flow_options, window, cx));
+        let mut subscriptions = Vec::new();
+        for input in [&label, &target] {
+            let field = Field(input.clone());
+            subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                move |this, _, event: &InputEvent, _window, cx| match event {
+                    InputEvent::Change => this.changed(cx),
+                    InputEvent::Focus => this.target = Some(field.clone()),
+                    _ => {}
+                },
+            ));
+        }
+        subscriptions.push(cx.subscribe_in(
+            &flow,
+            window,
+            |this, _, _: &OptionPickerEvent, _window, cx| this.changed(cx),
+        ));
+        self.buttons.push(ButtonRow {
+            label: label.clone(),
+            action,
+            action_focus: focus::tab_stop(cx),
+            target,
+            flow,
+            _subscriptions: subscriptions,
+        });
+        label
+    }
+
+    fn remove_button(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix < self.buttons.len() {
+            drop(self.buttons.remove(ix));
+            self.target = None;
+            self.changed(cx);
+        }
+    }
+
+    /// The buttons the form describes, or what is missing.
+    fn notify_buttons(&self, cx: &App) -> Result<Vec<NotifyButton>, String> {
+        let mut buttons = Vec::new();
+        for (ix, row) in self.buttons.iter().enumerate() {
+            let label = row.label.read(cx).value().trim().to_string();
+            if label.is_empty() {
+                return Err(format!("Give button {} a label", ix + 1));
+            }
+            let target = match row.action {
+                ButtonAction::Flow => row.flow.read(cx).value().to_string(),
+                _ => row.target.read(cx).value().trim().to_string(),
+            };
+            buttons.push(NotifyButton {
+                label,
+                action: row.action,
+                target,
+            });
+        }
+        validate_buttons(&buttons, false).map_err(capitalize)?;
+        Ok(buttons)
     }
 
     fn lines_mut(&mut self, which: Lines) -> &mut LineList {
@@ -676,16 +795,22 @@ impl StepBuilder {
                     ));
                     ActionControl::App(picker)
                 }
-                FieldKind::Theme => {
+                FieldKind::Listed(list) => {
                     let picker = cx.new(|cx| {
-                        OptionPicker::new(&value, "Choose a theme", installed_themes, window, cx)
+                        OptionPicker::new(
+                            &value,
+                            list.placeholder(),
+                            move || list.options(),
+                            window,
+                            cx,
+                        )
                     });
                     subscriptions.push(cx.subscribe_in(
                         &picker,
                         window,
                         |this, _, _: &OptionPickerEvent, _window, cx| this.changed(cx),
                     ));
-                    ActionControl::Theme(picker)
+                    ActionControl::Listed(picker)
                 }
             };
             controls.push(control);
@@ -712,7 +837,7 @@ impl StepBuilder {
                         _ => String::new(),
                     },
                     ActionControl::App(picker) => picker.read(cx).class().to_string(),
-                    ActionControl::Theme(picker) => picker.read(cx).value().to_string(),
+                    ActionControl::Listed(picker) => picker.read(cx).value().to_string(),
                 };
                 (field.key, value)
             })
@@ -756,7 +881,7 @@ impl StepBuilder {
                     picker.read(cx).focus_handle(cx).focus(window, cx);
                     return;
                 }
-                Some(ActionControl::Theme(picker)) => {
+                Some(ActionControl::Listed(picker)) => {
                     picker.read(cx).focus_handle(cx).focus(window, cx);
                     return;
                 }
@@ -938,14 +1063,20 @@ impl StepBuilder {
                 if title.is_empty() {
                     return Err("Enter the notification's title".into());
                 }
+                let buttons = self.notify_buttons(cx)?;
+                // With buttons, a click on the card does what the first
+                // one does.
+                let on_click = self.on_click.filter(|_| buttons.is_empty());
                 Ok(StepKind::Notify {
                     title,
                     body: self.notify_body.read(cx).value().trim().to_string(),
-                    on_click: self.on_click,
-                    target: match self.on_click {
+                    on_click,
+                    target: match on_click {
                         Some(_) => self.notify_target.read(cx).value().trim().to_string(),
                         None => String::new(),
                     },
+                    sticky: self.sticky,
+                    buttons,
                 })
             }
             StepChoice::Ask => Ok(StepKind::Ask {
@@ -1244,6 +1375,7 @@ impl StepBuilder {
             }
             StepChoice::Notify => {
                 let clicked = self.on_click;
+                let has_buttons = !self.buttons.is_empty();
                 v_flex()
                     .gap_3()
                     .child(Self::field(
@@ -1258,41 +1390,57 @@ impl StepBuilder {
                             .id("notify-body")
                             .small(),
                     ))
-                    .child(Self::field(
-                        "When clicked",
-                        self.segmented(
-                            Segmented {
-                                id: "notify-click".into(),
-                                handle: &self.click_focus,
-                                choices: vec![
-                                    (None, "Nothing"),
-                                    (Some(OnClick::Copy), "Copy"),
-                                    (Some(OnClick::Open), "Open"),
-                                ],
-                                current: clicked,
-                                set: |this, value, cx| {
-                                    this.on_click = value;
-                                    this.changed(cx);
-                                },
-                            },
-                            window,
-                            cx,
-                        ),
-                    ))
-                    .when_some(clicked, |this, action| {
+                    // A click on a card with buttons does what the first
+                    // button does, so it has no setting of its own then.
+                    .when(!has_buttons, |this| {
                         this.child(Self::field(
-                            match action {
-                                OnClick::Copy => "What to copy",
-                                OnClick::Open => "What to open",
-                            },
-                            var_token::with_tokens(
-                                &self.notify_target,
-                                Input::new(&self.notify_target),
-                            )
-                            .id("notify-target")
-                            .small(),
+                            "When clicked",
+                            self.segmented(
+                                Segmented {
+                                    id: "notify-click".into(),
+                                    handle: &self.click_focus,
+                                    choices: vec![
+                                        (None, "Nothing"),
+                                        (Some(OnClick::Copy), "Copy"),
+                                        (Some(OnClick::Open), "Open"),
+                                    ],
+                                    current: clicked,
+                                    set: |this, value, cx| {
+                                        this.on_click = value;
+                                        this.changed(cx);
+                                    },
+                                },
+                                window,
+                                cx,
+                            ),
                         ))
+                        .when_some(clicked, |this, action| {
+                            this.child(Self::field(
+                                match action {
+                                    OnClick::Copy => "What to copy",
+                                    OnClick::Open => "What to open",
+                                },
+                                var_token::with_tokens(
+                                    &self.notify_target,
+                                    Input::new(&self.notify_target),
+                                )
+                                .id("notify-target")
+                                .small(),
+                            ))
+                        })
                     })
+                    .child(Self::field("Buttons", self.render_buttons(window, cx)))
+                    .child(
+                        div().text_sm().child(
+                            FocusableSwitch::new("notify-sticky")
+                                .label("Stay until dismissed")
+                                .checked(self.sticky)
+                                .on_change(cx.listener(|this, checked, _window, cx| {
+                                    this.sticky = *checked;
+                                    this.changed(cx);
+                                })),
+                        ),
+                    )
                     .into_any_element()
             }
             StepChoice::Ask | StepChoice::Confirm => v_flex()
@@ -1385,6 +1533,100 @@ impl StepBuilder {
             StepChoice::Stop => div().into_any_element(),
             StepChoice::Do(def) => self.render_action(def, window, cx),
         }
+    }
+
+    /// A notification's buttons: per row its label, what it does, and what
+    /// on; then a button that adds one, up to [`MAX_BUTTONS`].
+    fn render_buttons(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let full = self.buttons.len() >= MAX_BUTTONS;
+        v_flex()
+            .gap_2()
+            .children(self.buttons.iter().enumerate().map(|(ix, row)| {
+                let actions = self.segmented(
+                    Segmented {
+                        id: format!("notify-button-action-{ix}").into(),
+                        handle: &row.action_focus,
+                        choices: ButtonAction::ALL
+                            .iter()
+                            .map(|action| ((ix, *action), action.label()))
+                            .collect(),
+                        current: (ix, row.action),
+                        set: |this, (ix, action), cx| {
+                            if let Some(row) = this.buttons.get_mut(ix) {
+                                row.action = action;
+                            }
+                            this.target = None;
+                            this.changed(cx);
+                        },
+                    },
+                    window,
+                    cx,
+                );
+                let target: AnyElement = match row.action {
+                    ButtonAction::Flow => row.flow.clone().into_any_element(),
+                    _ => var_token::with_tokens(
+                        &row.target,
+                        Input::new(&row.target)
+                            .id(("notify-button-target", ix))
+                            .small(),
+                    )
+                    .into_any_element(),
+                };
+                v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(
+                                div().flex_1().min_w_0().child(var_token::with_tokens(
+                                    &row.label,
+                                    Input::new(&row.label)
+                                        .id(("notify-button-label", ix))
+                                        .small(),
+                                )),
+                            )
+                            .child(
+                                Button::new(("notify-button-remove", ix))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Close))
+                                    .tooltip("Remove")
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove_button(ix, cx)
+                                    })),
+                            ),
+                    )
+                    .child(actions)
+                    .child(target)
+            }))
+            .child(
+                h_flex().child(
+                    Button::new("notify-button-add")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(Icon::empty()).path("icons/plus.svg"))
+                        .label("Add button")
+                        .tooltip(if full {
+                            "A notification has at most 3 buttons"
+                        } else {
+                            "Add button"
+                        })
+                        .disabled(full)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.buttons.len() < MAX_BUTTONS {
+                                let label = this.add_button(None, window, cx);
+                                window.on_next_frame(move |window, cx| {
+                                    label.update(cx, |label, cx| label.focus(window, cx));
+                                });
+                                this.changed(cx);
+                            }
+                        })),
+                ),
+            )
+            .into_any_element()
     }
 
     /// The fields of `which`, each with a button that removes it, and one
@@ -1511,7 +1753,7 @@ impl StepBuilder {
                     )
                 }
                 ActionControl::App(picker) => picker.clone().into_any_element(),
-                ActionControl::Theme(picker) => picker.clone().into_any_element(),
+                ActionControl::Listed(picker) => picker.clone().into_any_element(),
             };
             form = form.child(Self::field(field.label, element));
         }

@@ -276,7 +276,7 @@ pub fn catalog_errors(flow: &Flow) -> Vec<String> {
     need(
         !steps
             .iter()
-            .any(|(_, step)| matches!(step.kind, StepKind::Flow { .. })),
+            .any(|(_, step)| !step.kind.flows_run().is_empty()),
         "A shared flow cannot run another flow: that flow is not shared with it",
     );
     errors
