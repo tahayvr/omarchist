@@ -33,8 +33,8 @@ Three tabs make a complete theme:
 | Tab | What it sets |
 | --- | --- |
 | **General** | The author and **Light mode**, saved as `mode` in `colors.toml`. To rename the theme, click its name in the header, or press <kbd>Enter</kbd> on it. |
-| **Colors** | Accent, background, foreground, selection, and the 16 ANSI colors, plus the window border colors (any Hyprland color, gradients included). Everything else is generated from these. |
-| **Backgrounds** | Wallpapers, shown as cards with a remove button and copied into the theme folder |
+| **Colors** | The palette, the shades, the boot splash colors, and the window border colors (any Hyprland color, gradients included). |
+| **Backgrounds** | Wallpapers, still or video, each with an optional intro and loop |
 
 ::: info Icons and the boot screen
 Since Omarchy 4.6, icons are an icon set you pick for the whole desktop (Omarchy menu › **Appearance** › **Icons**), and the boot screen takes its colors from the theme. A theme no longer carries an icon color or a boot logo.
@@ -46,11 +46,69 @@ Omarchy generates every app's look from these: terminals, the bar, notifications
 Omarchist keeps themes simple on purpose. If you want to fine-tune individual apps, try [Aether](https://github.com/bjarneo/aether), a visual theme editor made for Omarchy.
 :::
 
-The copy icon <span class="icon-inline icon-inline-copy" aria-hidden="true"></span> next to a color copies its value so you can paste it into another field. **Apply theme** (<kbd>Ctrl</kbd> + <kbd>S</kbd>), to the right of the tabs, switches your desktop to the theme you are editing; once it is the active theme the button becomes a refresh icon <span class="icon-inline icon-inline-refresh" aria-hidden="true"></span> that applies your latest changes again and keeps the wallpaper you have. Next to each **Window Borders** field, a color picker sets the border's first color; the field itself still takes a full Hyprland value, such as a gradient.
+The copy icon <span class="icon-inline icon-inline-copy" aria-hidden="true"></span> next to a color copies its value so you can paste it into another field. **Apply theme** (<kbd>Ctrl</kbd> + <kbd>S</kbd>), to the right of the tabs, switches your desktop to the theme you are editing; once it is the active theme the button becomes a refresh icon <span class="icon-inline icon-inline-refresh" aria-hidden="true"></span> that applies your latest changes again and keeps the wallpaper you have.
+
+### Colors
+
+The **Colors** tab has five groups:
+
+| Group | Colors |
+| --- | --- |
+| **Primary colors** | Accent, and the selection's foreground and background |
+| **Normal colors** | Background, red, green, yellow, blue, magenta, cyan, and foreground: the eight terminal colors |
+| **Bright colors** | Muted (the terminal's bright black), the bright versions of the six hues, and the bright foreground, which is also the cursor |
+| **Shades** | Dark, darker, and lighter background, dark and light foreground, selection, orange, and brown |
+| **Boot splash** | The background, text, accent, and error colors of the boot splash, the login screen, and the shutdown screen |
+
+Each bright color sits under its normal one. You always set the first three groups.
+
+You can leave the **Shades** and **Boot splash** colors to Omarchy. Until you pick one, Omarchy works it out from your palette, and the value under the swatch says **auto**: the darker backgrounds are your background mixed with black, orange follows yellow, brown is a darker orange, and the boot splash uses your background, foreground, accent, and red. When you pick a color, it is yours and no longer follows the palette. The reset icon <span class="icon-inline icon-inline-rotate-ccw" aria-hidden="true"></span> next to it hands it back to Omarchy; its tooltip shows the value Omarchy uses.
+
+Next to each **Window borders** field, a color picker sets the border's first color; the field itself still takes a full Hyprland value, such as a gradient.
+
+::: info Themes from earlier versions
+Omarchist 2.2 and earlier wrote the terminal colors as `color0` to `color15`. Omarchist still opens those themes, and the first change writes the palette in Omarchy's named colors (`red`, `muted`, `bright_foreground`, …). Your desktop looks the same before and after.
+:::
+
+### Backgrounds
+
+**Add backgrounds** copies pictures and videos into the theme. Omarchy goes through them in name order.
+
+- A **picture** (`png`, `jpg`, `webp`, `bmp`, or `gif`) shows as a thumbnail.
+- A **video** (`mp4`, `m4v`, `mov`, `webm`, `mkv`, or `avi`) shows as a film icon with its file name.
+
+A still picture can also have two clips, shown under its file name on its card:
+
+| Clip | Button | When it plays |
+| --- | --- | --- |
+| **Intro** | Film icon | Once, when the picture becomes your background. Any video format works. |
+| **Loop** | Loop icon | A video Omarchy loops for the picture. It must be an `.mp4` file, as in Omarchy's own themes. |
+
+Click a clip's button to add one. When the picture has the clip, the button is highlighted, and clicking it removes the clip. Removing a picture removes its intro and loop too.
+
+::: tip
+Intros play only while background intros are on (`omarchy theme bg intro enable` turns them on) and Hyprland's animations are on.
+:::
 
 ::: warning
 Omarchist edits only the themes it created. Omarchy's own themes and themes you installed from elsewhere are listed, but you cannot open them in the Theme Designer. Create your own theme instead.
 :::
+
+## Install a theme from git
+
+People share Omarchy themes as git repositories (see [omarchy.org/themes](https://omarchy.org/themes/)). To install one:
+
+1. Click **Install theme** at the top of the **Themes** page.
+2. Paste the repository's `https://` address, such as `https://github.com/owner/omarchy-name-theme.git`.
+3. Click **Install**, or press <kbd>Ctrl</kbd> + <kbd>Enter</kbd>.
+
+Omarchy clones the theme into `~/.config/omarchy/themes/` and applies it. The folder is named after the repository, without `omarchy-` and `-theme`: the example above becomes `name`.
+
+Omarchist refuses an address that would replace a theme you made: Omarchy deletes the folder of the same name before it clones. Installing the same theme again replaces the earlier copy.
+
+**Update themes** pulls the latest version of every theme you installed from git. The button is off until you have installed one.
+
+An installed theme is a community theme, even when its author made it with Omarchist. You cannot edit it in the Theme Designer, because the next update would undo your changes.
 
 ## Theme folder
 
@@ -58,7 +116,9 @@ Omarchist edits only the themes it created. Omarchy's own themes and themes you 
 ~/.config/omarchy/themes/my-theme/
 ├── omarchist.json      # marks the theme as made by Omarchist; do not edit
 ├── colors.toml         # the palette Omarchy generates everything from
-└── backgrounds/        # wallpapers
+└── backgrounds/        # wallpapers: pictures and videos
+    ├── intros/         # a picture's intro, named after it (dusk.png → dusk.mp4)
+    └── loops/          # a picture's loop, named after it (dusk.png → dusk.mp4)
 ```
 
 Omarchy generates everything else when you apply the theme. If a theme folder also holds an app's own file, such as `btop.theme` or `alacritty.toml`, Omarchy uses that file instead of generating one. Omarchist never writes these files. Delete one to let Omarchy generate it again.
