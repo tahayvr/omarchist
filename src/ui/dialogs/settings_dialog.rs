@@ -9,8 +9,8 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::{
-    ActiveTheme, Icon, Sizable as _, WindowExt,
-    button::Button,
+    ActiveTheme, Disableable as _, Icon, Sizable as _, WindowExt,
+    button::{Button, ButtonVariants as _},
     group_box::{GroupBox, GroupBoxVariant, GroupBoxVariants},
     h_flex,
     input::{InputEvent, InputState},
@@ -27,6 +27,8 @@ use crate::system::flows::service;
 use crate::system::logging;
 use crate::system::ui_theme_watcher;
 use crate::ui::app_events::{AppEvent, emit};
+use crate::ui::config_page::pages::items;
+use crate::ui::dashboard_page::quick_card;
 use crate::ui::explain::{explain, explained_label};
 use crate::ui::focus::{self, FocusSection, FocusableSwitch};
 use crate::ui::heading;
@@ -77,12 +79,22 @@ enum Row {
     BarWidget,
     LogKeepDays,
     LogFolder,
-    /// A Dashboard card is shown; the id is `dashboard_view::CARDS`'s.
+    /// A Dashboard card is shown, and where; the id is one of
+    /// `config_setup::DASHBOARD_CARDS`.
     DashboardCard(&'static str),
+    /// The Quick settings card shows this Configuration item.
+    QuickSetting(&'static str),
 }
 
 impl Row {
-    fn id(self) -> &'static str {
+    fn id(self) -> SharedString {
+        match self {
+            Row::QuickSetting(item) => format!("dashboard-quick-{item}").into(),
+            row => row.fixed_id().into(),
+        }
+    }
+
+    fn fixed_id(self) -> &'static str {
         match self {
             Row::FontSize => "font-size",
             Row::Look => "theme-mode",
@@ -104,6 +116,14 @@ impl Row {
                 "keybinds" => "dashboard-card-keybinds",
                 _ => "dashboard-card-flows",
             },
+            Row::QuickSetting(_) => "dashboard-quick",
+        }
+    }
+
+    fn item(self) -> Option<&'static crate::ui::config_page::pages::ItemDef> {
+        match self {
+            Row::QuickSetting(id) => items().find(|item| item.id == id),
+            _ => None,
         }
     }
 
@@ -129,6 +149,7 @@ impl Row {
                 "keybinds" => "Keybinds",
                 _ => "Flows",
             },
+            Row::QuickSetting(_) => self.item().map_or("", quick_card::label_of),
         }
     }
 
@@ -160,13 +181,41 @@ impl Row {
                 "keybinds" => "How many binds there are and the ones you changed last",
                 _ => "Pinned flows, recent runs and automations",
             },
+            Row::QuickSetting(_) => self.item().map_or("", |item| item.description),
         }
     }
 }
 
+/// Where a group's rows come from.
+enum Rows {
+    Fixed(&'static [Row]),
+    /// The Dashboard's cards, in the person's order.
+    DashboardCards,
+    /// Every Configuration item the Quick settings card can show, found
+    /// at run time so an item added to Configuration is offered by itself.
+    QuickSettings,
+}
+
 struct Group {
     title: &'static str,
-    rows: &'static [Row],
+    rows: Rows,
+}
+
+impl Group {
+    fn rows(&self, s: &SettingsConfig) -> Vec<Row> {
+        match &self.rows {
+            Rows::Fixed(rows) => rows.to_vec(),
+            Rows::DashboardCards => s
+                .dashboard_card_order()
+                .into_iter()
+                .map(Row::DashboardCard)
+                .collect(),
+            Rows::QuickSettings => quick_card::eligible()
+                .into_iter()
+                .map(|item| Row::QuickSetting(item.id))
+                .collect(),
+        }
+    }
 }
 
 /// One entry of the list on the left.
@@ -185,15 +234,15 @@ const PAGES: &[Page] = &[
         groups: &[
             Group {
                 title: "Appearance",
-                rows: &[Row::FontSize, Row::Look],
+                rows: Rows::Fixed(&[Row::FontSize, Row::Look]),
             },
             Group {
                 title: "Startup",
-                rows: &[Row::StartupPage],
+                rows: Rows::Fixed(&[Row::StartupPage]),
             },
             Group {
                 title: "Logs",
-                rows: &[Row::LogKeepDays, Row::LogFolder],
+                rows: Rows::Fixed(&[Row::LogKeepDays, Row::LogFolder]),
             },
         ],
     },
@@ -201,16 +250,16 @@ const PAGES: &[Page] = &[
         title: "Dashboard",
         icon: "icons/house.svg",
         area: Area::Dashboard,
-        groups: &[Group {
-            title: "Cards",
-            rows: &[
-                Row::DashboardCard("look"),
-                Row::DashboardCard("quick"),
-                Row::DashboardCard("system"),
-                Row::DashboardCard("keybinds"),
-                Row::DashboardCard("flows"),
-            ],
-        }],
+        groups: &[
+            Group {
+                title: "Cards",
+                rows: Rows::DashboardCards,
+            },
+            Group {
+                title: "Quick settings",
+                rows: Rows::QuickSettings,
+            },
+        ],
     },
     Page {
         title: "Themes",
@@ -218,7 +267,7 @@ const PAGES: &[Page] = &[
         area: Area::Themes,
         groups: &[Group {
             title: "Theme designer",
-            rows: &[Row::AutoApplyTheme],
+            rows: Rows::Fixed(&[Row::AutoApplyTheme]),
         }],
     },
     Page {
@@ -228,11 +277,11 @@ const PAGES: &[Page] = &[
         groups: &[
             Group {
                 title: "Runs",
-                rows: &[Row::NotifyFlows, Row::Automations],
+                rows: Rows::Fixed(&[Row::NotifyFlows, Row::Automations]),
             },
             Group {
                 title: "Catalog",
-                rows: &[Row::CountInstalls],
+                rows: Rows::Fixed(&[Row::CountInstalls]),
             },
         ],
     },
@@ -243,11 +292,11 @@ const PAGES: &[Page] = &[
         groups: &[
             Group {
                 title: "Updates",
-                rows: &[Row::CheckUpdates, Row::UpdateInterval, Row::NotifyUpdates],
+                rows: Rows::Fixed(&[Row::CheckUpdates, Row::UpdateInterval, Row::NotifyUpdates]),
             },
             Group {
                 title: "Bar",
-                rows: &[Row::BarWidget],
+                rows: Rows::Fixed(&[Row::BarWidget]),
             },
         ],
     },
@@ -264,6 +313,19 @@ fn open_log_folder(window: &mut Window, cx: &mut App) {
         Ok(dir) => cx.open_url(&format!("file://{}", dir.display())),
         Err(e) => notify::error(window, format!("Could not open the log folder: {e}"), cx),
     }
+}
+
+/// Moves `card` one place up (`by` -1) or down (1) the Dashboard; the
+/// order is written out in full so it no longer depends on the defaults.
+fn move_card(s: &mut SettingsConfig, card: &str, by: isize) {
+    let mut order: Vec<&str> = s.dashboard_card_order();
+    if let Some(at) = order.iter().position(|c| *c == card) {
+        let to = at as isize + by;
+        if (0..order.len() as isize).contains(&to) {
+            order.swap(at, to as usize);
+        }
+    }
+    s.dashboard_card_order = order.into_iter().map(str::to_string).collect();
 }
 
 fn row_matches(row: Row, query: &str) -> bool {
@@ -643,16 +705,17 @@ impl SettingsPanel {
                     this.set_automations(*value, window, cx);
                 }))
                 .into_any_element(),
-            Row::DashboardCard(card) => {
+            Row::DashboardCard(card) => self.card_control(row, card, cx),
+            Row::QuickSetting(item) => {
                 FocusableSwitch::new(SharedString::from(format!("{}-switch", row.id())))
-                    .checked(!s.dashboard_hidden_cards.iter().any(|hidden| hidden == card))
+                    .checked(s.dashboard_quick_settings.iter().any(|id| id == item))
                     .on_change(cx.listener(move |this, shown: &bool, _, cx| {
                         let shown = *shown;
                         this.change(
                             move |s| {
-                                s.dashboard_hidden_cards.retain(|hidden| hidden != card);
-                                if !shown {
-                                    s.dashboard_hidden_cards.push(card.to_string());
+                                s.dashboard_quick_settings.retain(|id| id != item);
+                                if shown {
+                                    s.dashboard_quick_settings.push(item.to_string());
                                 }
                             },
                             cx,
@@ -669,6 +732,72 @@ impl SettingsPanel {
                 }))
                 .into_any_element(),
         }
+    }
+
+    /// A Dashboard card's row: buttons that move it up and down the page,
+    /// and its switch.
+    fn card_control(&self, row: Row, card: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let s = &self.settings;
+        let order = s.dashboard_card_order();
+        let at = order.iter().position(|c| *c == card).unwrap_or(0);
+        let last = order.len().saturating_sub(1);
+        let mover = |suffix: &str,
+                     icon: &'static str,
+                     tip: &'static str,
+                     why: &'static str,
+                     off: bool,
+                     by: isize| {
+            Button::new(SharedString::from(format!("{}-{suffix}", row.id())))
+                .icon(Icon::new(Icon::empty()).path(icon))
+                .ghost()
+                .xsmall()
+                .disabled(off)
+                .tooltip(if off { why } else { tip })
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.change(move |s| move_card(s, card, by), cx);
+                    emit(cx, AppEvent::RefreshDashboard);
+                }))
+        };
+        h_flex()
+            .gap_1()
+            .items_center()
+            .child(mover(
+                "up",
+                "icons/arrow-up.svg",
+                "Move up",
+                "Already first",
+                at == 0,
+                -1,
+            ))
+            .child(mover(
+                "down",
+                "icons/arrow-down.svg",
+                "Move down",
+                "Already last",
+                at >= last,
+                1,
+            ))
+            .child(
+                div().pl_2().child(
+                    FocusableSwitch::new(SharedString::from(format!("{}-switch", row.id())))
+                        .checked(!s.dashboard_hidden_cards.iter().any(|hidden| hidden == card))
+                        .on_change(cx.listener(move |this, shown: &bool, _, cx| {
+                            let shown = *shown;
+                            this.change(
+                                move |s| {
+                                    s.dashboard_hidden_cards.retain(|hidden| hidden != card);
+                                    if !shown {
+                                        s.dashboard_hidden_cards.push(card.to_string());
+                                    }
+                                },
+                                cx,
+                            );
+                            emit(cx, AppEvent::RefreshDashboard);
+                        })),
+                ),
+            )
+            .into_any_element()
     }
 
     fn render_row(&self, row: Row, cx: &mut Context<Self>) -> AnyElement {
@@ -699,10 +828,10 @@ impl SettingsPanel {
             .iter()
             .filter_map(|group| {
                 let rows: Vec<AnyElement> = group
-                    .rows
-                    .iter()
-                    .filter(|row| row_matches(**row, query))
-                    .map(|row| self.render_row(*row, cx))
+                    .rows(&self.settings)
+                    .into_iter()
+                    .filter(|row| row_matches(*row, query))
+                    .map(|row| self.render_row(row, cx))
                     .collect();
                 (!rows.is_empty()).then(|| {
                     FocusSection::new(
@@ -760,8 +889,8 @@ impl SettingsPanel {
                 let hits = page
                     .groups
                     .iter()
-                    .flat_map(|g| g.rows)
-                    .filter(|row| row_matches(**row, query))
+                    .flat_map(|g| g.rows(&self.settings))
+                    .filter(|row| row_matches(*row, query))
                     .count();
                 let current = !searching && self.page == ix;
                 let icon = palette::icon(page.icon).text_color(page.area.accent(cx));
@@ -878,8 +1007,41 @@ impl Render for SettingsPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{PAGES, Row, row_matches};
+    use super::{PAGES, Row, move_card, row_matches};
+    use crate::system::config::config_setup::{DASHBOARD_CARDS, SettingsConfig};
     use crate::ui::text::folds;
+
+    #[test]
+    fn a_card_moves_one_place_and_stops_at_the_ends() {
+        let mut s = SettingsConfig::default();
+        move_card(&mut s, "quick", -1);
+        assert_eq!(
+            s.dashboard_card_order(),
+            ["quick", "look", "system", "keybinds", "flows"]
+        );
+        move_card(&mut s, "quick", -1);
+        assert_eq!(s.dashboard_card_order()[0], "quick");
+        move_card(&mut s, "flows", 1);
+        assert_eq!(s.dashboard_card_order()[4], "flows");
+        assert_eq!(s.dashboard_card_order().len(), DASHBOARD_CARDS.len());
+    }
+
+    #[test]
+    fn every_quick_setting_the_card_can_show_has_a_row() {
+        let s = SettingsConfig::default();
+        let rows: Vec<Row> = PAGES
+            .iter()
+            .flat_map(|p| p.groups)
+            .flat_map(|g| g.rows(&s))
+            .collect();
+        for id in &s.dashboard_quick_settings {
+            let row = rows
+                .iter()
+                .find(|row| matches!(row, Row::QuickSetting(item) if *item == id.as_str()))
+                .unwrap_or_else(|| panic!("{id}"));
+            assert!(!row.label().is_empty() && !row.description().is_empty());
+        }
+    }
 
     #[test]
     fn every_setting_is_on_one_page() {
@@ -901,12 +1063,13 @@ mod tests {
             Row::DashboardCard("keybinds"),
             Row::DashboardCard("flows"),
         ];
+        let s = SettingsConfig::default();
         for row in all {
             let places = PAGES
                 .iter()
                 .flat_map(|p| p.groups)
-                .flat_map(|g| g.rows)
-                .filter(|r| **r == row)
+                .flat_map(|g| g.rows(&s))
+                .filter(|r| *r == row)
                 .count();
             assert_eq!(places, 1, "{row:?}");
         }

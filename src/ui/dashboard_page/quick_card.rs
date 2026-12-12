@@ -12,6 +12,7 @@ use gpui_component::{
 };
 use serde_json::Value;
 
+use crate::system::config::config_setup::settings;
 use crate::system::omarchy_settings::{self, Backing, Choice, Read};
 use crate::ui::app_events::{AppEvent, emit};
 use crate::ui::app_view::ActivePage;
@@ -20,16 +21,44 @@ use crate::ui::dashboard_page::card::{self, Head, Link};
 use crate::ui::focus::FocusableSwitch;
 use crate::ui::palette::Area;
 
-/// The Configuration items listed, by id, in this order. An item whose
-/// `when` command fails on this machine is left out.
-pub const DEFAULT_ITEMS: &[&str] = &[
-    "night-light",
-    "do-not-disturb",
-    "stay-awake",
-    "bluetooth-power",
-    "bar-visible",
-    "bar-background",
+/// Labels for items whose Configuration label leans on the page it is on
+/// ("Background" under Bar); every other item keeps its own.
+const LABELS: &[(&str, &str)] = &[
+    ("bar-background", "Bar Background"),
+    ("profile-ac", "Power Profile"),
+    ("profile-battery", "Power Profile on Battery"),
 ];
+
+/// What the card and Settings call an item.
+pub fn label_of(item: &ItemDef) -> &'static str {
+    LABELS
+        .iter()
+        .find(|(id, _)| *id == item.id)
+        .map_or(item.label, |(_, label)| label)
+}
+
+/// The ids the card shows, in this order (`settings.dashboard_quick_settings`).
+/// An item whose `when` command fails on this machine is left out.
+fn chosen_ids() -> Vec<String> {
+    settings().dashboard_quick_settings
+}
+
+/// Every Configuration item the card can show, in the Configuration
+/// page's order: the Omarchy-backed switches and dropdowns. Built at run
+/// time, so an item another page adds is offered by itself.
+pub fn eligible() -> Vec<&'static ItemDef> {
+    pages::items().filter(|item| qualifies(item)).collect()
+}
+
+fn qualifies(item: &ItemDef) -> bool {
+    matches!(
+        (&item.source, &item.field),
+        (
+            Source::Omarchy(_),
+            FieldDef::Switch | FieldDef::DynamicDropdown { .. }
+        )
+    )
+}
 
 /// One setting as the card holds it.
 struct Row {
@@ -51,9 +80,9 @@ struct Loaded {
 
 /// The items of `ids` this card can show: Omarchy-backed switches and
 /// dropdowns the Configuration page knows.
-pub(crate) fn items_for(ids: &[&str]) -> Vec<(&'static ItemDef, Backing)> {
+pub(crate) fn items_for<S: AsRef<str>>(ids: &[S]) -> Vec<(&'static ItemDef, Backing)> {
     ids.iter()
-        .filter_map(|id| pages::items().find(|item| item.id == *id))
+        .filter_map(|id| pages::items().find(|item| item.id == id.as_ref()))
         .filter_map(|item| match (&item.source, &item.field) {
             (Source::Omarchy(backing), FieldDef::Switch | FieldDef::DynamicDropdown { .. }) => {
                 Some((item, *backing))
@@ -103,8 +132,12 @@ impl QuickCard {
     /// chosen until its own read-back arrives.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
+            let ids = chosen_ids();
             let loaded = cx
-                .background_spawn(async { load(items_for(DEFAULT_ITEMS)) })
+                .background_spawn({
+                    let ids = ids.clone();
+                    async move { load(items_for(&ids)) }
+                })
                 .await;
             this.update(cx, |this, cx| {
                 let writing: Vec<(&'static str, Option<Value>)> = this
@@ -113,7 +146,7 @@ impl QuickCard {
                     .filter(|row| row.writing)
                     .map(|row| (row.item.id, row.value.clone()))
                     .collect();
-                let items = items_for(DEFAULT_ITEMS);
+                let items = items_for(&ids);
                 this.rows = loaded
                     .into_iter()
                     .filter_map(|loaded| {
@@ -149,7 +182,7 @@ impl QuickCard {
         row.value = Some(value.clone());
         row.writing = true;
         let backing = row.backing;
-        let label = row.item.label;
+        let label = label_of(row.item);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let (result, now) = cx
@@ -252,7 +285,11 @@ impl Render for QuickCard {
         let body = if self.rows.is_empty() {
             card::empty(
                 if self.loaded {
-                    "Nothing to switch on this machine"
+                    if chosen_ids().is_empty() {
+                        "No settings chosen for this card"
+                    } else {
+                        "Nothing to switch on this machine"
+                    }
                 } else {
                     "Reading…"
                 },
@@ -269,7 +306,7 @@ impl Render for QuickCard {
                         .gap_3()
                         .justify_between()
                         .text_sm()
-                        .child(div().min_w_0().child(row.item.label))
+                        .child(div().min_w_0().child(label_of(row.item)))
                         .child(div().flex_none().child(self.control(row, cx)))
                         .when(row.value.is_none(), |this| {
                             this.text_color(cx.theme().muted_foreground)
@@ -296,15 +333,26 @@ impl Render for QuickCard {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_ITEMS, items_for};
+    use super::{eligible, items_for};
+    use crate::system::config::config_setup::DEFAULT_QUICK_SETTINGS;
 
     #[test]
     fn every_default_item_is_a_switch_or_dropdown_of_the_configuration_page() {
-        let found: Vec<&str> = items_for(DEFAULT_ITEMS)
+        let found: Vec<&str> = items_for(DEFAULT_QUICK_SETTINGS)
             .iter()
             .map(|(item, _)| item.id)
             .collect();
-        assert_eq!(found, DEFAULT_ITEMS);
+        assert_eq!(found, DEFAULT_QUICK_SETTINGS);
+    }
+
+    #[test]
+    fn the_eligible_items_are_the_ones_the_card_can_show() {
+        let ids: Vec<&str> = eligible().iter().map(|item| item.id).collect();
+        assert_eq!(items_for(&ids).len(), ids.len());
+        for id in DEFAULT_QUICK_SETTINGS {
+            assert!(ids.contains(id), "{id}");
+        }
+        assert!(!ids.contains(&"border-size"));
     }
 
     #[test]
