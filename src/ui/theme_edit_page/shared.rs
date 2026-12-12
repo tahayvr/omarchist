@@ -224,6 +224,9 @@ pub fn color_picker_with_clipboard(
     color_field(id, label, picker_state, None)
 }
 
+/// What the reset button of an [`Override`] runs.
+pub type ResetHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
 /// A colour that Omarchy derives unless the theme sets it: the picker shows
 /// the derived value marked `auto`, or the theme's own with a reset button
 /// (`<id>-reset`) that hands the key back to Omarchy.
@@ -231,7 +234,7 @@ pub struct Override {
     pub overridden: bool,
     /// The value Omarchy derives, for the reset button's tooltip.
     pub derived: String,
-    pub on_reset: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
+    pub on_reset: ResetHandler,
 }
 
 pub fn color_field(
