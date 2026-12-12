@@ -228,7 +228,7 @@ fn validate_dispatcher(dispatcher: &Dispatcher) -> Result<()> {
             "A Lua function bind cannot be re-emitted".to_string(),
         )),
         Dispatcher::Lua(expr) => {
-            if is_dsp_call(expr) {
+            if is_bind_expr(expr) {
                 Ok(())
             } else {
                 Err(Error::Invalid(format!("Unsupported dispatcher '{expr}'")))
@@ -245,24 +245,47 @@ fn validate_dispatcher(dispatcher: &Dispatcher) -> Result<()> {
 /// an imported flow cannot smuggle `os.execute(..)` into the compositor as
 /// an argument (`hl.dsp.focus(os.execute("x"))` is a valid Lua call).
 pub(crate) fn is_dsp_call(expr: &str) -> bool {
+    literal_call(expr, "hl.dsp.").is_some()
+}
+
+/// The Omarchy helpers a bind may call in place of a dispatcher. Omarchy
+/// binds workspace keys to Lua functions and records each as the expression
+/// that returns it (`o.bind_expressions`, e.g. `o.workspaces.focus(3)`),
+/// which the scanner reports. Only these names are accepted, so nothing
+/// else of `o` (`o.exec_on_start(..)` runs at load) can be written out.
+const OMARCHY_BIND_HELPERS: &[&str] = &[
+    "focus",
+    "move_to_monitor",
+    "move_window",
+    "move_window_to_monitor",
+];
+
+/// What a keybind's Lua dispatcher may be: an `hl.dsp` call, or one of
+/// Omarchy's workspace helpers, with literal arguments either way. Flows
+/// stay with `is_dsp_call`.
+pub(crate) fn is_bind_expr(expr: &str) -> bool {
+    is_dsp_call(expr)
+        || literal_call(expr, "o.workspaces.")
+            .is_some_and(|path| OMARCHY_BIND_HELPERS.contains(&path))
+}
+
+/// The dotted path of `<prefix><path>(<literal args>)` when `expr` is
+/// exactly that on one line.
+fn literal_call<'a>(expr: &'a str, prefix: &str) -> Option<&'a str> {
     if expr.contains(['\n', '\r']) {
-        return false;
+        return None;
     }
-    let Some(rest) = expr.strip_prefix("hl.dsp.") else {
-        return false;
-    };
-    let Some(open) = rest.find('(') else {
-        return false;
-    };
+    let rest = expr.strip_prefix(prefix)?;
+    let open = rest.find('(')?;
     let path = &rest[..open];
     if !path.split('.').all(is_identifier) {
-        return false;
+        return None;
     }
     let mut parser = LiteralArgs {
         chars: rest[open..].chars().collect(),
         pos: 0,
     };
-    parser.call_args() && parser.pos == parser.chars.len()
+    (parser.call_args() && parser.pos == parser.chars.len()).then_some(path)
 }
 
 fn is_identifier(word: &str) -> bool {
@@ -680,6 +703,14 @@ hl.bind(\"SUPER + SHIFT + R\", hl.dsp.exec_cmd(\"alacritty -e ssh \\\"box\\\"\")
             r#"hl.dsp.window.close() or os.execute("x") or hl.dsp.window.close()"#
         ));
         assert!(!is_dsp_call("hl.dsp.window.close()()"));
+        assert!(!is_dsp_call("o.workspaces.focus(3)"));
+        assert!(is_bind_expr("o.workspaces.focus(3)"));
+        assert!(is_bind_expr(
+            r#"o.workspaces.move_window(3, { silent = true })"#
+        ));
+        assert!(!is_bind_expr(r#"o.exec_on_start("x")"#));
+        assert!(!is_bind_expr("o.workspaces.setup()"));
+        assert!(!is_bind_expr("o.workspaces.focus(os.exit())"));
         assert!(!is_dsp_call("hl.dsp.a() .. hl.dsp.b()"));
         assert!(!is_dsp_call("hl.dsp.a(); os.exit()"));
     }
@@ -740,7 +771,7 @@ hl.bind(\"SUPER + SHIFT + R\", hl.dsp.exec_cmd(\"alacritty -e ssh \\\"box\\\"\")
             .iter()
             .filter_map(|event| match event {
                 crate::system::keybinds::scanner::ScanEvent::Bind(bind) => match &bind.dispatcher {
-                    Dispatcher::Lua(expr) if !is_dsp_call(expr) => Some(expr.clone()),
+                    Dispatcher::Lua(expr) if !is_bind_expr(expr) => Some(expr.clone()),
                     _ => None,
                 },
                 _ => None,

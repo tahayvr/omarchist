@@ -228,15 +228,60 @@ local function dsp_proxy(path)
   })
 end
 
+-- Stand-in for every Hyprland value the config reads while only its binds
+-- and options are wanted, as in Omarchy's own `omarchy-menu-keybindings`. It
+-- has to survive what configs do with such values at load time: `ipairs`
+-- over it yields nothing (below), its length is 0, and comparisons,
+-- arithmetic and concatenation give harmless values instead of raising and
+-- ending the scan halfway through the config.
 local noop
+local function zero()
+  return 0
+end
+local function never()
+  return false
+end
 noop = setmetatable({}, {
-  __index = function()
+  -- A collection answers its first index and `list[#list]` (which is 0) with
+  -- a stand-in and every other number with nil, so `while list[i] do` ends.
+  __index = function(_, key)
+    if type(key) == "number" and key ~= 1 and key ~= 0 then
+      return nil
+    end
     return noop
   end,
   __call = function()
     return noop
   end,
+  __len = zero,
+  __lt = never,
+  __le = never,
+  __unm = zero,
+  __add = zero,
+  __sub = zero,
+  __mul = zero,
+  __div = zero,
+  __mod = zero,
+  __idiv = zero,
+  __pow = zero,
+  __concat = function(left, right)
+    if rawequal(left, noop) then
+      return tostring(right)
+    end
+    return tostring(left)
+  end,
+  __tostring = function()
+    return ""
+  end,
 })
+
+local raw_ipairs = ipairs
+function ipairs(list)
+  if rawequal(list, noop) then
+    return function() end, list, 0
+  end
+  return raw_ipairs(list)
+end
 
 local function classify(bind_dispatcher)
   local kind = type(bind_dispatcher)
@@ -246,6 +291,19 @@ local function classify(bind_dispatcher)
   elseif kind == "table" and bind_dispatcher.__omarchist_dispatcher then
     return bind_dispatcher.kind, bind_dispatcher.arg
   elseif kind == "function" then
+    -- Omarchy records what a function bind stands for: a command to run, or
+    -- a Lua expression that returns the same function.
+    local helpers = rawget(_G, "o")
+    if type(helpers) == "table" then
+      local command = type(helpers.bind_commands) == "table" and helpers.bind_commands[bind_dispatcher]
+      if type(command) == "string" and command ~= "" then
+        return "exec", command
+      end
+      local expression = type(helpers.bind_expressions) == "table" and helpers.bind_expressions[bind_dispatcher]
+      if type(expression) == "string" and expression ~= "" then
+        return "lua", expression
+      end
+    end
     return "fn", ""
   end
 
@@ -289,12 +347,12 @@ hl = setmetatable({
     end
   end,
 }, {
-  -- Getters (hl.get_config, hl.get_active_monitor, ...) answer nil, as they
-  -- do in Hyprland when nothing matches, so config code that inspects the
-  -- result takes its "absent" branch instead of comparing a table with a
-  -- number. Everything else (hl.on, hl.env, hl.monitor...) is a noop.
+  -- `hl.get_config` answers nil, as Hyprland does for an option nothing set.
+  -- Every other getter and call (hl.get_windows, hl.on, hl.env, hl.monitor...)
+  -- is the stand-in above, which is what Omarchy's own scanner gives the
+  -- config and so what its code is written to load against.
   __index = function(_, key)
-    if type(key) == "string" and key:sub(1, 4) == "get_" then
+    if key == "get_config" then
       return function()
         return nil
       end

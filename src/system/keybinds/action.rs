@@ -146,7 +146,6 @@ pub const OMARCHY_ACTIONS: &[OmarchyEntry] = entries! {
     "docker-tui", "Docker (lazydocker)", "Apps", "omarchy-launch-tui omarchy-launch-docker-tui";
     "activity", "Activity monitor (btop)", "Apps", "omarchy-launch-tui btop";
     "calculator", "Calculator", "Apps", "omacalc";
-    "config-editor", "Omarchy config editor", "Apps", "omarchy-launch-config-editor";
     "about", "About Omarchy", "Apps", "omarchy-launch-about";
 
     "menu", "Omarchy menu", "Menus", "omarchy-menu toggle";
