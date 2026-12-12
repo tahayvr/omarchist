@@ -70,7 +70,14 @@ pub fn frame(head: Head, body: impl IntoElement, cx: &App) -> AnyElement {
                                 .text_color(accent),
                         )
                         .child(heading::section(title, cx))
-                        .children(note.map(|note| div().text_xs().text_color(muted).child(note))),
+                        .children(note.map(|note| {
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(note)
+                        })),
                 )
                 .children(link.map(|link| {
                     let (label, event) = match link {
@@ -230,6 +237,8 @@ pub fn list_of<T: 'static>(
     pick: fn(&mut T) -> &mut RowList,
     activate: Activate<T>,
 ) -> AnyElement {
+    // A list with nothing to highlight is not a stop.
+    let _ = rows.focus.clone().tab_stop(len > 0);
     let border = cx.theme().border;
     let children = children.into_iter().enumerate().map(move |(ix, row)| {
         div()

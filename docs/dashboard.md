@@ -2,26 +2,34 @@
 
 The Dashboard is the page Omarchist opens on (<kbd>Ctrl</kbd> + <kbd>0</kbd>). It shows what your desktop is set to right now, puts the switches you flip most within reach, and tells you when something needs you.
 
-The cards arrange themselves in one, two, or three columns as the window gets wider. Each card's heading has a link to the page it belongs to.
+The cards arrange themselves in one, two, or three columns as the window gets wider. Each card's heading has a link to the page it belongs to, and most rows open the place where you change what they show.
 
 ## Cards
 
 | Card | What it shows | What you can do |
 | --- | --- | --- |
-| **Needs attention** | Things that are wrong or waiting. It appears only when there is something to show. | Each line has one button that opens the place where you fix it. |
-| **Look** | The wallpaper, theme, palette, icon set, and font in use. | **Next background** switches to the theme's next wallpaper. **Edit theme** opens the Theme Designer when the theme is one you made in Omarchist. |
-| **Quick settings** | Night light, do not disturb, stay awake, Bluetooth, the bar, and the bar's background. | Flip a switch or pick a value. These are the same settings as on the [Configuration](/configuring/omarchy) page. |
-| **System** | Omarchy's version and channel, Hyprland, the kernel, battery, Wi-Fi, displays, memory, disk, and uptime. | Read-only. |
-| **Keybinds** | How many binds are in effect, how many you changed, and your latest changes. | Open [Keybinds](/configuring/keybinds) from the heading. |
+| **Needs attention** | Things that are wrong or waiting. It appears only when there is something to show. | Each line opens the place where you fix it. |
+| **Look** | The wallpaper, theme, mode (light or dark), palette, icon set, and font in use. A video wallpaper shows its name. | **Change theme** picks another theme. **Next background** switches to the theme's next wallpaper. **Edit theme** opens the Theme Designer when the theme is one you made in Omarchist. |
+| **Quick settings** | The settings you chose, such as night light, do not disturb, stay awake, Bluetooth, the bar, and the power profile. | Flip a switch or pick a value. These are the same settings as on the [Configuration](/configuring/omarchy) page. |
+| **System** | Omarchy's version and channel, Hyprland, the kernel, battery, Wi-Fi, displays, memory, disk, and uptime. | The Omarchy row opens the Omarchy dialog. The battery, Wi-Fi, and display rows open the Configuration page that changes them. |
+| **Keybinds** | How many binds are in effect, how many you changed, and your latest changes. | A change opens [Keybinds](/configuring/keybinds) searching for that bind. **Add keybind** opens the dialog that adds one. |
 | **Flows** | Pinned flows, the latest runs, and the automations that are on. | Run a pinned flow, run a flow again, open a run's history, and turn automations on or off. |
 
 The cards read their values again every few seconds while the Dashboard is on screen. A change you make from the bar, a keybind, or Omarchy's menu shows up without a restart.
+
+## Change your theme
+
+1. Press **Change theme** on the **Look** card.
+2. Type to search, or use the arrow keys to move through the themes. The theme you use now is marked **Current**.
+3. Press <kbd>Enter</kbd> or click a theme to apply it.
+
+Press <kbd>Escape</kbd> to close the dialog without changing anything.
 
 ## Needs attention
 
 A healthy system shows no **Needs attention** card. It appears for:
 
-- An Omarchy update that is available.
+- An Omarchy update that is available. Omarchist checks on the schedule you set in **Settings** > **Omarchy**.
 - Errors in your Hyprland config.
 - A `hyprland.lua` that no longer loads Omarchist's settings and keybinds.
 - Saved settings or keybinds that Omarchist cannot read.
@@ -40,10 +48,30 @@ Pin the flows you run most, and they become run buttons at the top of the **Flow
 
 To remove it, choose **Unpin from Dashboard** from the same menu.
 
-## Choose your cards
+## Choose and order your cards
 
 1. Open **Settings** (<kbd>Ctrl</kbd> + <kbd>,</kbd>).
 2. Pick **Dashboard**.
-3. Switch off the cards you do not want.
+3. Under **Cards**, use the arrow buttons to move a card up or down the page, and switch off the cards you do not want.
 
-**Needs attention** has no switch: it shows only when something needs you.
+**Needs attention** has no switch and always comes first: it shows only when something needs you.
+
+## Choose your quick settings
+
+1. Open **Settings** (<kbd>Ctrl</kbd> + <kbd>,</kbd>).
+2. Pick **Dashboard**.
+3. Under **Quick settings**, switch on the settings you want on the card.
+
+The list holds every Omarchy switch and choice from the Configuration page. The card shows them in the order you switched them on. A setting your machine does not have, such as the battery profile on a desktop, stays off the card.
+
+## Use the keyboard
+
+| Key | What it does |
+| --- | --- |
+| <kbd>Tab</kbd> | Moves to the next control. Each list on a card is one stop. |
+| <kbd>↑</kbd> <kbd>↓</kbd> | Moves through the rows of a list. <kbd>←</kbd> <kbd>→</kbd> move through the pinned flows. |
+| <kbd>Enter</kbd> | Opens the highlighted row: the place it belongs to, a flow's editor, or a run's history. On a pinned flow, it runs the flow. |
+| <kbd>Shift</kbd> + <kbd>Enter</kbd> | Runs a past flow again, or stops a running one. |
+| <kbd>Escape</kbd> | Moves between the sidebar and the page. |
+
+A card scrolls into view when it takes focus.

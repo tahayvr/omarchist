@@ -343,15 +343,25 @@ impl Render for LookCard {
                         h_flex()
                             .gap_3()
                             .justify_between()
-                            .child(div().text_color(muted).child("Icons"))
-                            .child(selectable("look-icons", icons))
+                            .child(div().flex_none().text_color(muted).child("Icons"))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_right()
+                                    .child(selectable("look-icons", icons)),
+                            )
                     }))
                     .children(look.font.clone().map(|font| {
                         h_flex()
                             .gap_3()
                             .justify_between()
-                            .child(div().text_color(muted).child("Font"))
-                            .child(selectable("look-font", font))
+                            .child(div().flex_none().text_color(muted).child("Font"))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_right()
+                                    .child(selectable("look-font", font)),
+                            )
                     })),
             )
             .child(

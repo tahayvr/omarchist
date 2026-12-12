@@ -1,12 +1,14 @@
-// Headless UI tests for the Dashboard: which cards are on screen, the
-// pinned flows, and the card switches of Settings. One test holds every
-// step that changes the settings file, which the tests of this binary
-// share.
+// Headless UI tests for the Dashboard: which cards are on screen and in
+// what order, the pinned flows, the quick settings chosen in Settings, the
+// keyboard, a row that opens its page, and the Change theme dialog. One
+// test holds every step that changes the settings file, which the tests of
+// this binary share. No test clicks a Quick settings switch, Next
+// background, or a theme in the picker: those change the real desktop.
 mod common;
 
 use std::time::Duration;
 
-use common::{home, open, settle, wait_real, with, write_flow};
+use common::{assert_page, home, open, settle, wait_real, with, write_flow};
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt;
 use omarchist::ActivePage;
@@ -59,11 +61,150 @@ fn the_dashboard_shows_its_cards_pins_and_what_settings_switch_off(cx: &mut Test
         assert!(window.find("dashboard-look").visible());
     });
 
+    // The order chosen in Settings: Flows first, Look after Keybinds.
     update_settings(|settings| {
         settings.dashboard_hidden_cards.clear();
-        settings.dashboard_pinned_flows.clear();
+        settings.dashboard_card_order = ["flows", "keybinds", "look", "quick", "system"]
+            .map(String::from)
+            .to_vec();
+        settings.dashboard_quick_settings = vec!["do-not-disturb".into()];
     })
     .expect("settings in the test home");
+    cx.update(|cx| emit(cx, AppEvent::RefreshDashboard));
+    wait_real(cx, handle, Duration::from_secs(10), |window, _| {
+        window.try_find("quick-night-light").is_none()
+            && window.try_find("quick-do-not-disturb").is_some()
+    });
+    with(cx, handle, |window, _| {
+        let top = |id: &'static str| window.find(id).bounds().top();
+        assert!(top("dashboard-flows") < top("dashboard-keybinds"));
+        // Two columns side by side: Keybinds and Look share a row.
+        assert_eq!(top("dashboard-keybinds"), top("dashboard-look"));
+        assert!(
+            window.find("dashboard-keybinds").bounds().left()
+                < window.find("dashboard-look").bounds().left()
+        );
+    });
+
+    // The pinned flows are one tab stop, which the arrows move through.
+    with(cx, handle, |window, cx| {
+        window.press("escape", cx);
+        for _ in 0..40 {
+            if window.find("dashboard-pinned").focused() == Some(true) {
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert_eq!(window.find("dashboard-pinned").focused(), Some(true));
+        window.press("right", cx);
+        assert_eq!(window.find("dashboard-pinned").focused(), Some(true));
+    });
+
+    update_settings(|settings| {
+        let defaults = omarchist::system::config::config_setup::SettingsConfig::default();
+        settings.dashboard_hidden_cards.clear();
+        settings.dashboard_pinned_flows.clear();
+        settings.dashboard_card_order = defaults.dashboard_card_order;
+        settings.dashboard_quick_settings = defaults.dashboard_quick_settings;
+    })
+    .expect("settings in the test home");
+}
+
+/// `keybinds.json` with one bind the person added.
+fn added_bind() -> String {
+    use omarchist::system::keybinds::overrides::{BindSpec, KeybindOverrides, Override};
+    use omarchist::system::keybinds::{BindOptions, Dispatcher};
+    let overrides = KeybindOverrides {
+        overrides: vec![Override::Add {
+            bind: BindSpec {
+                keys: "SUPER + CTRL + F12".into(),
+                description: "Omarchist dashboard test".into(),
+                dispatcher: Dispatcher::Exec("true".into()),
+                options: BindOptions::default(),
+            },
+        }],
+        ..KeybindOverrides::default()
+    };
+    serde_json::to_string_pretty(&overrides).unwrap()
+}
+
+#[gpui_kit::test]
+fn the_keyboard_walks_the_cards_and_a_keybind_row_opens_its_bind(cx: &mut TestAppContext) {
+    home();
+    let keybinds = home().join(".config/omarchist/hyprland/keybinds.json");
+    std::fs::create_dir_all(keybinds.parent().unwrap()).unwrap();
+    std::fs::write(&keybinds, added_bind()).unwrap();
+
+    let (handle, view) = open(cx, ActivePage::Dashboard);
+    wait_real(cx, handle, Duration::from_secs(10), |window, _| {
+        window.try_find("dashboard-keybinds-list").is_some()
+    });
+
+    // Escape leaves the sidebar for the page's first control, and Tab
+    // reaches the Keybinds list, then its Add keybind button, then a
+    // card that comes later on the page.
+    let mut seen: Vec<&str> = Vec::new();
+    with(cx, handle, |window, cx| {
+        assert_eq!(window.find("sidebar-nav").focused(), Some(true));
+        window.press("escape", cx);
+    });
+    settle(cx, handle);
+    with(cx, handle, |window, cx| {
+        assert_eq!(window.find("sidebar-nav").focused(), Some(false));
+        for _ in 0..40 {
+            for id in [
+                "dashboard-keybinds-list",
+                "dashboard-add-keybind",
+                "dashboard-automations-switch",
+            ] {
+                if window.try_find(id).and_then(|e| e.focused()) == Some(true)
+                    && !seen.contains(&id)
+                {
+                    seen.push(id);
+                }
+            }
+            if window.find("dashboard-keybinds-list").focused() == Some(true) {
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert_eq!(seen, ["dashboard-keybinds-list"], "one stop for the list");
+        window.press("tab", cx);
+        assert_eq!(window.find("dashboard-add-keybind").focused(), Some(true));
+        window.press("shift-tab", cx);
+        assert_eq!(window.find("dashboard-keybinds-list").focused(), Some(true));
+        window.press("enter", cx);
+    });
+    settle(cx, handle);
+    assert_page(cx, &view, ActivePage::Keybinds);
+    std::fs::remove_file(&keybinds).ok();
+}
+
+#[gpui_kit::test]
+fn the_theme_picker_opens_and_closes_without_applying_anything(cx: &mut TestAppContext) {
+    home();
+    let (handle, _view) = open(cx, ActivePage::Dashboard);
+    with(cx, handle, |window, cx| {
+        window.click("look-change-theme", cx)
+    });
+    settle(cx, handle);
+    with(cx, handle, |window, cx| {
+        let grid = window.find("theme-picker-grid");
+        assert!(grid.visible());
+        assert_eq!(grid.focused(), Some(true), "the grid takes the keyboard");
+        window.press("right", cx);
+        window.press("escape", cx);
+    });
+    settle(cx, handle);
+    with(cx, handle, |window, _| {
+        assert!(window.try_find("theme-picker-grid").is_none());
+    });
+    // Nothing was applied: the test home has no current theme.
+    assert!(
+        !home()
+            .join(".local/state/omarchy/current/theme.name")
+            .exists()
+    );
 }
 
 #[gpui_kit::test]
