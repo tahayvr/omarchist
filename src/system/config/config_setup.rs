@@ -54,6 +54,50 @@ pub struct SettingsConfig {
     /// Ids of the Dashboard cards that are switched off
     /// (`dashboard_view::CARDS`).
     pub dashboard_hidden_cards: Vec<String>,
+    /// The Dashboard's cards in the order they are laid out; a card this
+    /// list does not name goes after the others (`dashboard_card_order`).
+    pub dashboard_card_order: Vec<String>,
+    /// Ids of the Configuration items the Quick settings card shows, in
+    /// the order they were chosen (`config_page::pages`).
+    pub dashboard_quick_settings: Vec<String>,
+}
+
+/// Every Dashboard card but Needs attention, which shows only when it has
+/// something to say, in the order a new install lays them out.
+pub const DASHBOARD_CARDS: &[&str] = &["look", "quick", "system", "keybinds", "flows"];
+
+/// The Configuration items the Quick settings card shows until the person
+/// chooses others.
+pub const DEFAULT_QUICK_SETTINGS: &[&str] = &[
+    "night-light",
+    "do-not-disturb",
+    "stay-awake",
+    "bluetooth-power",
+    "bar-visible",
+    "bar-background",
+    "profile-ac",
+];
+
+impl SettingsConfig {
+    /// The cards in the person's order: the ids of `dashboard_card_order`
+    /// that are cards, once each, then any card it does not name (one a
+    /// newer Omarchist added) in its default place.
+    pub fn dashboard_card_order(&self) -> Vec<&'static str> {
+        let mut order: Vec<&'static str> = Vec::new();
+        for id in &self.dashboard_card_order {
+            if let Some(card) = DASHBOARD_CARDS.iter().find(|card| **card == id.as_str())
+                && !order.contains(card)
+            {
+                order.push(card);
+            }
+        }
+        for card in DASHBOARD_CARDS {
+            if !order.contains(card) {
+                order.push(card);
+            }
+        }
+        order
+    }
 }
 
 impl Default for SettingsConfig {
@@ -73,6 +117,11 @@ impl Default for SettingsConfig {
             log_keep_days: crate::system::logging::DEFAULT_KEEP_DAYS,
             dashboard_pinned_flows: Vec::new(),
             dashboard_hidden_cards: Vec::new(),
+            dashboard_card_order: DASHBOARD_CARDS.iter().map(|id| id.to_string()).collect(),
+            dashboard_quick_settings: DEFAULT_QUICK_SETTINGS
+                .iter()
+                .map(|id| id.to_string())
+                .collect(),
         }
     }
 }
@@ -418,6 +467,7 @@ fn same_kind(a: &Value, b: &Value) -> bool {
         (Value::Bool(_), Value::Bool(_))
             | (Value::Number(_), Value::Number(_))
             | (Value::String(_), Value::String(_))
+            | (Value::Array(_), Value::Array(_))
     )
 }
 
@@ -554,6 +604,38 @@ mod tests {
         let merged = merge_settings(&user, &defaults);
         assert_eq!(merged["settings"]["font_size"], "small");
         assert_eq!(merged["settings"]["check_updates"], true);
+    }
+
+    #[test]
+    fn a_list_the_user_set_survives_a_merge() {
+        let user = json!({ "settings": { "dashboard_pinned_flows": ["morning"], "dashboard_card_order": "flows" } });
+        let defaults = json!({ "version": "1.7.0", "settings": { "dashboard_pinned_flows": [], "dashboard_card_order": ["look", "flows"] }, "metadata": {} });
+        let merged = merge_settings(&user, &defaults);
+        assert_eq!(
+            merged["settings"]["dashboard_pinned_flows"],
+            json!(["morning"])
+        );
+        assert_eq!(
+            merged["settings"]["dashboard_card_order"],
+            json!(["look", "flows"]),
+            "a string is not a list"
+        );
+    }
+
+    #[test]
+    fn the_card_order_names_every_card_once() {
+        let order = |ids: &[&str]| {
+            SettingsConfig {
+                dashboard_card_order: ids.iter().map(|id| id.to_string()).collect(),
+                ..SettingsConfig::default()
+            }
+            .dashboard_card_order()
+        };
+        assert_eq!(order(&[]), DASHBOARD_CARDS);
+        assert_eq!(
+            order(&["flows", "gone", "look", "flows"]),
+            ["flows", "look", "quick", "system", "keybinds"]
+        );
     }
 
     #[test]

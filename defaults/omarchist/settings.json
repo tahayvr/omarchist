@@ -1,5 +1,5 @@
 {
-	"version": "1.6.0",
+	"version": "1.7.0",
 	"settings": {
 		"font_size": "small",
 		"auto_apply_theme": false,
@@ -14,7 +14,17 @@
 		"catalog_author": "",
 		"log_keep_days": 7,
 		"dashboard_pinned_flows": [],
-		"dashboard_hidden_cards": []
+		"dashboard_hidden_cards": [],
+		"dashboard_card_order": ["look", "quick", "system", "keybinds", "flows"],
+		"dashboard_quick_settings": [
+			"night-light",
+			"do-not-disturb",
+			"stay-awake",
+			"bluetooth-power",
+			"bar-visible",
+			"bar-background",
+			"profile-ac"
+		]
 	},
 	"metadata": {
 		"created_at": "{{CREATED_AT}}",
