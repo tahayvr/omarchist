@@ -104,6 +104,12 @@ pub enum Parse {
     /// An integer field of the JSON on the first line, or `fallback`
     /// when it is null.
     JsonInt { field: &'static str, fallback: i64 },
+    /// Whether a string field of the JSON on the first line equals `value`
+    /// (`"radio": "on"` in `omarchy-network-wifi status --json`).
+    JsonStrIs {
+        field: &'static str,
+        value: &'static str,
+    },
 }
 
 /// How a new value is applied.
@@ -154,6 +160,17 @@ pub enum Options {
     /// `(value to set, value as read back, label, binary)`; a choice is
     /// offered only when `omarchy-cmd-present <binary>` succeeds.
     Installed(&'static [(&'static str, &'static str, &'static str, &'static str)]),
+    /// One choice per tab-separated line of a command's output (`omarchy-
+    /// language list`): the value is column `value`, the label column
+    /// `label`, followed by column `detail` when it says something else.
+    /// The `first` choices, `(value, label)`, come before them.
+    Columns {
+        argv: &'static [&'static str],
+        value: usize,
+        label: usize,
+        detail: Option<usize>,
+        first: &'static [(&'static str, &'static str)],
+    },
 }
 
 /// One choice of a dropdown: the value written, the value read back
@@ -312,6 +329,11 @@ fn parse_output(parse: Parse, success: bool, stdout: &str) -> Option<Value> {
             Some(Value::from(
                 json.get(field).and_then(Value::as_i64).unwrap_or(fallback),
             ))
+        }
+        Parse::JsonStrIs { field, value } => {
+            let json: Value = serde_json::from_str(first?).ok()?;
+            let text = json.get(field)?.as_str()?;
+            Some(Value::Bool(text == value))
         }
     }
 }
@@ -499,7 +521,49 @@ pub fn choices(options: &Options) -> Vec<Choice> {
                 available: condition_holds(&["omarchy-cmd-present", binary]),
             })
             .collect(),
+        Options::Columns {
+            argv,
+            value,
+            label,
+            detail,
+            first,
+        } => {
+            let output = Command::new(argv[0])
+                .args(&argv[1..])
+                .stdin(Stdio::null())
+                .output()
+                .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+                .unwrap_or_default();
+            let mut list = choices(&Options::Static(first));
+            list.extend(column_choices(&output, *value, *label, *detail));
+            list
+        }
     }
+}
+
+/// The choices in tab-separated rows; a row without the value or the
+/// label is skipped, and a detail equal to the label is left out.
+fn column_choices(output: &str, value: usize, label: usize, detail: Option<usize>) -> Vec<Choice> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let columns: Vec<&str> = line.split('\t').map(str::trim).collect();
+            let value = *columns.get(value).filter(|v| !v.is_empty())?;
+            let name = *columns.get(label).filter(|l| !l.is_empty())?;
+            let label = match detail.and_then(|d| columns.get(d)) {
+                Some(detail) if !detail.is_empty() && *detail != name => {
+                    format!("{name} · {detail}")
+                }
+                _ => name.to_string(),
+            };
+            Some(Choice {
+                value: value.to_string(),
+                reads_as: value.to_string(),
+                label,
+                available: true,
+            })
+        })
+        .collect()
 }
 
 fn run(argv: &[&str]) -> Result<()> {
@@ -814,6 +878,61 @@ mod tests {
         );
         assert_eq!(shell["bar"]["transparent"], json!(true));
         assert_eq!(shell["bar"]["position"], json!("top"));
+    }
+
+    #[test]
+    fn json_string_fields_compare_to_a_value() {
+        let parse = Parse::JsonStrIs {
+            field: "radio",
+            value: "on",
+        };
+        assert_eq!(
+            parse_output(parse, true, r#"{"radio": "on", "available": true}"#),
+            Some(json!(true))
+        );
+        assert_eq!(
+            parse_output(parse, true, r#"{"radio": "off", "available": true}"#),
+            Some(json!(false))
+        );
+        // Not knowing is not the same as off.
+        assert_eq!(parse_output(parse, true, r#"{"available": true}"#), None);
+        assert_eq!(parse_output(parse, false, ""), None);
+    }
+
+    #[test]
+    fn column_choices_take_value_label_and_detail() {
+        // `omarchy-language list`: native name, code, English name.
+        let languages = "English\ten\tEnglish\nDeutsch\tde\tGerman\n\nbroken\n";
+        let choices = column_choices(languages, 1, 0, Some(2));
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].value, "en");
+        assert_eq!(choices[0].label, "English");
+        assert_eq!(choices[1].value, "de");
+        assert_eq!(choices[1].reads_as, "de");
+        assert_eq!(choices[1].label, "Deutsch · German");
+        // `omarchy-region-formats list`: code, name, sample.
+        let formats = "en-DK\tEnglish (Denmark)\t2026-11-18 14:30 · 1.234,5\nxx\tNo sample\t\n";
+        let choices = column_choices(formats, 0, 1, Some(2));
+        assert_eq!(
+            choices[0].label,
+            "English (Denmark) · 2026-11-18 14:30 · 1.234,5"
+        );
+        assert_eq!(choices[1].label, "No sample");
+    }
+
+    #[test]
+    fn column_options_put_their_first_choices_ahead() {
+        let options = Options::Columns {
+            argv: &["printf", "en-US\\tEnglish (United States)\\t11/18/2026\\n"],
+            value: 0,
+            label: 1,
+            detail: None,
+            first: &[("default", "Same as language")],
+        };
+        let list = choices(&options);
+        let values: Vec<&str> = list.iter().map(|c| c.value.as_str()).collect();
+        assert_eq!(values, ["default", "en-US"]);
+        assert_eq!(list[1].label, "English (United States)");
     }
 
     #[test]
