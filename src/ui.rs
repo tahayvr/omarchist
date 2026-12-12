@@ -17,6 +17,7 @@ pub mod omarchy_page;
 pub mod palette;
 pub mod shortcuts;
 pub mod sidebar_nav;
+pub mod software_page;
 pub mod text;
 pub mod theme_apply;
 pub mod theme_edit_page;

@@ -70,6 +70,11 @@ fn groups() -> Vec<Group> {
                     app_menu::NavigateToFlows,
                 ),
                 entry(
+                    "Software",
+                    &["page", "install", "remove", "uninstall", "apps", "packages"],
+                    app_menu::NavigateToSoftware,
+                ),
+                entry(
                     "Omarchy",
                     &["version", "update", "release notes"],
                     app_menu::OpenOmarchy,

@@ -74,7 +74,7 @@ fn sidebar_arrows_and_enter_navigate(cx: &mut TestAppContext) {
         window.press("end", cx);
     })
     .unwrap();
-    cx.update(|cx| assert_eq!(view.read(cx).sidebar_index(), 4));
+    cx.update(|cx| assert_eq!(view.read(cx).sidebar_index(), 5));
 }
 
 #[gpui_kit::test]

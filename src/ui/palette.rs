@@ -22,6 +22,8 @@ pub enum Area {
     Settings,
     /// Omarchy itself: its settings, its updates, its bar.
     Omarchy,
+    /// What Omarchy's Install and Remove menus offer.
+    Software,
 }
 
 impl Area {
@@ -35,6 +37,9 @@ impl Area {
             Area::Flows => theme.green,
             Area::Settings => theme.cyan,
             Area::Omarchy => theme.red,
+            // Omarchy's own menu, so Omarchy's colour: the sidebar shows no
+            // other red, and every other base colour is already a page's.
+            Area::Software => theme.red,
         }
     }
 

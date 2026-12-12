@@ -20,6 +20,7 @@ actions!(
         NavigateToConfig,
         NavigateToKeybinds,
         NavigateToFlows,
+        NavigateToSoftware,
         // Title-bar menus and the command palette
         NewKeybind,
         NewFlow,

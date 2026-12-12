@@ -50,6 +50,7 @@ pub enum ViewOption {
     Config,
     Keybinds,
     Flows,
+    Software,
 }
 
 impl ViewOption {
@@ -61,6 +62,7 @@ impl ViewOption {
             ViewOption::Config => "config",
             ViewOption::Keybinds => "keybinds",
             ViewOption::Flows => "flows",
+            ViewOption::Software => "software",
             ViewOption::Settings => "settings",
             ViewOption::About => "about",
             ViewOption::Omarchy => "omarchy",
@@ -1091,6 +1093,13 @@ mod tests {
         );
         assert!(CliArgs::try_parse_from(["omarchist", "theme", "from-image"]).is_err());
         assert!(CliArgs::try_parse_from(["omarchist", "theme"]).is_err());
+    }
+
+    #[test]
+    fn test_parse_software_view() {
+        let args = CliArgs::parse_from(["omarchist", "--view", "software"]);
+        assert_eq!(args.view, Some(ViewOption::Software));
+        assert_eq!(args.view.map(|v| v.name()), Some("software"));
     }
 
     #[test]

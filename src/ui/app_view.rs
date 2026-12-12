@@ -14,6 +14,7 @@ use crate::ui::menu::title_bar::MainTitleBar;
 use crate::ui::notify;
 use crate::ui::palette::Area;
 use crate::ui::sidebar_nav;
+use crate::ui::software_page::SoftwareView;
 use crate::ui::theme_edit_page::theme_edit_view::ThemeEditPage;
 use crate::ui::themes_page::themes_view::ThemesPage;
 use gpui::prelude::FluentBuilder;
@@ -34,12 +35,13 @@ const KEY_CONTEXT: &str = "MainWindow";
 const SIDEBAR_CONTEXT: &str = "Sidebar";
 
 /// Sidebar entries in display order: label, icon, page.
-const SIDEBAR_ITEMS: [(&str, &str); 5] = [
+const SIDEBAR_ITEMS: [(&str, &str); 6] = [
     ("Dashboard", "ctrl-0"),
     ("Themes", "ctrl-1"),
     ("Configuration", "ctrl-2"),
     ("Keybinds", "ctrl-3"),
     ("Flows", "ctrl-4"),
+    ("Software", "ctrl-5"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +66,8 @@ pub enum ActivePage {
     /// The editor on the saved flow with this id, holding the steps of a
     /// newer catalog version, not yet saved.
     FlowUpdate(String, Box<Imported>),
+    /// What Omarchy's Install and Remove menus offer.
+    Software,
     About,
 }
 
@@ -83,6 +87,7 @@ impl ActivePage {
             | ActivePage::FlowUpdate(..)
             | ActivePage::FlowTemplates
             | ActivePage::FlowCatalog => "flows",
+            ActivePage::Software => "software",
             ActivePage::About => "about",
         }
     }
@@ -94,6 +99,7 @@ impl ActivePage {
             "config" => ActivePage::Configuration,
             "keybinds" => ActivePage::Keybinds,
             "flows" => ActivePage::Flows,
+            "software" => ActivePage::Software,
             "about" => ActivePage::About,
             _ => return None,
         })
@@ -131,6 +137,8 @@ pub struct MainWindowView {
     flow_templates_view: Option<Entity<TemplatesView>>,
     flow_catalog_root: Option<AnyView>,
     flow_catalog_view: Option<Entity<CatalogView>>,
+    software_root: Option<AnyView>,
+    software_view: Option<Entity<SoftwareView>>,
     about_root: Option<AnyView>,
     about_view: Option<Entity<AboutView>>,
     /// The user's own choice from the toggle; `None` follows the width.
@@ -189,6 +197,8 @@ impl MainWindowView {
             flow_templates_view: None,
             flow_catalog_root: None,
             flow_catalog_view: None,
+            software_root: None,
+            software_view: None,
             about_root: None,
             about_view: None,
             sidebar_expanded: None,
@@ -318,6 +328,7 @@ impl MainWindowView {
             | ActivePage::FlowUpdate(..)
             | ActivePage::FlowTemplates
             | ActivePage::FlowCatalog => Some(4),
+            ActivePage::Software => Some(5),
             ActivePage::About => None,
         }
     }
@@ -418,6 +429,16 @@ impl MainWindowView {
                 self.flow_edit_root = Some(view.clone().into());
                 self.flow_edit_view = Some(view);
             }
+            ActivePage::Software => match &self.software_view {
+                // An Omarchy update replaces the menu, and software comes
+                // and goes from the terminal: every visit reads both again.
+                Some(view) => view.update(cx, |view, cx| view.refresh(cx)),
+                None => {
+                    let view = cx.new(|cx| SoftwareView::new(window, cx));
+                    self.software_root = Some(view.clone().into());
+                    self.software_view = Some(view);
+                }
+            },
             ActivePage::About => {
                 if self.about_root.is_none() {
                     let about_view = cx.new(AboutView::new);
@@ -440,6 +461,11 @@ impl MainWindowView {
     /// The flow editor while it is the page on screen.
     pub fn flow_editor(&self) -> Option<Entity<FlowEditPage>> {
         self.flow_edit_view.clone()
+    }
+
+    /// The Software page, once it has been visited.
+    pub fn software(&self) -> Option<Entity<SoftwareView>> {
+        self.software_view.clone()
     }
 
     /// The Catalog page, once it has been visited.
@@ -558,6 +584,11 @@ impl MainWindowView {
                     view.update(cx, |v, cx| v.focus_entry(window, cx));
                 }
             }
+            ActivePage::Software => {
+                if let Some(view) = &self.software_view {
+                    view.update(cx, |v, cx| v.focus_entry(window, cx));
+                }
+            }
             ActivePage::About => {
                 if let Some(view) = &self.about_view {
                     view.update(cx, |v, cx| v.focus_entry(window, cx));
@@ -644,6 +675,11 @@ impl MainWindowView {
             ActivePage::Configuration => {
                 if let Some(view) = &self.config_view {
                     view.update(cx, |view, cx| view.reload(window, cx));
+                }
+            }
+            ActivePage::Software => {
+                if let Some(view) = &self.software_view {
+                    view.update(cx, |view, cx| view.refresh(cx));
                 }
             }
             ActivePage::About => {}
@@ -781,6 +817,10 @@ impl MainWindowView {
                 .flow_catalog_root
                 .clone()
                 .unwrap_or_else(|| self.themes_root.clone()),
+            ActivePage::Software => self
+                .software_root
+                .clone()
+                .unwrap_or_else(|| self.themes_root.clone()),
             ActivePage::About => self
                 .about_root
                 .clone()
@@ -805,6 +845,7 @@ impl MainWindowView {
                 ActivePage::Flows,
             ) => true,
             (ActivePage::FlowTemplates | ActivePage::FlowCatalog, ActivePage::Flows) => true,
+            (ActivePage::Software, ActivePage::Software) => true,
             (ActivePage::About, ActivePage::About) => true,
             _ => false,
         }
@@ -816,7 +857,8 @@ impl MainWindowView {
             1 => ActivePage::Themes,
             2 => ActivePage::Configuration,
             3 => ActivePage::Keybinds,
-            _ => ActivePage::Flows,
+            4 => ActivePage::Flows,
+            _ => ActivePage::Software,
         }
     }
 
@@ -906,9 +948,13 @@ impl MainWindowView {
                 Icon::new(Icon::empty()).path("icons/keyboard.svg"),
                 Area::Keybinds,
             ),
-            _ => (
+            4 => (
                 Icon::new(Icon::empty()).path("icons/workflow.svg"),
                 Area::Flows,
+            ),
+            _ => (
+                Icon::new(Icon::empty()).path("icons/package.svg"),
+                Area::Software,
             ),
         };
         let icon = icon.text_color(area.accent(cx));
@@ -1088,6 +1134,11 @@ impl Render for MainWindowView {
             .on_action(cx.listener(
                 |this, _: &crate::ui::menu::app_menu::NavigateToFlows, window, cx| {
                     this.navigate_to(ActivePage::Flows, window, cx);
+                },
+            ))
+            .on_action(cx.listener(
+                |this, _: &crate::ui::menu::app_menu::NavigateToSoftware, window, cx| {
+                    this.navigate_to(ActivePage::Software, window, cx);
                 },
             ))
             // Title-bar menus and palette commands that act on a page

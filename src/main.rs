@@ -22,6 +22,7 @@ fn cli_args_to_active_page(args: &CliArgs, settings: &config_setup::SettingsSche
         Some(ViewOption::Config) => ActivePage::Configuration,
         Some(ViewOption::Keybinds) => ActivePage::Keybinds,
         Some(ViewOption::Flows) => ActivePage::Flows,
+        Some(ViewOption::Software) => ActivePage::Software,
         Some(ViewOption::About) => ActivePage::About,
         Some(ViewOption::Themes) => {
             if let Some(ref theme_name) = args.theme {

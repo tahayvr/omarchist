@@ -22,6 +22,7 @@ use crate::ui::keybinds_page::keybinds_view::keybinds_nav;
 use crate::ui::keybinds_page::keystroke_input;
 use crate::ui::menu::app_menu;
 use crate::ui::sidebar_nav;
+use crate::ui::software_page::software_view::software_nav;
 use crate::ui::theme_edit_page::theme_edit_view as theme_edit;
 use crate::ui::themes_page::theme_grid;
 use crate::ui::themes_page::themes_view::themes_nav;
@@ -69,6 +70,7 @@ pub const CONFIG: &str = "Configuration";
 pub const KEYBINDS: &str = "Keybinds";
 pub const FLOWS: &str = "Flows";
 pub const DASHBOARD: &str = "Dashboard";
+pub const SOFTWARE: &str = "Software";
 
 pub const SHORTCUTS: &[Shortcut] = &[
     // Global
@@ -106,6 +108,13 @@ pub const SHORTCUTS: &[Shortcut] = &[
         None,
         GLOBAL,
         "Flows page"
+    ),
+    shortcut!(
+        "ctrl-5",
+        app_menu::NavigateToSoftware,
+        None,
+        GLOBAL,
+        "Software page"
     ),
     shortcut!("ctrl-,", app_menu::OpenSettings, None, GLOBAL, "Settings"),
     shortcut!("ctrl-n", app_menu::NewTheme, None, GLOBAL, "New theme"),
@@ -317,6 +326,34 @@ pub const SHORTCUTS: &[Shortcut] = &[
         "shift-?",
         focus::ShowShortcuts,
         Some("KeybindsFilters"),
+        GLOBAL,
+        "Show keyboard shortcuts"
+    ),
+    shortcut!(
+        "?",
+        focus::ShowShortcuts,
+        Some("SoftwareList"),
+        GLOBAL,
+        "Show keyboard shortcuts"
+    ),
+    shortcut!(
+        "shift-?",
+        focus::ShowShortcuts,
+        Some("SoftwareList"),
+        GLOBAL,
+        "Show keyboard shortcuts"
+    ),
+    shortcut!(
+        "?",
+        focus::ShowShortcuts,
+        Some("SoftwareFilters"),
+        GLOBAL,
+        "Show keyboard shortcuts"
+    ),
+    shortcut!(
+        "shift-?",
+        focus::ShowShortcuts,
+        Some("SoftwareFilters"),
         GLOBAL,
         "Show keyboard shortcuts"
     ),
@@ -1599,6 +1636,140 @@ pub const SHORTCUTS: &[Shortcut] = &[
         Some("FlowSteps"),
         FLOWS,
         "Show a block's steps"
+    ),
+    // Software page
+    shortcut!(
+        "ctrl-f",
+        software_nav::FocusSearch,
+        Some("SoftwarePage"),
+        SOFTWARE,
+        "Search software"
+    ),
+    shortcut!(
+        "/",
+        software_nav::FocusSearch,
+        Some("SoftwareList"),
+        SOFTWARE,
+        "Search software"
+    ),
+    shortcut!(
+        "/",
+        software_nav::FocusSearch,
+        Some("SoftwareFilters"),
+        SOFTWARE,
+        "Search software"
+    ),
+    shortcut!(
+        "alt-1",
+        software_nav::SetFilter(0),
+        Some("SoftwarePage"),
+        SOFTWARE,
+        "Show all"
+    ),
+    shortcut!(
+        "alt-2",
+        software_nav::SetFilter(1),
+        Some("SoftwarePage"),
+        SOFTWARE,
+        "Show what is installed"
+    ),
+    shortcut!(
+        "alt-3",
+        software_nav::SetFilter(2),
+        Some("SoftwarePage"),
+        SOFTWARE,
+        "Show what is not installed"
+    ),
+    shortcut!(
+        "down",
+        software_nav::FocusList,
+        Some("SoftwareSearch"),
+        SOFTWARE,
+        "From the search box to the list"
+    ),
+    shortcut!(
+        "down",
+        software_nav::FocusList,
+        Some("SoftwareSearch > Input"),
+        SOFTWARE,
+        "From the search box to the list"
+    ),
+    shortcut!(
+        "escape",
+        software_nav::ClearSearch,
+        Some("SoftwareSearch"),
+        SOFTWARE,
+        "Clear the search, then go to the list"
+    ),
+    shortcut!(
+        "escape",
+        software_nav::ClearSearch,
+        Some("SoftwareSearch > Input"),
+        SOFTWARE,
+        "Clear the search, then go to the list"
+    ),
+    shortcut!(
+        "left",
+        software_nav::FilterPrev,
+        Some("SoftwareFilters"),
+        SOFTWARE,
+        "Previous filter"
+    ),
+    shortcut!(
+        "right",
+        software_nav::FilterNext,
+        Some("SoftwareFilters"),
+        SOFTWARE,
+        "Next filter"
+    ),
+    shortcut!(
+        "left",
+        software_nav::Left,
+        Some("SoftwareList"),
+        SOFTWARE,
+        "Previous entry"
+    ),
+    shortcut!(
+        "right",
+        software_nav::Right,
+        Some("SoftwareList"),
+        SOFTWARE,
+        "Next entry"
+    ),
+    shortcut!(
+        "up",
+        software_nav::Up,
+        Some("SoftwareList"),
+        SOFTWARE,
+        "Entry above"
+    ),
+    shortcut!(
+        "down",
+        software_nav::Down,
+        Some("SoftwareList"),
+        SOFTWARE,
+        "Entry below"
+    ),
+    shortcut!(
+        "home",
+        software_nav::First,
+        Some("SoftwareList"),
+        SOFTWARE,
+        "First entry"
+    ),
+    shortcut!(
+        "end",
+        software_nav::Last,
+        Some("SoftwareList"),
+        SOFTWARE,
+        "Last entry"
+    ),
+    shortcut!(
+        "enter",
+        software_nav::Activate,
+        Some("SoftwareList"),
+        SOFTWARE,
+        "Install or remove the selected entry"
     ),
     // A name shown as a title (the flow editor's, the Theme Designer's)
     // is edited in place.
