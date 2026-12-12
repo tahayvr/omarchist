@@ -33,13 +33,15 @@ Below the Hyprland pages, the list continues with Omarchy's own settings. These 
 | **Power** | The power profile on power and on battery, the battery percentage in the bar, the battery's charge limit, the hybrid GPU switch, and hibernation. |
 | **Notifications** | Do not disturb and crash capture. |
 | **Default Apps** | The browser, terminal, editor, and dictation; only installed browsers, terminals, and editors are offered, and picking a dictation app installs it. |
-| **Bar** | Show the bar, its position, and its background: solid, glass, or none. |
 | **Fonts** | The monospace font and the text size for the shell, GTK apps, and terminals. |
 | **Displays** | The focused monitor's resolution, rotation, and scale, night light and its temperature, and the laptop display. |
 | **Devices** | Touchpad, touchscreen, what the keyboard's top row sends (media keys or F1 to F12), and Bluetooth. |
 | **Network** | The Wi-Fi radio and band, the DNS provider, custom DNS servers, and the computer's name. |
 | **Security** | Fingerprint, FIDO2 key, passwordless sudo, passwordless login, Secure Boot, the SSH server and agent, and sudoless Docker each show whether they are set up and open Omarchy's terminal to set them up or remove them. **Git Identity** sets the name and email on your commits. |
 | **Updates & Resets** | The package channel, the kernel that boots by default, a snapshot, firmware updates, restarts of audio, Wi-Fi, Bluetooth, the trackpad, and the shell, and resets of the Hyprland, shell, dock, night light, and tmux configs. |
+| **Bar** | Show the bar, its position, its background (solid, glass, or none), and its widgets: which, where, in what order, and each one's settings. See [Bar, Dock, and Plugins](./shell). |
+| **Dock** | When the dock shows, its position and background, and the pinned apps in order. |
+| **Plugins** | Every shell plugin on or off; add one from git, update or remove one you added. |
 | **Region** | The language, how dates and numbers are written (**Formats**, type to search), the timezone and **Automatic Time**, and the edition (global or China). |
 
 Pages show only what applies to this machine: laptop-only rows appear on laptops, the fingerprint row when a reader is present, the charge limit when the battery supports one, **Top Row** when Linux sets your keyboard's Fn lock, **Passwordless Login** when your disk is encrypted, and **Show Suspend** and **Hibernation** unless Omarchy turned sleep off. Settings that need your password or a confirmation open in Omarchy's floating terminal, the same as from the menu. Changing the timezone, automatic time, the top row, or the edition asks for your password there; the language, formats, kernel, and DNS ask on screen when they need it.
