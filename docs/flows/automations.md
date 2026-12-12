@@ -35,10 +35,27 @@ The service starts with your session and stops when you log out. Turning it off 
 | | **The battery runs low**: falls below a level you set | The level |
 | Session | **The computer wakes up** | |
 | | **The screen is locked** or **unlocked** | |
+| Omarchy | **The theme changes** | The theme's name |
+| | **The font changes** | The font's name |
+| | **Omarchy is updated**: `omarchy update` finished with the system | |
+| | **Omarchy warns the battery is low**: at Omarchy's own level | The charge left |
 
 For networks and devices, the dialog offers the ones it can see now. Leave the name empty for any.
 
 What an automation is about reaches the flow as its [input](/flows/input): `{{input}}` holds the name of the headphones that connected, or the network you joined.
+
+## Automations Omarchy starts
+
+The **Omarchy** automations need no background service. Omarchy runs the scripts in its hook folders, `~/.config/omarchy/hooks/<name>.d/`, whenever it changes the theme, the font, finishes an update, or warns about the battery. When you save a flow with one of these automations, Omarchist puts a small script there that starts the flow:
+
+| Automation | Hook folder |
+| --- | --- |
+| **The theme changes** | `theme-set.d` |
+| **The font changes** | `font-set.d` |
+| **Omarchy is updated** | `post-update.d` |
+| **Omarchy warns the battery is low** | `battery-low.d` |
+
+The script is called `omarchist-flow-<id>`. Turning the automation off, deleting the flow, or `omarchist uninstall` removes it. A flow that sets off its own hook, such as one that switches the theme when the theme changes, does not start itself again.
 
 ## Ask before running
 
@@ -54,13 +71,15 @@ Turn on **Ask before running** and the automation shows a notification, **Run** 
 
 ## Flows made for automations
 
-Three built-in [templates](/flows/#templates) pair well with an automation:
+Five built-in [templates](/flows/#templates) pair well with an automation:
 
 | Template | Add this automation |
 | --- | --- |
 | **Power by charger** | The charger is plugged in, and another for unplugged |
 | **Low battery** | The battery runs low |
 | **Headphones on** | A Bluetooth device connects |
+| **New theme** | The theme changes |
+| **After an update** | Omarchy is updated |
 
 A template never comes with automations. You add them once the flow is yours.
 
@@ -89,8 +108,9 @@ Each automation is a `[[triggers.automation]]` table. `on` says what to wait for
 | `charger_connected`, `charger_disconnected` | none |
 | `battery_below` | `percent` |
 | `woke`, `locked`, `unlocked` | none |
+| `theme_changed`, `font_changed`, `omarchy_updated`, `battery_low` | none |
 
-Every automation also takes `ask = true` and `enabled = false`.
+Every automation also takes `ask = true` and `enabled = false`. A flow with one of Omarchy's automations is written as `format = 3`, which Omarchist 2.3 and later read.
 
 ```toml
 [[triggers.automation]]

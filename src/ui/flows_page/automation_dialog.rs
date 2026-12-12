@@ -48,10 +48,14 @@ pub enum EventKind {
     Woke,
     Locked,
     Unlocked,
+    ThemeChanged,
+    FontChanged,
+    BatteryLow,
+    OmarchyUpdated,
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 17] = [
+    pub const ALL: [EventKind; 21] = [
         EventKind::Time,
         EventKind::Every,
         EventKind::AppOpened,
@@ -69,6 +73,10 @@ impl EventKind {
         EventKind::Woke,
         EventKind::Locked,
         EventKind::Unlocked,
+        EventKind::ThemeChanged,
+        EventKind::FontChanged,
+        EventKind::OmarchyUpdated,
+        EventKind::BatteryLow,
     ];
 
     pub fn id(self) -> &'static str {
@@ -90,6 +98,10 @@ impl EventKind {
             EventKind::Woke => "woke",
             EventKind::Locked => "locked",
             EventKind::Unlocked => "unlocked",
+            EventKind::ThemeChanged => "theme_changed",
+            EventKind::FontChanged => "font_changed",
+            EventKind::BatteryLow => "battery_low",
+            EventKind::OmarchyUpdated => "omarchy_updated",
         }
     }
 
@@ -112,6 +124,10 @@ impl EventKind {
             EventKind::Woke => "The computer wakes up",
             EventKind::Locked => "The screen is locked",
             EventKind::Unlocked => "The screen is unlocked",
+            EventKind::ThemeChanged => "The theme changes",
+            EventKind::FontChanged => "The font changes",
+            EventKind::BatteryLow => "Omarchy warns the battery is low",
+            EventKind::OmarchyUpdated => "Omarchy is updated",
         }
     }
 
@@ -131,6 +147,10 @@ impl EventKind {
             | EventKind::ChargerDisconnected
             | EventKind::BatteryBelow => "Power",
             EventKind::Woke | EventKind::Locked | EventKind::Unlocked => "Session",
+            EventKind::ThemeChanged
+            | EventKind::FontChanged
+            | EventKind::BatteryLow
+            | EventKind::OmarchyUpdated => "Omarchy",
         }
     }
 
@@ -150,6 +170,10 @@ impl EventKind {
             EventKind::BatteryBelow => "icons/battery-low.svg",
             EventKind::Woke => "icons/sun.svg",
             EventKind::Locked | EventKind::Unlocked => "icons/lock.svg",
+            EventKind::ThemeChanged => "icons/palette.svg",
+            EventKind::FontChanged => "icons/type.svg",
+            EventKind::BatteryLow => "icons/battery-low.svg",
+            EventKind::OmarchyUpdated => "icons/refresh-cw.svg",
         }
     }
 
@@ -172,6 +196,10 @@ impl EventKind {
             Event::Woke => EventKind::Woke,
             Event::Locked => EventKind::Locked,
             Event::Unlocked => EventKind::Unlocked,
+            Event::ThemeChanged => EventKind::ThemeChanged,
+            Event::FontChanged => EventKind::FontChanged,
+            Event::BatteryLow => EventKind::BatteryLow,
+            Event::OmarchyUpdated => EventKind::OmarchyUpdated,
         }
     }
 
@@ -472,6 +500,10 @@ impl AutomationDialog {
             EventKind::Woke => Event::Woke,
             EventKind::Locked => Event::Locked,
             EventKind::Unlocked => Event::Unlocked,
+            EventKind::ThemeChanged => Event::ThemeChanged,
+            EventKind::FontChanged => Event::FontChanged,
+            EventKind::BatteryLow => Event::BatteryLow,
+            EventKind::OmarchyUpdated => Event::OmarchyUpdated,
         };
         event.validate().map_err(|message| {
             let mut chars = message.chars();

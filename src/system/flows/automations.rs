@@ -119,7 +119,25 @@ pub enum Event {
     Woke,
     Locked,
     Unlocked,
+    /// Omarchy switched the theme. Started by Omarchy's `theme-set` hook,
+    /// with the theme's name as the input.
+    ThemeChanged,
+    /// Omarchy changed the font (`font-set` hook, the font's name).
+    FontChanged,
+    /// Omarchy warned that the battery is low (`battery-low` hook, the
+    /// charge left).
+    BatteryLow,
+    /// `omarchy update` finished its system part (`post-update` hook).
+    OmarchyUpdated,
 }
+
+/// The events Omarchy's hooks start ([`Event::hook`]).
+pub const HOOK_EVENTS: [Event; 4] = [
+    Event::ThemeChanged,
+    Event::FontChanged,
+    Event::BatteryLow,
+    Event::OmarchyUpdated,
+];
 
 /// One of a flow's automations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,6 +205,25 @@ fn names(wanted: &str, actual: &str) -> bool {
 }
 
 impl Event {
+    /// The Omarchy hook that starts this event, if it is one of those:
+    /// such an automation is a script in the hook's folder, kept by
+    /// `launcher.rs`, and needs no service.
+    pub fn hook(&self) -> Option<&'static str> {
+        match self {
+            Event::ThemeChanged => Some("theme-set"),
+            Event::FontChanged => Some("font-set"),
+            Event::BatteryLow => Some("battery-low"),
+            Event::OmarchyUpdated => Some("post-update"),
+            _ => None,
+        }
+    }
+
+    /// Whether the automations service has to run for the event to start
+    /// its flow.
+    pub fn needs_service(&self) -> bool {
+        self.hook().is_none()
+    }
+
     /// Whether the event answers to `signal`. When it does, the text is
     /// what the flow gets as its input: the app, the network, the device.
     /// `Every` answers to no signal; the service counts its minutes.
@@ -291,6 +328,10 @@ impl Event {
             Event::Woke => "When the computer wakes up".to_string(),
             Event::Locked => "When the screen is locked".to_string(),
             Event::Unlocked => "When the screen is unlocked".to_string(),
+            Event::ThemeChanged => "When the theme changes".to_string(),
+            Event::FontChanged => "When the font changes".to_string(),
+            Event::BatteryLow => "When Omarchy warns the battery is low".to_string(),
+            Event::OmarchyUpdated => "After an Omarchy update".to_string(),
         }
     }
 }
@@ -469,7 +510,12 @@ impl Needs {
                 Event::UsbConnected { .. } => needs.usb = true,
                 Event::Woke => needs.sleep = true,
                 Event::Locked | Event::Unlocked => needs.lock = true,
-                Event::Time { .. } | Event::Every { .. } => {}
+                Event::Time { .. }
+                | Event::Every { .. }
+                | Event::ThemeChanged
+                | Event::FontChanged
+                | Event::BatteryLow
+                | Event::OmarchyUpdated => {}
             }
         }
         needs
@@ -1221,5 +1267,42 @@ mod tests {
         assert!(needs.wifi);
         assert!(!needs.lock, "a switched-off automation needs nothing");
         assert!(!needs.hyprland && !needs.power && !needs.usb);
+    }
+
+    #[test]
+    fn omarchys_hooks_start_their_events_without_the_service() {
+        let hooks: Vec<&str> = HOOK_EVENTS.iter().filter_map(Event::hook).collect();
+        assert_eq!(
+            hooks,
+            ["theme-set", "font-set", "battery-low", "post-update"]
+        );
+        for event in &HOOK_EVENTS {
+            assert!(!event.needs_service(), "{event:?}");
+            assert!(event.validate().is_ok());
+            // No signal of the service's answers to them.
+            for signal in [Signal::Woke, Signal::Fullscreen, Signal::Locked] {
+                assert_eq!(event.answers(&signal), None);
+            }
+        }
+        assert!(Event::Woke.needs_service());
+        assert_eq!(Event::Woke.hook(), None);
+
+        let mut flow = Flow::new("f".into(), "F".into());
+        flow.triggers.automations = HOOK_EVENTS.iter().cloned().map(Automation::new).collect();
+        assert_eq!(Needs::of(&[flow]), Needs::default(), "nothing to poll");
+    }
+
+    #[test]
+    fn hook_events_read_as_sentences() {
+        let described: Vec<String> = HOOK_EVENTS.iter().map(Event::describe).collect();
+        assert_eq!(
+            described,
+            [
+                "When the theme changes",
+                "When the font changes",
+                "When Omarchy warns the battery is low",
+                "After an Omarchy update",
+            ]
+        );
     }
 }

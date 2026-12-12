@@ -1152,7 +1152,8 @@ impl FlowEditPage {
                         })),
                 )
         });
-        let service_off = !automations.is_empty() && !self.service_on;
+        // Omarchy's hooks start their automations without the service.
+        let service_off = automations.iter().any(|a| a.event.needs_service()) && !self.service_on;
         v_flex()
             .gap_2()
             .child(Self::row(

@@ -1,0 +1,26 @@
+# This is an Omarchist flow: https://omarchist.com/flows/
+
+format = 2
+name = "New theme"
+description = "Shows the new theme's name on screen and gives its windows rounded corners. Made for the automation When the theme changes."
+icon = "palette"
+on_error = "continue"
+
+[meta]
+author = "Omarchist"
+
+[[step]]
+type = "action"
+action = "window.corners"
+corners = "rounded"
+
+[[step]]
+type = "if"
+check = "empty"
+value = "{{input}}"
+not = true
+
+[[step.then]]
+type = "action"
+action = "osd.show"
+message = "{{input}}"

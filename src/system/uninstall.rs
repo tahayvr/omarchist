@@ -23,8 +23,9 @@ pub enum Step {
     BarWidget(PathBuf),
     /// Stop the automations service and delete its systemd unit.
     AutomationsService(PathBuf),
-    /// Delete a flow's launcher entry, icon, startup hook, and file
-    /// manager entry.
+    /// Delete a flow's launcher entry, icon, startup hook, the scripts in
+    /// Omarchy's hook folders its automations use, and its file manager
+    /// entry.
     FlowTriggers { id: String, name: String },
     /// Delete `~/.config/omarchist` (settings, Hyprland state, keybind
     /// overrides, flows, templates).
@@ -51,7 +52,9 @@ impl Step {
                 format!("Stop the automations service and delete {}", path.display())
             }
             Step::FlowTriggers { name, .. } => {
-                format!("Remove what starts the flow \"{name}\" (launcher, startup, file manager)")
+                format!(
+                    "Remove what starts the flow \"{name}\" (launcher, startup, Omarchy hooks, file manager)"
+                )
             }
             Step::ConfigDir(path)
             | Step::DataDir(path)
