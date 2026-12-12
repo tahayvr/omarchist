@@ -157,14 +157,20 @@ impl<'de> Deserialize<'de> for Node {
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
                 f.write_str("a JSON value")
             }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Node, A::Error> {
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Node, A::Error> {
                 let mut entries = Vec::new();
                 while let Some((key, value)) = map.next_entry::<String, Node>()? {
                     entries.push((key, value));
                 }
                 Ok(Node::Map(entries))
             }
-            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Node, A::Error> {
+            fn visit_seq<A: de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Node, A::Error> {
                 let mut items = Vec::new();
                 while let Some(item) = seq.next_element::<Value>()? {
                     items.push(item);
@@ -210,7 +216,10 @@ pub fn parse_menu(jsonc: &str) -> Result<Menu> {
     let Node::Map(top) = node else {
         return Err(Error::Invalid("The menu is not a JSON object".into()));
     };
-    let source = match top.iter().position(|(k, v)| k == "items" && matches!(v, Node::Map(_))) {
+    let source = match top
+        .iter()
+        .position(|(k, v)| k == "items" && matches!(v, Node::Map(_)))
+    {
         Some(ix) => match top.into_iter().nth(ix) {
             Some((_, Node::Map(items))) => items,
             _ => unreachable!("checked above"),
@@ -565,10 +574,7 @@ pub fn status(item: &SoftwareItem, holds: impl Fn(&str) -> bool) -> Status {
         .remove
         .as_ref()
         .is_some_and(|side| check(&side.when) != Some(false));
-    let install_disabled = item
-        .install
-        .as_ref()
-        .and_then(|side| check(&side.disabled));
+    let install_disabled = item.install.as_ref().and_then(|side| check(&side.disabled));
     let remove_disabled = item
         .remove
         .as_ref()
@@ -603,10 +609,7 @@ pub fn condition_holds(condition: &str) -> bool {
 /// off the UI thread.
 pub fn evaluate<'a>(conditions: impl IntoIterator<Item = &'a str>) -> HashMap<String, bool> {
     let mut seen = HashSet::new();
-    let unique: Vec<&str> = conditions
-        .into_iter()
-        .filter(|c| seen.insert(*c))
-        .collect();
+    let unique: Vec<&str> = conditions.into_iter().filter(|c| seen.insert(*c)).collect();
     let next = AtomicUsize::new(0);
     let answers = Mutex::new(HashMap::with_capacity(unique.len()));
     std::thread::scope(|scope| {
@@ -730,7 +733,10 @@ mod tests {
             Some("omarchy-pkg-present microsoft-edge-stable-bin")
         );
         assert_eq!(
-            menu.get("install.browser.ladybird").unwrap().icon_font.as_deref(),
+            menu.get("install.browser.ladybird")
+                .unwrap()
+                .icon_font
+                .as_deref(),
             Some("omarchy")
         );
     }
@@ -755,7 +761,14 @@ mod tests {
         let titles: Vec<&str> = groups.iter().map(|g| g.title.as_str()).collect();
         assert_eq!(
             titles,
-            ["Style", "Browser", "Service", "AI · CLI", "Security", "Other"],
+            [
+                "Style",
+                "Browser",
+                "Service",
+                "AI · CLI",
+                "Security",
+                "Other"
+            ],
             "in the menu's order, the install section's labels, loose tools last"
         );
 
@@ -766,7 +779,10 @@ mod tests {
             "omarchy-launch-floating-terminal-with-presentation 'omarchy-remove-browser chrome'"
         );
         assert!(chrome.icon.is_none(), "an empty icon is no icon");
-        assert_eq!(item(&groups, "browser.edge").icon.as_deref(), Some("\u{f01e9}"));
+        assert_eq!(
+            item(&groups, "browser.edge").icon.as_deref(),
+            Some("\u{f01e9}")
+        );
 
         let theme = item(&groups, "style.theme");
         assert_eq!(
