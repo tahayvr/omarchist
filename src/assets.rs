@@ -141,7 +141,6 @@ mod tests {
             "omarchist/settings.json",
             "theme/omarchist.json",
             "theme/colors.toml",
-            "theme/icons.theme",
         ] {
             assert!(
                 embedded.iter().any(|p| p == required),

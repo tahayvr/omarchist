@@ -6,7 +6,6 @@ use crate::system::themes::color_extractor::{
     ColorPalette, copy_image_to_backgrounds, extract_palette,
 };
 use crate::system::themes::color_utils::adjust_brightness;
-use crate::system::themes::icons;
 use crate::system::themes::theme_management::{create_theme_from_defaults, save_theme_data};
 use crate::types::themes::{ColorsConfig, EditingTheme};
 
@@ -21,8 +20,6 @@ pub fn create_theme_from_image(image_path: &Path, theme_name: &str) -> Result<St
     let filled = (|| {
         let editing_theme = build_theme_from_palette(&palette, theme_name);
         save_theme_data(theme_name, &editing_theme)?;
-
-        icons::write(theme_name, icons::closest_to(&palette.accent))?;
 
         copy_image_to_backgrounds(image_path, theme_name)
     })();
