@@ -153,6 +153,12 @@ impl QuickCard {
                         let (item, backing) =
                             items.iter().find(|(item, _)| item.id == loaded.id)?;
                         let kept = writing.iter().find(|(id, _)| *id == loaded.id);
+                        // A setting this machine cannot answer for (power
+                        // profiles on a desktop without them) has no row;
+                        // the Configuration page still lists it.
+                        if kept.is_none() && loaded.value.is_none() {
+                            return None;
+                        }
                         Some(Row {
                             item,
                             backing: *backing,
