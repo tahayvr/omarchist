@@ -48,6 +48,12 @@ pub struct SettingsConfig {
     pub catalog_author: String,
     /// How many days of logs are kept (`logging::KEEP_DAYS`).
     pub log_keep_days: u32,
+    /// Ids of the flows the Dashboard offers as run buttons, in the order
+    /// they were pinned.
+    pub dashboard_pinned_flows: Vec<String>,
+    /// Ids of the Dashboard cards that are switched off
+    /// (`dashboard_view::CARDS`).
+    pub dashboard_hidden_cards: Vec<String>,
 }
 
 impl Default for SettingsConfig {
@@ -65,6 +71,8 @@ impl Default for SettingsConfig {
             catalog_count_installs: true,
             catalog_author: String::new(),
             log_keep_days: crate::system::logging::DEFAULT_KEEP_DAYS,
+            dashboard_pinned_flows: Vec::new(),
+            dashboard_hidden_cards: Vec::new(),
         }
     }
 }

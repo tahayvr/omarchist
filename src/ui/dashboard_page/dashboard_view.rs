@@ -1,8 +1,10 @@
 use gpui::*;
 use gpui_component::v_flex;
 
+use crate::system::config::config_setup::settings;
 use crate::ui::dashboard_page::attention_card::AttentionCard;
 use crate::ui::dashboard_page::flows_card::FlowsCard;
+use crate::ui::dashboard_page::keybinds_card::KeybindsCard;
 use crate::ui::dashboard_page::look_card::LookCard;
 use crate::ui::dashboard_page::quick_card::QuickCard;
 use crate::ui::dashboard_page::system_card::SystemCard;
@@ -18,12 +20,15 @@ pub struct DashboardView {
     pub focus_handle: FocusHandle,
     attention: Entity<AttentionCard>,
     flows: Entity<FlowsCard>,
+    keybinds: Entity<KeybindsCard>,
     look: Entity<LookCard>,
     quick: Entity<QuickCard>,
     system: Entity<SystemCard>,
     /// The Dashboard is the page on screen: its cards are read again
     /// every few seconds only while it is.
     shown: bool,
+    /// Ids of the cards switched off in Settings.
+    hidden: Vec<String>,
 }
 
 impl DashboardView {
@@ -35,10 +40,12 @@ impl DashboardView {
             focus_handle: cx.focus_handle(),
             attention,
             flows: cx.new(FlowsCard::new),
+            keybinds: cx.new(KeybindsCard::new),
             look: cx.new(LookCard::new),
             quick: cx.new(QuickCard::new),
             system: cx.new(SystemCard::new),
             shown: true,
+            hidden: settings().dashboard_hidden_cards,
         }
     }
 
@@ -49,8 +56,14 @@ impl DashboardView {
 
     /// Reads every card's data again: a visit shows what changed meanwhile.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let hidden = settings().dashboard_hidden_cards;
+        if self.hidden != hidden {
+            self.hidden = hidden;
+            cx.notify();
+        }
         self.attention.update(cx, |card, cx| card.refresh(cx));
         self.flows.update(cx, |card, cx| card.refresh(cx));
+        self.keybinds.update(cx, |card, cx| card.refresh(cx));
         self.look.update(cx, |card, cx| card.refresh(cx));
         self.quick.update(cx, |card, cx| card.refresh(cx));
         self.system.update(cx, |card, cx| card.refresh(cx));
@@ -108,11 +121,17 @@ impl Render for DashboardView {
         } else {
             3
         };
-        let small: Vec<AnyElement> = vec![
-            self.look.clone().into_any_element(),
-            self.quick.clone().into_any_element(),
-            self.system.clone().into_any_element(),
-        ];
+        let on = |id: &str| !self.hidden.iter().any(|hidden| hidden == id);
+        let small: Vec<AnyElement> = [
+            ("look", self.look.clone().into_any_element()),
+            ("quick", self.quick.clone().into_any_element()),
+            ("system", self.system.clone().into_any_element()),
+            ("keybinds", self.keybinds.clone().into_any_element()),
+        ]
+        .into_iter()
+        .filter_map(|(id, card)| on(id).then_some(card))
+        .collect();
+        let flows = on("flows").then(|| self.flows.clone());
         // The small cards deal out into columns of equal width; the Flows
         // card, which holds two lists side by side, takes a full row.
         let mut dealt: Vec<Vec<AnyElement>> = (0..columns).map(|_| Vec::new()).collect();
@@ -135,6 +154,6 @@ impl Render for DashboardView {
                         .map(|column| v_flex().flex_1().min_w_0().gap_4().children(column)),
                 ),
             )
-            .child(self.flows.clone())
+            .children(flows)
     }
 }

@@ -1,5 +1,5 @@
 {
-	"version": "1.5.0",
+	"version": "1.6.0",
 	"settings": {
 		"font_size": "small",
 		"auto_apply_theme": false,
@@ -12,7 +12,9 @@
 		"bar_widget": false,
 		"catalog_count_installs": true,
 		"catalog_author": "",
-		"log_keep_days": 7
+		"log_keep_days": 7,
+		"dashboard_pinned_flows": [],
+		"dashboard_hidden_cards": []
 	},
 	"metadata": {
 		"created_at": "{{CREATED_AT}}",

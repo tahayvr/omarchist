@@ -19,6 +19,8 @@ pub enum AppEvent {
     /// Open the Omarchy dialog over the page shown (`--view omarchy`).
     OpenOmarchy,
     RefreshThemes,
+    /// The Dashboard's cards were switched on or off in Settings.
+    RefreshDashboard,
     ToggleSidebar,
     ReloadUiTheme,
     /// A failure to report as an error toast, from code without a window.

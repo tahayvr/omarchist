@@ -87,6 +87,11 @@ pub struct EditFlow(pub usize);
 #[action(namespace = flows, no_json)]
 pub struct DuplicateFlow(pub usize);
 
+/// Adds the flow to the Dashboard's run buttons, or takes it off.
+#[derive(Action, Clone, PartialEq, Eq, Debug)]
+#[action(namespace = flows, no_json)]
+pub struct PinFlow(pub usize);
+
 #[derive(Action, Clone, PartialEq, Eq, Debug)]
 #[action(namespace = flows, no_json)]
 pub struct DeleteFlow(pub usize);
@@ -156,6 +161,8 @@ pub struct FlowsView {
     /// The folder itself could not be read.
     load_error: Option<String>,
     loaded: bool,
+    /// Ids of the flows pinned to the Dashboard, for the menu's wording.
+    pinned: Vec<String>,
     /// The cards are one tab stop; `focused` is the card with the keyboard.
     grid_focus: FocusHandle,
     focused: Option<usize>,
@@ -194,6 +201,7 @@ impl FlowsView {
             broken: Vec::new(),
             load_error: None,
             loaded: false,
+            pinned: crate::system::config::config_setup::settings().dashboard_pinned_flows,
             grid_focus: focus::tab_stop(cx),
             focused: None,
             columns: 1,
@@ -495,6 +503,36 @@ impl FlowsView {
         .detach();
     }
 
+    /// Pins the flow to the Dashboard, or unpins it.
+    fn toggle_pin(&mut self, filtered_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(flow) = self.flow_at(filtered_ix).cloned() else {
+            return;
+        };
+        let mut pinned = false;
+        let saved = crate::system::config::config_setup::update_settings(|settings| {
+            let pins = &mut settings.dashboard_pinned_flows;
+            match pins.iter().position(|id| *id == flow.id) {
+                Some(at) => {
+                    pins.remove(at);
+                }
+                None => {
+                    pins.push(flow.id.clone());
+                    pinned = true;
+                }
+            }
+        });
+        self.pinned = crate::system::config::config_setup::settings().dashboard_pinned_flows;
+        let name = title_case(&flow.name);
+        match saved {
+            Ok(()) if pinned => {
+                notify::success(window, format!("Pinned '{name}' to the Dashboard"), cx)
+            }
+            Ok(()) => notify::success(window, format!("Unpinned '{name}'"), cx),
+            Err(e) => notify::error(window, format!("Could not save the settings: {e}"), cx),
+        }
+        cx.notify();
+    }
+
     fn duplicate(&mut self, filtered_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(flow) = self.flow_at(filtered_ix).cloned() else {
             return;
@@ -656,6 +694,7 @@ impl FlowsView {
         };
         let on_click_ix = filtered_ix;
         let from_catalog = catalog::source_of(flow).is_some();
+        let pinned = self.pinned.contains(&flow.id);
 
         v_flex()
             .id(("flow-card", filtered_ix))
@@ -776,14 +815,22 @@ impl FlowsView {
                                         } else {
                                             menu
                                         };
-                                        menu.menu("Duplicate", Box::new(DuplicateFlow(filtered_ix)))
-                                            .menu(
-                                                "Save as template",
-                                                Box::new(FlowAsTemplate(filtered_ix)),
-                                            )
-                                            .menu("Export…", Box::new(ExportFlow(filtered_ix)))
-                                            .separator()
-                                            .menu("Delete", Box::new(DeleteFlow(filtered_ix)))
+                                        menu.menu(
+                                            if pinned {
+                                                "Unpin from Dashboard"
+                                            } else {
+                                                "Pin to Dashboard"
+                                            },
+                                            Box::new(PinFlow(filtered_ix)),
+                                        )
+                                        .menu("Duplicate", Box::new(DuplicateFlow(filtered_ix)))
+                                        .menu(
+                                            "Save as template",
+                                            Box::new(FlowAsTemplate(filtered_ix)),
+                                        )
+                                        .menu("Export…", Box::new(ExportFlow(filtered_ix)))
+                                        .separator()
+                                        .menu("Delete", Box::new(DeleteFlow(filtered_ix)))
                                     }),
                             ),
                     ),
@@ -1077,6 +1124,9 @@ impl Render for FlowsView {
             .on_action(cx.listener(|this, action: &EditFlow, _, cx| this.edit(action.0, cx)))
             .on_action(cx.listener(|this, action: &DuplicateFlow, window, cx| {
                 this.duplicate(action.0, window, cx);
+            }))
+            .on_action(cx.listener(|this, action: &PinFlow, window, cx| {
+                this.toggle_pin(action.0, window, cx);
             }))
             .on_action(cx.listener(|this, action: &DeleteFlow, window, cx| {
                 this.confirm_delete(action.0, window, cx);

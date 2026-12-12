@@ -50,6 +50,8 @@ struct Loaded {
     runs_today: usize,
     service_on: bool,
     battery: Option<u8>,
+    /// Ids of the flows pinned to the Dashboard.
+    pinned: Vec<String>,
 }
 
 fn midnight() -> i64 {
@@ -81,6 +83,7 @@ fn load() -> Loaded {
         runs_today,
         service_on: service::is_enabled(),
         battery: power().percent,
+        pinned: crate::system::config::config_setup::settings().dashboard_pinned_flows,
     }
 }
 
@@ -252,6 +255,8 @@ pub struct FlowsCard {
     running: Vec<Running>,
     /// The flow this card started, until its run ends.
     starting: Option<String>,
+    /// Ids of the pinned flows, in the order they were pinned.
+    pinned: Vec<String>,
 }
 
 impl FlowsCard {
@@ -267,6 +272,7 @@ impl FlowsCard {
             battery: None,
             running: Vec::new(),
             starting: None,
+            pinned: Vec::new(),
         };
         card.refresh(cx);
         card
@@ -290,6 +296,7 @@ impl FlowsCard {
                     this.service_on = loaded.service_on;
                 }
                 this.battery = loaded.battery;
+                this.pinned = loaded.pinned;
                 this.loaded = true;
                 cx.notify();
             })
@@ -679,6 +686,55 @@ impl FlowsCard {
             .into_any_element()
     }
 
+    /// The pinned flows as run buttons: the flows run most often, one
+    /// click away. A pinned flow that was deleted is not shown.
+    fn render_pinned(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let flows: Vec<&Flow> = self.pinned.iter().filter_map(|id| self.flow(id)).collect();
+        if flows.is_empty() {
+            return None;
+        }
+        let accent = Area::Flows.accent(cx);
+        let border = cx.theme().border;
+        Some(
+            h_flex()
+                .id("dashboard-pinned")
+                .test_support()
+                .px_4()
+                .py_3()
+                .gap_2()
+                .flex_wrap()
+                .border_b_1()
+                .border_color(border)
+                .children(flows.into_iter().enumerate().map(|(ix, flow)| {
+                    let id = flow.id.clone();
+                    let running = self.is_running(&flow.id);
+                    Button::new(("dashboard-pinned-flow", ix))
+                        .outline()
+                        .small()
+                        .loading(running)
+                        .disabled(running)
+                        .cursor_pointer()
+                        .tooltip(if running { "Running" } else { "Run this flow" })
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    Icon::new(Icon::empty())
+                                        .path(icon_path(&flow.icon))
+                                        .size_3p5()
+                                        .text_color(accent),
+                                )
+                                .child(title_case(&flow.name)),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run(&id, window, cx);
+                        }))
+                }))
+                .into_any_element(),
+        )
+    }
+
     fn empty_line(id: &'static str, text: String, cx: &App) -> Div {
         div()
             .px_4()
@@ -838,6 +894,7 @@ impl Render for FlowsCard {
                             .on_click(|_, _, cx| emit(cx, AppEvent::Navigate(ActivePage::Flows))),
                     ),
             )
+            .children(self.render_pinned(cx))
             .child(if stacked {
                 v_flex()
                     .child(runs)

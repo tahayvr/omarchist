@@ -234,10 +234,14 @@ async fn settings_open_over_any_page_and_search_every_section(cx: &mut TestAppCo
             .is_some_and(|nav| nav.focused() == Some(true))
     })
     .await;
-    // The list starts on General; Down moves to Themes.
+    // The list starts on General; Down moves to Dashboard, then Themes.
     cx.update_window(handle.into(), |_, window, cx| {
         assert!(window.try_find("font-size").is_some());
         assert!(window.try_find("auto-apply-theme").is_none());
+        window.press("down", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("dashboard-card-look").is_some());
+        assert!(window.try_find("font-size").is_none());
         window.press("down", cx);
         window.render_frame(cx);
         assert!(window.try_find("auto-apply-theme").is_some());

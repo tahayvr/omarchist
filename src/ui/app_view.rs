@@ -705,6 +705,9 @@ impl MainWindowView {
                     themes_page.refresh_themes(window, cx);
                 });
             }
+            AppEvent::RefreshDashboard => {
+                self.dashboard_view.update(cx, |view, cx| view.refresh(cx));
+            }
             AppEvent::ToggleSidebar => {
                 self.toggle_sidebar(window, cx);
             }

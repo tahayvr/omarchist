@@ -77,6 +77,8 @@ enum Row {
     BarWidget,
     LogKeepDays,
     LogFolder,
+    /// A Dashboard card is shown; the id is `dashboard_view::CARDS`'s.
+    DashboardCard(&'static str),
 }
 
 impl Row {
@@ -95,6 +97,13 @@ impl Row {
             Row::BarWidget => "bar-widget",
             Row::LogKeepDays => "log-keep-days",
             Row::LogFolder => "log-folder",
+            Row::DashboardCard(card) => match card {
+                "look" => "dashboard-card-look",
+                "quick" => "dashboard-card-quick",
+                "system" => "dashboard-card-system",
+                "keybinds" => "dashboard-card-keybinds",
+                _ => "dashboard-card-flows",
+            },
         }
     }
 
@@ -113,6 +122,13 @@ impl Row {
             Row::BarWidget => "Show Omarchist in the Bar",
             Row::LogKeepDays => "Keep Logs For",
             Row::LogFolder => "Log Files",
+            Row::DashboardCard(card) => match card {
+                "look" => "Look",
+                "quick" => "Quick Settings",
+                "system" => "System",
+                "keybinds" => "Keybinds",
+                _ => "Flows",
+            },
         }
     }
 
@@ -137,6 +153,13 @@ impl Row {
             Row::BarWidget => "A bar widget that runs your flows and opens Omarchist on a page",
             Row::LogKeepDays => "Older logs are deleted; the folder never grows past 50 MB",
             Row::LogFolder => "One file a day in ~/.local/state/omarchist/logs",
+            Row::DashboardCard(card) => match card {
+                "look" => "The wallpaper, theme, palette, icons and font in use",
+                "quick" => "Night light, do not disturb and the other everyday switches",
+                "system" => "Versions, battery, network, displays, memory and disk",
+                "keybinds" => "How many binds there are and the ones you changed last",
+                _ => "Pinned flows, recent runs and automations",
+            },
         }
     }
 }
@@ -173,6 +196,21 @@ const PAGES: &[Page] = &[
                 rows: &[Row::LogKeepDays, Row::LogFolder],
             },
         ],
+    },
+    Page {
+        title: "Dashboard",
+        icon: "icons/house.svg",
+        area: Area::Dashboard,
+        groups: &[Group {
+            title: "Cards",
+            rows: &[
+                Row::DashboardCard("look"),
+                Row::DashboardCard("quick"),
+                Row::DashboardCard("system"),
+                Row::DashboardCard("keybinds"),
+                Row::DashboardCard("flows"),
+            ],
+        }],
     },
     Page {
         title: "Themes",
@@ -605,6 +643,24 @@ impl SettingsPanel {
                     this.set_automations(*value, window, cx);
                 }))
                 .into_any_element(),
+            Row::DashboardCard(card) => {
+                FocusableSwitch::new(SharedString::from(format!("{}-switch", row.id())))
+                    .checked(!s.dashboard_hidden_cards.iter().any(|hidden| hidden == card))
+                    .on_change(cx.listener(move |this, shown: &bool, _, cx| {
+                        let shown = *shown;
+                        this.change(
+                            move |s| {
+                                s.dashboard_hidden_cards.retain(|hidden| hidden != card);
+                                if !shown {
+                                    s.dashboard_hidden_cards.push(card.to_string());
+                                }
+                            },
+                            cx,
+                        );
+                        emit(cx, AppEvent::RefreshDashboard);
+                    }))
+                    .into_any_element()
+            }
             Row::BarWidget => FocusableSwitch::new("bar-widget-switch")
                 .checked(self.bar_widget_on)
                 .disabled(self.bar_widget_pending)
@@ -839,6 +895,11 @@ mod tests {
             Row::UpdateInterval,
             Row::NotifyUpdates,
             Row::BarWidget,
+            Row::DashboardCard("look"),
+            Row::DashboardCard("quick"),
+            Row::DashboardCard("system"),
+            Row::DashboardCard("keybinds"),
+            Row::DashboardCard("flows"),
         ];
         for row in all {
             let places = PAGES
