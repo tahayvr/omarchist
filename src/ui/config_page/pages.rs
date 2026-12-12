@@ -67,6 +67,20 @@ pub enum FieldDef {
         setup: &'static [&'static str],
         remove: Option<&'static [&'static str]>,
     },
+    /// A control bigger than a row, drawn across the group by a view of
+    /// its own (`config_page::shell_views`).
+    Shell(ShellControl),
+}
+
+/// The shell's editors that are more than one setting each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShellControl {
+    /// The bar's sections, their widgets, and the selected one's settings.
+    BarLayout,
+    /// The dock's pinned apps, in order.
+    DockPins,
+    /// Every shell plugin with its state.
+    Plugins,
 }
 
 pub struct ItemDef {
@@ -2924,63 +2938,6 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                         ("hex", "Hex"),
                         ("superwhisper", "Superwhisper"),
                     ])
-                ),
-            ],
-        }],
-    },
-    PageDef {
-        title: "Bar",
-        icon: "icons/panel-top.svg",
-        group: PageGroup::Omarchy,
-        description: "Where the bar sits and how it looks",
-        groups: &[GroupDef {
-            title: "Bar",
-            items: &[
-                o_switch!(
-                    "bar-visible",
-                    Backing {
-                        read: Read::Flag {
-                            flag: "toggles/bar-off",
-                            inverted: true,
-                        },
-                        write: Write::Bool {
-                            on: &[&["omarchy-toggle-bar", "on"]],
-                            off: &[&["omarchy-toggle-bar", "off"]],
-                        },
-                    },
-                    "Show Bar",
-                    "Hide the bar for a clean screen"
-                ),
-                o_dropdown!(
-                    "bar-position",
-                    Backing {
-                        read: Read::ShellJson("bar.position"),
-                        write: Write::Command(&["omarchy", "bar", "position"]),
-                    },
-                    "Position",
-                    "Edge of the screen the bar sits on",
-                    Options::Static(&[
-                        ("top", "Top"),
-                        ("bottom", "Bottom"),
-                        ("left", "Left"),
-                        ("right", "Right"),
-                    ])
-                ),
-                o_dropdown!(
-                    "bar-background",
-                    Backing {
-                        // The script also answers for a shell.json that
-                        // still holds the older `transparent` key.
-                        read: Read::Command {
-                            argv: &["omarchy-bar", "background"],
-                            parse: Parse::Line,
-                            changes: Changes::Config("omarchy/shell.json"),
-                        },
-                        write: Write::Command(&["omarchy-bar", "background"]),
-                    },
-                    "Background",
-                    "What is drawn behind the bar's widgets",
-                    Options::Static(&[("opaque", "Solid"), ("glassy", "Glass"), ("none", "None"),])
                 ),
             ],
         }],

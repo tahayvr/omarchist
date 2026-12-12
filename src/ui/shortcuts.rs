@@ -4,6 +4,7 @@
 use gpui::{Action, KeyBinding};
 
 use crate::ui::config_page::config_view::config_nav;
+use crate::ui::config_page::shell_views::shell_nav;
 use crate::ui::dashboard_page::card::dashboard_list;
 use crate::ui::dialogs::settings_dialog::{self, settings_nav};
 use crate::ui::dialogs::theme_picker_dialog::theme_picker_nav;
@@ -635,6 +636,161 @@ pub const SHORTCUTS: &[Shortcut] = &[
         Some("ConfigContent"),
         CONFIG,
         "Back to the section list"
+    ),
+    // The shell editors on the Bar, Dock and Plugins pages.
+    shortcut!(
+        "up",
+        shell_nav::Prev,
+        Some("BarSection"),
+        CONFIG,
+        "Previous widget"
+    ),
+    shortcut!(
+        "down",
+        shell_nav::Next,
+        Some("BarSection"),
+        CONFIG,
+        "Next widget"
+    ),
+    shortcut!(
+        "home",
+        shell_nav::First,
+        Some("BarSection"),
+        CONFIG,
+        "First widget"
+    ),
+    shortcut!(
+        "end",
+        shell_nav::Last,
+        Some("BarSection"),
+        CONFIG,
+        "Last widget"
+    ),
+    shortcut!(
+        "up",
+        shell_nav::Prev,
+        Some("DockPins"),
+        CONFIG,
+        "Previous pinned app"
+    ),
+    shortcut!(
+        "down",
+        shell_nav::Next,
+        Some("DockPins"),
+        CONFIG,
+        "Next pinned app"
+    ),
+    shortcut!(
+        "home",
+        shell_nav::First,
+        Some("DockPins"),
+        CONFIG,
+        "First pinned app"
+    ),
+    shortcut!(
+        "end",
+        shell_nav::Last,
+        Some("DockPins"),
+        CONFIG,
+        "Last pinned app"
+    ),
+    shortcut!(
+        "up",
+        shell_nav::Prev,
+        Some("ShellPlugins"),
+        CONFIG,
+        "Previous plugin"
+    ),
+    shortcut!(
+        "down",
+        shell_nav::Next,
+        Some("ShellPlugins"),
+        CONFIG,
+        "Next plugin"
+    ),
+    shortcut!(
+        "home",
+        shell_nav::First,
+        Some("ShellPlugins"),
+        CONFIG,
+        "First plugin"
+    ),
+    shortcut!(
+        "end",
+        shell_nav::Last,
+        Some("ShellPlugins"),
+        CONFIG,
+        "Last plugin"
+    ),
+    shortcut!(
+        "alt-up",
+        shell_nav::MoveUp,
+        Some("BarSection"),
+        CONFIG,
+        "Move the widget up, or into the section before"
+    ),
+    shortcut!(
+        "alt-down",
+        shell_nav::MoveDown,
+        Some("BarSection"),
+        CONFIG,
+        "Move the widget down, or into the section after"
+    ),
+    shortcut!(
+        "delete",
+        shell_nav::Remove,
+        Some("BarSection"),
+        CONFIG,
+        "Take the widget off the bar"
+    ),
+    shortcut!(
+        "enter",
+        shell_nav::Activate,
+        Some("BarSection"),
+        CONFIG,
+        "Go to the widget's settings"
+    ),
+    shortcut!(
+        "alt-up",
+        shell_nav::MoveUp,
+        Some("DockPins"),
+        CONFIG,
+        "Move the app up"
+    ),
+    shortcut!(
+        "alt-down",
+        shell_nav::MoveDown,
+        Some("DockPins"),
+        CONFIG,
+        "Move the app down"
+    ),
+    shortcut!(
+        "delete",
+        shell_nav::Remove,
+        Some("DockPins"),
+        CONFIG,
+        "Unpin the app"
+    ),
+    shortcut!(
+        "space",
+        shell_nav::Toggle,
+        Some("ShellPlugins"),
+        CONFIG,
+        "Turn the plugin on or off"
+    ),
+    shortcut!(
+        "ctrl-u",
+        shell_nav::Update,
+        Some("ShellPlugins"),
+        CONFIG,
+        "Update the plugin from git"
+    ),
+    shortcut!(
+        "delete",
+        shell_nav::Remove,
+        Some("ShellPlugins"),
+        CONFIG,
+        "Remove the plugin"
     ),
     // Settings dialog
     shortcut!(

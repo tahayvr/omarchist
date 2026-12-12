@@ -1039,7 +1039,12 @@ fn run(argv: &[String]) -> Result<()> {
         .args(&argv[1..])
         .stdin(Stdio::null())
         .output();
-    let parts: Vec<&str> = argv.iter().map(String::as_str).collect();
+    // A widget's setting can be something the person typed (a world
+    // clock's cities), which the log never holds.
+    let mut parts: Vec<&str> = argv.iter().map(String::as_str).collect();
+    if parts.get(..2) == Some(&["omarchy-bar", "set"]) && parts.len() > 4 {
+        parts[4] = "<value>";
+    }
     crate::system::logging::ran(log::Level::Info, &parts, &result, started);
     let output = result.map_err(|e| Error::io(format!("Failed to run {}", argv[0]), e))?;
     if output.status.success() {

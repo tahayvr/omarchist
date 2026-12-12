@@ -34,12 +34,14 @@ use serde_json::Value;
 use crate::system::config::hypr_setup::{self, HOOK_RESTORED_MESSAGE};
 use crate::system::hyprland_config::HyprlandConfigManager;
 use crate::system::hyprland_config::manager;
+use crate::system::omarchy_paths::shell_json_path;
 use crate::system::omarchy_settings::{self, Changes, Choice, Read};
 use crate::system::settings_watch::{Change, SettingsWatch};
 use crate::ui::config_page::pages::{
-    FieldDef, GroupDef, ItemDef, KEYBOARD_LAYOUT_PATH, PageDef, PageGroup, Source, items, page,
-    page_count, pages,
+    FieldDef, GroupDef, ItemDef, KEYBOARD_LAYOUT_PATH, PageDef, PageGroup, ShellControl, Source,
+    items, page, page_count, pages,
 };
+use crate::ui::config_page::shell_views::{BarLayoutView, DockPinsView, PluginListView};
 use crate::ui::explain::{explain, explained_label};
 use crate::ui::focus::{self, FocusSection, FocusableSwitch};
 use crate::ui::heading;
@@ -171,13 +173,25 @@ fn load_omarchy_page(page_ix: usize) -> PageLoad {
 }
 
 /// Whether a page has anything that is read in the background: Omarchy
-/// items, feature statuses, or conditions.
+/// items, feature statuses, conditions, or a shell editor.
 fn page_needs_load(page: &PageDef) -> bool {
     page.groups.iter().flat_map(|g| g.items).any(|item| {
         item.when.is_some()
             || matches!(item.source, Source::Omarchy(_))
-            || matches!(item.field, FieldDef::Feature { .. })
+            || matches!(item.field, FieldDef::Feature { .. } | FieldDef::Shell(_))
     })
+}
+
+/// The shell editors on a page.
+fn shell_controls(page: &PageDef) -> Vec<ShellControl> {
+    page.groups
+        .iter()
+        .flat_map(|g| g.items)
+        .filter_map(|item| match item.field {
+            FieldDef::Shell(control) => Some(control),
+            _ => None,
+        })
+        .collect()
 }
 
 /// What an item reads its value from, when it is not a Hyprland option.
@@ -189,11 +203,13 @@ fn read_of(item: &ItemDef) -> Option<Read> {
     }
 }
 
-/// Every file whose writes announce a change of an Omarchy item.
+/// Every file whose writes announce a change of an Omarchy item, and
+/// `shell.json`, which the shell editors read.
 fn watched_files() -> HashSet<PathBuf> {
     items()
         .filter_map(read_of)
         .filter_map(|read| read.changes().file())
+        .chain(shell_json_path())
         .collect()
 }
 
@@ -255,6 +271,10 @@ impl SelectItem for KeyboardLayoutItem {
 pub struct ConfigView {
     config_manager: Rc<RefCell<HyprlandConfigManager>>,
     omarchy: OmarchyState,
+    /// The shell editors (`FieldDef::Shell`), read when their page opens.
+    bar_layout: Entity<BarLayoutView>,
+    dock_pins: Entity<DockPinsView>,
+    plugin_list: Entity<PluginListView>,
     keyboard_layout_select: Entity<SelectState<SearchableVec<KeyboardLayoutItem>>>,
     /// A searchable select for each dynamic dropdown with more choices than
     /// a menu can show well (the timezone list), built once its choices load.
@@ -380,6 +400,9 @@ impl ConfigView {
         let mut this = Self {
             config_manager: Rc::new(RefCell::new(config_manager)),
             omarchy: OmarchyState::default(),
+            bar_layout: cx.new(BarLayoutView::new),
+            dock_pins: cx.new(DockPinsView::new),
+            plugin_list: cx.new(PluginListView::new),
             keyboard_layout_select,
             long_selects: HashMap::new(),
             number_inputs: HashMap::new(),
@@ -936,6 +959,9 @@ impl ConfigView {
             return;
         }
         self.omarchy.loading.insert(page_ix);
+        for control in shell_controls(def) {
+            self.reload_shell(control, window, cx);
+        }
         cx.spawn_in(window, async move |this, cx| {
             let load = cx
                 .background_spawn(async move { load_omarchy_page(page_ix) })
@@ -944,6 +970,34 @@ impl ConfigView {
                 .ok();
         })
         .detach();
+    }
+
+    /// Reads a shell editor's state again.
+    fn reload_shell(&self, control: ShellControl, window: &mut Window, cx: &mut Context<Self>) {
+        match control {
+            ShellControl::BarLayout => self
+                .bar_layout
+                .update(cx, |view, cx| view.reload(window, cx)),
+            ShellControl::DockPins => self
+                .dock_pins
+                .update(cx, |view, cx| view.reload(window, cx)),
+            ShellControl::Plugins => self
+                .plugin_list
+                .update(cx, |view, cx| view.reload(window, cx)),
+        }
+    }
+
+    /// The shell editors that were read already, after `shell.json` changed.
+    fn reload_read_shell_views(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let read: Vec<usize> = self.omarchy.loaded.iter().copied().collect();
+        let controls: HashSet<ShellControl> = read
+            .into_iter()
+            .filter_map(page)
+            .flat_map(shell_controls)
+            .collect();
+        for control in controls {
+            self.reload_shell(control, window, cx);
+        }
     }
 
     /// Re-reads the Omarchy values once the terminal an action opened has
@@ -1139,6 +1193,9 @@ impl ConfigView {
         }
         if changed.is_empty() {
             return;
+        }
+        if shell_json_path().is_some_and(|p| changed.contains(&p)) {
+            self.reload_read_shell_views(window, cx);
         }
         // Every page read so far, not only the one shown: the others keep
         // their values until they are shown again.
@@ -1656,6 +1713,8 @@ impl ConfigView {
                     }))
                     .into_any_element()
             }
+            // Drawn by `render_shell`, never as a row.
+            FieldDef::Shell(_) => div().into_any_element(),
             FieldDef::Feature { setup, remove, .. } => {
                 let on = self
                     .item_value(item)
@@ -1763,6 +1822,22 @@ impl ConfigView {
             }))
     }
 
+    /// A shell editor across the group: it is a list with its own keys,
+    /// not a setting with a label.
+    fn render_shell(&self, item: &'static ItemDef, control: ShellControl) -> AnyElement {
+        let view: AnyView = match control {
+            ShellControl::BarLayout => self.bar_layout.clone().into(),
+            ShellControl::DockPins => self.dock_pins.clone().into(),
+            ShellControl::Plugins => self.plugin_list.clone().into(),
+        };
+        div()
+            .id(ElementId::Name(format!("config-item-{}", item.id).into()))
+            .w_full()
+            .py_2()
+            .child(view)
+            .into_any_element()
+    }
+
     fn render_group(
         &self,
         page_ix: usize,
@@ -1780,7 +1855,10 @@ impl ConfigView {
                     || self.omarchy.loaded.contains(&page_ix)
                     || matches!(item.field, FieldDef::KeyboardLayout)
             })
-            .map(|item| self.render_item(item, cx).into_any_element())
+            .map(|item| match item.field {
+                FieldDef::Shell(control) => self.render_shell(item, control),
+                _ => self.render_item(item, cx).into_any_element(),
+            })
             .collect();
         if items.is_empty() {
             return None;
@@ -2108,7 +2186,8 @@ mod tests {
                         FieldDef::KeyboardLayout
                         | FieldDef::DynamicDropdown { .. }
                         | FieldDef::Action { .. }
-                        | FieldDef::Feature { .. } => {
+                        | FieldDef::Feature { .. }
+                        | FieldDef::Shell(_) => {
                             panic!("{}: a Hyprland item needs a value control", item.id)
                         }
                     }
@@ -2126,8 +2205,11 @@ mod tests {
                     item.id
                 ),
                 (Source::None, field) => assert!(
-                    matches!(field, FieldDef::Action { .. } | FieldDef::Feature { .. }),
-                    "{}: an item without a value must be an action or a feature",
+                    matches!(
+                        field,
+                        FieldDef::Action { .. } | FieldDef::Feature { .. } | FieldDef::Shell(_)
+                    ),
+                    "{}: an item without a value must be an action, a feature or a shell editor",
                     item.id
                 ),
             }
