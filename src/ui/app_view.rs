@@ -846,6 +846,9 @@ impl MainWindowView {
 
     /// The Configuration page watches only while it is the page shown.
     fn sync_settings_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on_dashboard = self.active_page == ActivePage::Dashboard;
+        self.dashboard_view
+            .update(cx, |view, _| view.set_shown(on_dashboard));
         let shown = self.active_page == ActivePage::Configuration;
         let allowed = self.watch_settings;
         if let Some(view) = &self.config_view {

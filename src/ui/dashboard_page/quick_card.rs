@@ -1,0 +1,316 @@
+//! The Dashboard's Quick settings card: the switches flipped most often,
+//! each the same item as on the Configuration page (`config_page::pages`),
+//! read and written through the same `Backing`, so nothing is implemented
+//! twice and a value changed here is the value shown there.
+use gpui::prelude::FluentBuilder;
+use gpui::*;
+use gpui_component::{
+    ActiveTheme, Disableable, Sizable,
+    button::Button,
+    h_flex,
+    menu::{DropdownMenu, PopupMenuItem},
+};
+use serde_json::Value;
+
+use crate::system::omarchy_settings::{self, Backing, Choice, Read};
+use crate::ui::app_events::{AppEvent, emit};
+use crate::ui::app_view::ActivePage;
+use crate::ui::config_page::pages::{self, FieldDef, ItemDef, Source};
+use crate::ui::dashboard_page::card::{self, Head, Link};
+use crate::ui::focus::FocusableSwitch;
+use crate::ui::palette::Area;
+
+/// The Configuration items listed, by id, in this order. An item whose
+/// `when` command fails on this machine is left out.
+pub const DEFAULT_ITEMS: &[&str] = &[
+    "night-light",
+    "do-not-disturb",
+    "stay-awake",
+    "bluetooth-power",
+    "bar-visible",
+    "bar-background",
+];
+
+/// One setting as the card holds it.
+struct Row {
+    item: &'static ItemDef,
+    backing: Backing,
+    value: Option<Value>,
+    /// A dropdown's choices; empty for a switch.
+    choices: Vec<Choice>,
+    /// A write is on its way: reads do not replace the value meanwhile.
+    writing: bool,
+}
+
+/// What is read off the UI thread for one item.
+struct Loaded {
+    id: &'static str,
+    value: Option<Value>,
+    choices: Vec<Choice>,
+}
+
+/// The items of `ids` this card can show: Omarchy-backed switches and
+/// dropdowns the Configuration page knows.
+pub(crate) fn items_for(ids: &[&str]) -> Vec<(&'static ItemDef, Backing)> {
+    ids.iter()
+        .filter_map(|id| pages::items().find(|item| item.id == *id))
+        .filter_map(|item| match (&item.source, &item.field) {
+            (Source::Omarchy(backing), FieldDef::Switch | FieldDef::DynamicDropdown { .. }) => {
+                Some((item, *backing))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn load(items: Vec<(&'static ItemDef, Backing)>) -> Vec<Loaded> {
+    let shown: Vec<_> = items
+        .into_iter()
+        .filter(|(item, _)| item.when.is_none_or(omarchy_settings::condition_holds))
+        .collect();
+    let reads: Vec<Read> = shown.iter().map(|(_, backing)| backing.read).collect();
+    let values = omarchy_settings::read_all(&reads);
+    shown
+        .into_iter()
+        .zip(values)
+        .map(|((item, _), value)| Loaded {
+            id: item.id,
+            value,
+            choices: match &item.field {
+                FieldDef::DynamicDropdown { options } => omarchy_settings::choices(options),
+                _ => Vec::new(),
+            },
+        })
+        .collect()
+}
+
+pub struct QuickCard {
+    rows: Vec<Row>,
+    loaded: bool,
+}
+
+impl QuickCard {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let mut card = Self {
+            rows: Vec::new(),
+            loaded: false,
+        };
+        card.refresh(cx);
+        card
+    }
+
+    /// Reads every setting again. A value being written keeps what was
+    /// chosen until its own read-back arrives.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async { load(items_for(DEFAULT_ITEMS)) })
+                .await;
+            this.update(cx, |this, cx| {
+                let writing: Vec<(&'static str, Option<Value>)> = this
+                    .rows
+                    .iter()
+                    .filter(|row| row.writing)
+                    .map(|row| (row.item.id, row.value.clone()))
+                    .collect();
+                let items = items_for(DEFAULT_ITEMS);
+                this.rows = loaded
+                    .into_iter()
+                    .filter_map(|loaded| {
+                        let (item, backing) =
+                            items.iter().find(|(item, _)| item.id == loaded.id)?;
+                        let kept = writing.iter().find(|(id, _)| *id == loaded.id);
+                        Some(Row {
+                            item,
+                            backing: *backing,
+                            value: kept.map_or(loaded.value, |(_, value)| value.clone()),
+                            choices: loaded.choices,
+                            writing: kept.is_some(),
+                        })
+                    })
+                    .collect();
+                this.loaded = true;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Shows the new value at once, applies it off the UI thread through
+    /// the item's own script, and reads back what Omarchy now says.
+    fn write(&mut self, id: &'static str, value: Value, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.iter_mut().find(|row| row.item.id == id) else {
+            return;
+        };
+        if row.writing {
+            return;
+        }
+        row.value = Some(value.clone());
+        row.writing = true;
+        let backing = row.backing;
+        let label = row.item.label;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (result, now) = cx
+                .background_spawn(async move {
+                    let result = omarchy_settings::write(&backing, &value);
+                    (result, omarchy_settings::read(&backing))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(row) = this.rows.iter_mut().find(|row| row.item.id == id) {
+                    row.writing = false;
+                    if now.is_some() {
+                        row.value = now;
+                    }
+                }
+                if let Err(e) = result {
+                    emit(
+                        cx,
+                        AppEvent::Error(format!("Could not change {label}: {e}")),
+                    );
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn control(&self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
+        let id = row.item.id;
+        if row.choices.is_empty() {
+            return FocusableSwitch::new(SharedString::from(format!("quick-{id}")))
+                .checked(row.value.as_ref().and_then(Value::as_bool).unwrap_or(false))
+                .disabled(row.writing || row.value.is_none())
+                .on_change(cx.listener(move |this, checked: &bool, _, cx| {
+                    this.write(id, Value::Bool(*checked), cx);
+                }))
+                .into_any_element();
+        }
+        let current = row
+            .value
+            .as_ref()
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let label = row
+            .choices
+            .iter()
+            .find(|choice| choice.reads_as == current)
+            .map(|choice| choice.label.clone())
+            .unwrap_or_else(|| {
+                if current.is_empty() {
+                    "Not set".to_string()
+                } else {
+                    current.clone()
+                }
+            });
+        let choices: Vec<(String, String, bool)> = row
+            .choices
+            .iter()
+            .filter(|choice| choice.available)
+            .map(|choice| {
+                (
+                    choice.value.clone(),
+                    choice.label.clone(),
+                    choice.reads_as == current,
+                )
+            })
+            .collect();
+        let view = cx.entity();
+        Button::new(SharedString::from(format!("quick-{id}")))
+            .label(label)
+            .dropdown_caret(true)
+            .outline()
+            .small()
+            .disabled(row.writing)
+            .cursor_pointer()
+            .dropdown_menu(move |menu, _, _| {
+                choices.iter().fold(menu, |menu, (value, label, checked)| {
+                    let view = view.clone();
+                    let value = value.clone();
+                    menu.item(
+                        PopupMenuItem::new(SharedString::from(label.clone()))
+                            .checked(*checked)
+                            .on_click(move |_, _, cx| {
+                                let value = value.clone();
+                                view.update(cx, |this, cx| {
+                                    this.write(id, Value::String(value), cx);
+                                });
+                            }),
+                    )
+                })
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for QuickCard {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = if self.rows.is_empty() {
+            card::empty(
+                if self.loaded {
+                    "Nothing to switch on this machine"
+                } else {
+                    "Reading…"
+                },
+                cx,
+            )
+        } else {
+            let rows = self
+                .rows
+                .iter()
+                .map(|row| {
+                    h_flex()
+                        .px_4()
+                        .py_1p5()
+                        .gap_3()
+                        .justify_between()
+                        .text_sm()
+                        .child(div().min_w_0().child(row.item.label))
+                        .child(div().flex_none().child(self.control(row, cx)))
+                        .when(row.value.is_none(), |this| {
+                            this.text_color(cx.theme().muted_foreground)
+                        })
+                        .into_any_element()
+                })
+                .collect();
+            card::rows(rows, cx)
+        };
+        card::frame(
+            Head {
+                id: "dashboard-quick",
+                icon: "icons/settings-2.svg",
+                title: "Quick settings",
+                accent: Area::Configuration.accent(cx),
+                note: None,
+                link: Some(Link::Page("Configuration", ActivePage::Configuration)),
+            },
+            body,
+            cx,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DEFAULT_ITEMS, items_for};
+
+    #[test]
+    fn every_default_item_is_a_switch_or_dropdown_of_the_configuration_page() {
+        let found: Vec<&str> = items_for(DEFAULT_ITEMS)
+            .iter()
+            .map(|(item, _)| item.id)
+            .collect();
+        assert_eq!(found, DEFAULT_ITEMS);
+    }
+
+    #[test]
+    fn an_unknown_id_is_left_out() {
+        assert!(items_for(&["no-such-item"]).is_empty());
+        // A Hyprland option is not this card's to write.
+        assert!(items_for(&["border-size"]).is_empty());
+    }
+}
