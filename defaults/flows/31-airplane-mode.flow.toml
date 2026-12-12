@@ -1,0 +1,50 @@
+# This is an Omarchist flow: https://omarchist.com/flows/
+
+format = 2
+name = "Airplane mode"
+description = "Turns Wi-Fi and Bluetooth off, or back on, and says so on screen."
+icon = "zap"
+on_error = "continue"
+
+[meta]
+author = "Omarchist"
+
+[[step]]
+type = "menu"
+prompt = "Airplane mode"
+
+[[step.choice]]
+label = "On"
+
+[[step.choice.do]]
+type = "action"
+action = "wifi.set"
+state = "off"
+
+[[step.choice.do]]
+type = "action"
+action = "bluetooth.set"
+state = "off"
+
+[[step.choice.do]]
+type = "action"
+action = "osd.show"
+message = "Airplane mode on"
+
+[[step.choice]]
+label = "Off"
+
+[[step.choice.do]]
+type = "action"
+action = "wifi.set"
+state = "on"
+
+[[step.choice.do]]
+type = "action"
+action = "bluetooth.set"
+state = "on"
+
+[[step.choice.do]]
+type = "action"
+action = "osd.show"
+message = "Airplane mode off"

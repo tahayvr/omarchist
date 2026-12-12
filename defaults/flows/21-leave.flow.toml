@@ -2,7 +2,7 @@
 
 format = 2
 name = "Leave"
-description = "A menu to lock, suspend, restart, or shut down. Restart and shut down ask first."
+description = "A menu to lock, suspend, log out, restart, or shut down. The ones that close your apps ask first."
 icon = "power"
 on_error = "stop"
 
@@ -17,8 +17,8 @@ prompt = "Leave"
 label = "Lock"
 
 [[step.choice.do]]
-type = "exec"
-command = "omarchy-system-lock"
+type = "action"
+action = "system.lock"
 
 [[step.choice]]
 label = "Suspend"
@@ -28,23 +28,34 @@ type = "exec"
 command = "systemctl suspend"
 
 [[step.choice]]
+label = "Log out"
+
+[[step.choice.do]]
+type = "confirm"
+prompt = "Log out and close every app?"
+
+[[step.choice.do]]
+type = "action"
+action = "system.logout"
+
+[[step.choice]]
 label = "Restart"
 
 [[step.choice.do]]
 type = "confirm"
-prompt = "Restart now?"
+prompt = "Restart now and close every app?"
 
 [[step.choice.do]]
-type = "exec"
-command = "omarchy-system reboot"
+type = "action"
+action = "system.restart"
 
 [[step.choice]]
 label = "Shut down"
 
 [[step.choice.do]]
 type = "confirm"
-prompt = "Shut down now?"
+prompt = "Shut down now and close every app?"
 
 [[step.choice.do]]
-type = "exec"
-command = "omarchy-system shutdown"
+type = "action"
+action = "system.shutdown"

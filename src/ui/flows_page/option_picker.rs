@@ -1,5 +1,7 @@
 //! A searchable list of values found on the machine (the installed
-//! themes), loaded in the background.
+//! themes, icon sets, audio outputs, flows), loaded in the background.
+//! Each value can show as a label of its own (a device's name for its
+//! address).
 use gpui::*;
 use gpui_component::{
     Sizable,
@@ -29,35 +31,20 @@ impl OptionPicker {
     }
 }
 
-/// The names `omarchy-theme-set` takes, as `omarchy-theme-list` prints
-/// them.
-pub fn installed_themes() -> Vec<String> {
-    std::process::Command::new("omarchy-theme-list")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .map(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .map(|line| line.trim().to_string())
-                .filter(|line| !line.is_empty())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 impl OptionPicker {
+    /// `load` lists what there is to pick as `(value, label)`; it runs on
+    /// a background thread.
     pub fn new(
         value: &str,
         placeholder: &'static str,
-        load: fn() -> Vec<String>,
+        load: impl FnOnce() -> Vec<(String, String)> + Send + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         // The carried value is offered until the real list arrives, so the
         // step reads the same before and after.
         let initial: Vec<LabeledItem> = (!value.trim().is_empty())
-            .then(|| item(value.trim()))
+            .then(|| item(value.trim(), value.trim()))
             .into_iter()
             .collect();
         let select = cx.new(|cx| {
@@ -82,10 +69,13 @@ impl OptionPicker {
         cx.spawn_in(window, async move |this, cx| {
             let options = cx.background_spawn(async move { load() }).await;
             this.update_in(cx, |this, window, cx| {
-                let mut items: Vec<LabeledItem> = options.iter().map(|o| item(o)).collect();
+                let mut items: Vec<LabeledItem> = options
+                    .iter()
+                    .map(|(value, label)| item(value, label))
+                    .collect();
                 // A value this machine does not have stays selectable.
-                if !this.value.is_empty() && !options.contains(&this.value) {
-                    items.insert(0, item(&this.value));
+                if !this.value.is_empty() && !options.iter().any(|(v, _)| *v == this.value) {
+                    items.insert(0, item(&this.value, &this.value));
                 }
                 let current = this.value.clone();
                 this.select.update(cx, |select, cx| {
@@ -112,10 +102,10 @@ impl OptionPicker {
     }
 }
 
-fn item(value: &str) -> LabeledItem {
+fn item(value: &str, label: &str) -> LabeledItem {
     LabeledItem {
         id: value.to_string(),
-        label: value.to_string().into(),
+        label: label.to_string().into(),
         group: SharedString::default(),
     }
 }

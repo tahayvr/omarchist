@@ -49,18 +49,49 @@ Text fields take [variables](/flows/variables). An action that produces somethin
 | **Show or hide the bar** | Shows or hides the top bar. |
 | **Power profile** | Switches to power saver, balanced, or performance. |
 | **Next wallpaper** | Moves to the theme's next wallpaper. |
+| **Set the wallpaper** | Uses an image or video file as the wallpaper. A path can start with `~/`. |
 | **Switch theme** | Applies one of your themes. |
+| **Icon set** | Applies one of Omarchy's icon sets to every app. |
+| **Dock** | Keeps the dock out always, until a window opens, only at the screen's edge, or turns it off. |
+| **Animations** | Turns animations, blur, and shadows on or off. |
+| **Window transparency** | Makes windows opaque, transparent, or glassy. |
+| **Window corners** | Makes window corners sharp, rounded, or as the theme has them. |
+| **Show a message on screen** | Shows a short message in the middle of the screen. |
+| **Set a reminder** | Sends a notification after a number of minutes, with your message or Omarchy's. |
+| **Audio output** | Plays sound through the output you pick, and moves what is playing there. |
+| **Keyboard light** | Turns the keyboard light off, or back to the level it had. |
+| **Display scale** | Scales the display you are on to 1×, 1.25×, 1.6×, 2×, 3×, or 4×. |
+| **Laptop display** | Turns the laptop's own display on or off. Omarchy keeps it on when no other display is connected. |
+| **Dictation** | Starts or stops dictation with the backend you set up in Omarchy. |
 
 Each of these sets a state. **Night light** *On* does nothing when the night light is already on, so a flow you run twice ends up the same.
+
+## System
+
+| Action | Does |
+| --- | --- |
+| **Wi-Fi** | Turns Wi-Fi on or off. |
+| **Bluetooth** | Turns Bluetooth on or off. It stays that way after a restart. |
+| **Connect a Bluetooth device** | Connects or disconnects one of your paired devices. |
+| **Battery charge limit** | Charges up to the limit, to full, or to full once and then back to the limit. |
+| **Lock the screen** | Locks the screen. |
+| **Log out** | Closes every app and ends your session. |
+| **Restart** | Closes every app and restarts the computer. |
+| **Shut down** | Closes every app and turns the computer off. |
+
+**Log out**, **Restart**, and **Shut down** do not ask. Put a **Confirm** step before them, as the **Leave** template does, when you want a way back.
 
 ## Capture
 
 | Action | Does | Output |
 | --- | --- | --- |
-| **Take a screenshot** | Captures a region, a window, or the whole screen, then copies, saves, or opens it for editing. | |
+| **Take a screenshot** | Captures a region, a window, the whole screen, whatever you point at, or a scrolling page, then copies or saves it. | |
 | **Screen recording** | Starts or stops a recording. | |
 | **Text from the screen** | Lets you drag over a part of the screen and reads the text in it. | The text. |
 | **Pick a color** | Lets you click any pixel. | Its color code, such as `#1a2b3c`. |
+| **Read a QR code** | Lets you drag over a QR code and puts what it says on the clipboard. | |
+
+**Read a QR code** has no output on purpose. QR codes often hold passwords and sign-in codes, so Omarchy puts the result on the clipboard only, marked private, and Omarchist keeps it out of the run history. Use `{{clipboard}}` in a later step when you need it.
 
 ## Web
 

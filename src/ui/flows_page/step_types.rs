@@ -32,6 +32,7 @@ pub enum StepChoice {
 pub enum StepGroup {
     Apps,
     Desktop,
+    System,
     Ask,
     Logic,
     Text,
@@ -41,9 +42,10 @@ pub enum StepGroup {
 }
 
 impl StepGroup {
-    pub const ALL: [StepGroup; 8] = [
+    pub const ALL: [StepGroup; 9] = [
         StepGroup::Apps,
         StepGroup::Desktop,
+        StepGroup::System,
         StepGroup::Ask,
         StepGroup::Logic,
         StepGroup::Text,
@@ -56,6 +58,7 @@ impl StepGroup {
         match self {
             StepGroup::Apps => "Apps",
             StepGroup::Desktop => "Desktop",
+            StepGroup::System => "System",
             StepGroup::Ask => "Ask and notify",
             StepGroup::Logic => "Logic",
             StepGroup::Text => "Text and clipboard",
@@ -81,6 +84,7 @@ impl StepGroup {
         match self {
             StepGroup::Apps => theme.blue,
             StepGroup::Desktop => theme.cyan,
+            StepGroup::System => theme.red_light,
             StepGroup::Ask => theme.magenta,
             StepGroup::Logic => theme.yellow,
             StepGroup::Text => theme.green,
@@ -95,6 +99,7 @@ impl StepGroup {
             ActionGroup::Text => StepGroup::Text,
             ActionGroup::Apps => StepGroup::Apps,
             ActionGroup::Desktop => StepGroup::Desktop,
+            ActionGroup::System => StepGroup::System,
             ActionGroup::Capture => StepGroup::Capture,
             ActionGroup::Web => StepGroup::Web,
         }

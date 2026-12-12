@@ -39,6 +39,7 @@ pub enum ActionGroup {
     Text,
     Apps,
     Desktop,
+    System,
     Capture,
     Web,
 }
@@ -58,8 +59,102 @@ pub enum FieldKind {
     Choice(&'static [(&'static str, &'static str)]),
     /// An installed app; the value is the class of its windows.
     App,
+    /// One of the things of a kind found on the machine (themes, icon
+    /// sets, audio outputs, Bluetooth devices), picked from a list.
+    Listed(Listed),
+}
+
+/// What a [`FieldKind::Listed`] field picks from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listed {
     /// An installed Omarchy theme, by name.
-    Theme,
+    Themes,
+    /// An icon set `omarchy-icons-set` takes, by name.
+    IconSets,
+    /// An audio output, by its description.
+    AudioOutputs,
+    /// A paired Bluetooth device, by its address.
+    BluetoothDevices,
+}
+
+impl Listed {
+    pub fn placeholder(self) -> &'static str {
+        match self {
+            Listed::Themes => "Choose a theme",
+            Listed::IconSets => "Choose an icon set",
+            Listed::AudioOutputs => "Choose an output",
+            Listed::BluetoothDevices => "Choose a device",
+        }
+    }
+
+    /// What there is to pick from on this machine, as `(value, label)`.
+    /// Runs programs, so it is called off the UI thread.
+    pub fn options(self) -> Vec<(String, String)> {
+        let output = |program: &str, args: &[&str]| {
+            std::process::Command::new(program)
+                .args(args)
+                .env("LC_ALL", "C")
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .map(|output| String::from_utf8_lossy(&output.stdout).to_string())
+                .unwrap_or_default()
+        };
+        let lines = |text: String| -> Vec<(String, String)> {
+            text.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(|line| (line.to_string(), line.to_string()))
+                .collect()
+        };
+        match self {
+            Listed::Themes => lines(output("omarchy-theme-list", &[])),
+            Listed::IconSets => lines(output("omarchy-icons-list", &[])),
+            Listed::AudioOutputs => {
+                audio_outputs_in(&output("pactl", &["-f", "json", "list", "sinks"]))
+            }
+            Listed::BluetoothDevices => {
+                bluetooth_devices_in(&output("bluetoothctl", &["devices", "Paired"]))
+            }
+        }
+    }
+}
+
+/// The audio outputs `pactl -f json list sinks` lists, by description.
+pub fn audio_outputs_in(json: &str) -> Vec<(String, String)> {
+    let Ok(serde_json::Value::Array(sinks)) = serde_json::from_str(json) else {
+        return Vec::new();
+    };
+    sinks
+        .iter()
+        .filter_map(|sink| {
+            sink.get("description")
+                .or_else(|| sink.get("name"))
+                .and_then(|d| d.as_str())
+        })
+        .map(|description| (description.to_string(), description.to_string()))
+        .collect()
+}
+
+/// The devices `bluetoothctl devices` lists (`Device <address> <name>`):
+/// the address is the value, the name what the list shows.
+pub fn bluetooth_devices_in(listing: &str) -> Vec<(String, String)> {
+    listing
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("Device "))
+        .filter_map(|rest| rest.split_once(' '))
+        .filter(|(address, _)| is_bluetooth_address(address))
+        .map(|(address, name)| (address.to_string(), name.trim().to_string()))
+        .collect()
+}
+
+/// `AA:BB:CC:DD:EE:FF`, the form `omarchy-bluetooth-device` takes.
+pub fn is_bluetooth_address(text: &str) -> bool {
+    let parts: Vec<&str> = text.split(':').collect();
+    parts.len() == 6
+        && parts
+            .iter()
+            .all(|part| part.len() == 2 && part.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,6 +261,13 @@ const fn percent(key: &'static str, label: &'static str, min: i64, default: &'st
         default,
         optional: false,
         placeholder: "",
+    }
+}
+
+const fn listed(key: &'static str, label: &'static str, list: Listed) -> Field {
+    Field {
+        kind: FieldKind::Listed(list),
+        ..text(key, label, "")
     }
 }
 
@@ -495,14 +597,354 @@ wpctl set-mute @DEFAULT_AUDIO_SOURCE@ "$mute""#,
         group: ActionGroup::Desktop,
         icon: "icons/palette.svg",
         keywords: "colors look appearance style",
-        fields: &[Field {
-            kind: FieldKind::Theme,
-            ..text("theme", "Theme", "")
-        }],
+        fields: &[listed("theme", "Theme", Listed::Themes)],
         saves_as: "",
         title: "Switch to the {theme} theme",
         requires: &["omarchy-theme-set"],
         run: Run::Shell(r#"omarchy-theme-set "$ARG_THEME""#),
+    },
+    ActionDef {
+        id: "wallpaper.set",
+        label: "Set the wallpaper",
+        group: ActionGroup::Desktop,
+        icon: "icons/image.svg",
+        keywords: "background picture image file video",
+        fields: &[text("path", "Image or video", "~/Pictures/background.png")],
+        saves_as: "",
+        title: "Set the wallpaper to {path}",
+        requires: &["omarchy-theme-bg-set"],
+        run: Run::Shell(
+            r#"path="$ARG_PATH"
+case "$path" in "~/"*) path="$HOME/${path#"~/"}" ;; -*) path="./$path" ;; esac
+omarchy-theme-bg-set "$path""#,
+        ),
+    },
+    ActionDef {
+        id: "icons.set",
+        label: "Icon set",
+        group: ActionGroup::Desktop,
+        icon: "icons/shapes.svg",
+        keywords: "app icons look style dock launcher",
+        fields: &[listed("set", "Icon set", Listed::IconSets)],
+        saves_as: "",
+        title: "Use the {set} icon set",
+        requires: &["omarchy-icons-set"],
+        run: Run::Shell(r#"omarchy-icons-set "$ARG_SET""#),
+    },
+    ActionDef {
+        id: "dock.visibility",
+        label: "Dock",
+        group: ActionGroup::Desktop,
+        icon: "icons/panel-bottom.svg",
+        keywords: "dock hide show autohide apps bottom",
+        fields: &[choice(
+            "when",
+            "Show the dock",
+            &[
+                ("always", "Always out"),
+                ("first-app", "Out until a window opens"),
+                ("hidden", "Out at the screen's edge"),
+                ("off", "Off"),
+            ],
+        )],
+        saves_as: "",
+        title: "Dock: {when}",
+        requires: &["omarchy-dock"],
+        run: Run::Shell(r#"omarchy-dock visibility "$ARG_WHEN" >/dev/null"#),
+    },
+    ActionDef {
+        id: "animations.set",
+        label: "Animations",
+        group: ActionGroup::Desktop,
+        icon: "icons/sparkles.svg",
+        keywords: "motion blur shadows effects fast slow gpu",
+        fields: &[choice("state", "Animations", ON_OFF)],
+        saves_as: "",
+        title: "Turn animations {state}",
+        requires: &["omarchy-toggle-animations"],
+        run: Run::Shell(r#"omarchy-toggle-animations "$ARG_STATE""#),
+    },
+    ActionDef {
+        id: "window.transparency",
+        label: "Window transparency",
+        group: ActionGroup::Desktop,
+        icon: "icons/blend.svg",
+        keywords: "opaque glass glassy see-through blur opacity",
+        fields: &[choice(
+            "look",
+            "Windows",
+            &[
+                ("opaque", "Opaque"),
+                ("transparent", "Transparent"),
+                ("glassy", "Glassy"),
+            ],
+        )],
+        saves_as: "",
+        title: "Make windows {look}",
+        requires: &["omarchy-hyprland-window-transparency"],
+        run: Run::Shell(r#"omarchy-hyprland-window-transparency "$ARG_LOOK""#),
+    },
+    ActionDef {
+        id: "window.corners",
+        label: "Window corners",
+        group: ActionGroup::Desktop,
+        icon: "icons/square-round-corner.svg",
+        keywords: "rounded sharp square radius rounding",
+        fields: &[choice(
+            "corners",
+            "Corners",
+            &[
+                ("theme", "As the theme has them"),
+                ("sharp", "Sharp"),
+                ("rounded", "Rounded"),
+            ],
+        )],
+        saves_as: "",
+        title: "Window corners: {corners}",
+        requires: &["omarchy-hyprland-corners"],
+        run: Run::Shell(r#"omarchy-hyprland-corners "$ARG_CORNERS""#),
+    },
+    ActionDef {
+        id: "osd.show",
+        label: "Show a message on screen",
+        group: ActionGroup::Desktop,
+        icon: "icons/message-square.svg",
+        keywords: "osd overlay popup display text big",
+        fields: &[text("message", "Message", "Text, with variables")],
+        saves_as: "",
+        title: "Show {message} on screen",
+        requires: &["omarchy-osd"],
+        run: Run::Shell(r#"omarchy-osd -m "$ARG_MESSAGE""#),
+    },
+    ActionDef {
+        id: "reminder.set",
+        label: "Set a reminder",
+        group: ActionGroup::Desktop,
+        icon: "icons/alarm-clock.svg",
+        keywords: "timer remind later alarm minutes notification",
+        fields: &[
+            Field {
+                kind: FieldKind::Number {
+                    min: 1,
+                    max: 24 * 60,
+                    step: 5,
+                    unit: "minutes",
+                },
+                default: "15",
+                ..text("minutes", "In", "")
+            },
+            optional(text("message", "Message", "Omarchy's own")),
+        ],
+        saves_as: "",
+        title: "Remind me in {minutes} minutes",
+        requires: &["omarchy-reminder"],
+        run: Run::Shell(
+            r#"if [ -n "$ARG_MESSAGE" ]; then
+  omarchy-reminder "$ARG_MINUTES" "$ARG_MESSAGE"
+else
+  omarchy-reminder "$ARG_MINUTES"
+fi"#,
+        ),
+    },
+    ActionDef {
+        id: "audio.output",
+        label: "Audio output",
+        group: ActionGroup::Desktop,
+        icon: "icons/speaker.svg",
+        keywords: "sound speakers headphones switch device sink",
+        fields: &[listed("output", "Output", Listed::AudioOutputs)],
+        saves_as: "",
+        title: "Play sound through {output}",
+        requires: &["omarchy-audio-output-set-default", "pactl", "jq"],
+        // The output is named by its description, which a list of sinks
+        // turns into the id and name Omarchy's script takes.
+        run: Run::Shell(
+            r#"pick=$(LC_ALL=C pactl -f json list sinks | jq -r --arg want "$ARG_OUTPUT" \
+  'first(.[] | select((.description // .name) == $want or .name == $want)) | "\(.index) \(.name)"')
+[ -n "$pick" ] || { echo "No audio output is called $ARG_OUTPUT" >&2; exit 1; }
+set -- $pick
+omarchy-audio-output-set-default "$1" "$2""#,
+        ),
+    },
+    ActionDef {
+        id: "keyboard.backlight",
+        label: "Keyboard light",
+        group: ActionGroup::Desktop,
+        icon: "icons/keyboard.svg",
+        keywords: "backlight keys dim illumination",
+        fields: &[choice(
+            "state",
+            "Keyboard light",
+            &[("off", "Off"), ("restore", "Back as it was")],
+        )],
+        saves_as: "",
+        title: "Keyboard light: {state}",
+        requires: &["omarchy-brightness-keyboard", "brightnessctl"],
+        run: Run::Shell(r#"omarchy-brightness-keyboard --no-osd "$ARG_STATE""#),
+    },
+    ActionDef {
+        id: "display.scale",
+        label: "Display scale",
+        group: ActionGroup::Desktop,
+        icon: "icons/monitor.svg",
+        keywords: "monitor zoom size resolution hidpi scaling",
+        fields: &[choice(
+            "scale",
+            "Scale",
+            &[
+                ("1", "1×"),
+                ("1.25", "1.25×"),
+                ("1.6", "1.6×"),
+                ("2", "2×"),
+                ("3", "3×"),
+                ("4", "4×"),
+            ],
+        )],
+        saves_as: "",
+        title: "Scale the focused display to {scale}",
+        requires: &["omarchy-hyprland-monitor-scaling"],
+        run: Run::Shell(r#"omarchy-hyprland-monitor-scaling "$ARG_SCALE""#),
+    },
+    ActionDef {
+        id: "display.laptop",
+        label: "Laptop display",
+        group: ActionGroup::Desktop,
+        icon: "icons/laptop.svg",
+        keywords: "internal screen monitor clamshell external",
+        fields: &[choice("state", "Laptop display", ON_OFF)],
+        saves_as: "",
+        title: "Turn the laptop display {state}",
+        requires: &["omarchy-hyprland-monitor-internal"],
+        run: Run::Shell(r#"omarchy-hyprland-monitor-internal "$ARG_STATE""#),
+    },
+    ActionDef {
+        id: "dictation.set",
+        label: "Dictation",
+        group: ActionGroup::Desktop,
+        icon: "icons/mic.svg",
+        keywords: "voice speech type talk transcribe",
+        fields: &[choice(
+            "state",
+            "Dictation",
+            &[("start", "Start"), ("stop", "Stop")],
+        )],
+        saves_as: "",
+        title: "{state} dictation",
+        requires: &["omarchy-dictation"],
+        run: Run::Shell(r#"omarchy-dictation "$ARG_STATE""#),
+    },
+    // System
+    ActionDef {
+        id: "wifi.set",
+        label: "Wi-Fi",
+        group: ActionGroup::System,
+        icon: "icons/wifi.svg",
+        keywords: "wireless network internet radio airplane",
+        fields: &[choice("state", "Wi-Fi", ON_OFF)],
+        saves_as: "",
+        title: "Turn Wi-Fi {state}",
+        requires: &["omarchy-network-wifi"],
+        run: Run::Shell(r#"omarchy-network-wifi "$ARG_STATE" >/dev/null"#),
+    },
+    ActionDef {
+        id: "bluetooth.set",
+        label: "Bluetooth",
+        group: ActionGroup::System,
+        icon: "icons/bluetooth.svg",
+        keywords: "wireless radio headphones airplane",
+        fields: &[choice("state", "Bluetooth", ON_OFF)],
+        saves_as: "",
+        title: "Turn Bluetooth {state}",
+        requires: &["omarchy-bluetooth-power"],
+        run: Run::Shell(r#"omarchy-bluetooth-power "$ARG_STATE""#),
+    },
+    ActionDef {
+        id: "bluetooth.device",
+        label: "Connect a Bluetooth device",
+        group: ActionGroup::System,
+        icon: "icons/bluetooth-connected.svg",
+        keywords: "headphones speaker pair connect disconnect",
+        fields: &[
+            listed("device", "Device", Listed::BluetoothDevices),
+            choice(
+                "state",
+                "Do",
+                &[("connect", "Connect"), ("disconnect", "Disconnect")],
+            ),
+        ],
+        saves_as: "",
+        title: "{state} {device}",
+        requires: &["omarchy-bluetooth-device"],
+        // The script takes only an address; anything else is refused there.
+        run: Run::Shell(r#"omarchy-bluetooth-device "$ARG_STATE" "$ARG_DEVICE""#),
+    },
+    ActionDef {
+        id: "battery.limit",
+        label: "Battery charge limit",
+        group: ActionGroup::System,
+        icon: "icons/battery-charging.svg",
+        keywords: "charge 80 percent full health laptop",
+        fields: &[choice(
+            "limit",
+            "Charge",
+            &[
+                ("on", "Up to the limit"),
+                ("off", "To full"),
+                ("once", "To full once"),
+            ],
+        )],
+        saves_as: "",
+        title: "Charge the battery {limit}",
+        requires: &["omarchy-battery-limit"],
+        run: Run::Shell(r#"omarchy-battery-limit "$ARG_LIMIT" >/dev/null"#),
+    },
+    ActionDef {
+        id: "system.lock",
+        label: "Lock the screen",
+        group: ActionGroup::System,
+        icon: "icons/lock.svg",
+        keywords: "lock screen away leave password",
+        fields: &[],
+        saves_as: "",
+        title: "Lock the screen",
+        requires: &["omarchy-system-lock"],
+        run: Run::Shell("omarchy-system-lock"),
+    },
+    ActionDef {
+        id: "system.logout",
+        label: "Log out",
+        group: ActionGroup::System,
+        icon: "icons/log-out.svg",
+        keywords: "sign out leave session exit end",
+        fields: &[],
+        saves_as: "",
+        title: "Log out, closing every app",
+        requires: &["omarchy-system"],
+        run: Run::Shell("omarchy-system logout"),
+    },
+    ActionDef {
+        id: "system.restart",
+        label: "Restart",
+        group: ActionGroup::System,
+        icon: "icons/rotate-ccw.svg",
+        keywords: "reboot restart computer",
+        fields: &[],
+        saves_as: "",
+        title: "Restart the computer, closing every app",
+        requires: &["omarchy-system"],
+        run: Run::Shell("omarchy-system reboot"),
+    },
+    ActionDef {
+        id: "system.shutdown",
+        label: "Shut down",
+        group: ActionGroup::System,
+        icon: "icons/power.svg",
+        keywords: "power off turn off halt",
+        fields: &[],
+        saves_as: "",
+        title: "Shut down the computer, closing every app",
+        requires: &["omarchy-system"],
+        run: Run::Shell("omarchy-system shutdown"),
     },
     // Capture
     ActionDef {
@@ -594,6 +1036,21 @@ grim -g "$region" - | tesseract stdin stdout --oem 1 --psm 6 -l "${OMARCHY_OCR_L
         title: "Pick a color",
         requires: &["hyprpicker"],
         run: Run::Shell("hyprpicker -r -l 2>/dev/null"),
+    },
+    ActionDef {
+        id: "capture.qr",
+        label: "Read a QR code",
+        group: ActionGroup::Capture,
+        icon: "icons/qr-code.svg",
+        keywords: "scan barcode code camera link 2fa",
+        fields: &[],
+        // Omarchy puts what it reads on the clipboard only, marked
+        // sensitive, because QR codes often carry secrets; it is not
+        // copied into the flow's output or its history either.
+        saves_as: "",
+        title: "Read a QR code on screen onto the clipboard",
+        requires: &["omarchy-capture-qr", "slurp", "grim", "zbarimg"],
+        run: Run::Shell("omarchy-capture-qr"),
     },
     // Web
     ActionDef {
@@ -742,7 +1199,7 @@ impl ActionDef {
                         ));
                     }
                 }
-                FieldKind::Text | FieldKind::App | FieldKind::Theme => {}
+                FieldKind::Text | FieldKind::App | FieldKind::Listed(_) => {}
             }
         }
         Ok(())
@@ -1065,5 +1522,74 @@ mod tests {
             expr,
             r#"hl.dsp.focus({ window = "class:a\" }), os.execute(\"x" })"#
         );
+    }
+
+    #[test]
+    fn the_new_actions_read_as_sentences() {
+        let title = |id: &str, pairs: &[(&str, Arg)]| find(id).unwrap().title(&args(pairs));
+        assert_eq!(
+            title("system.shutdown", &[]),
+            "Shut down the computer, closing every app"
+        );
+        assert_eq!(
+            title("wifi.set", &[("state", Arg::Text("off".into()))]),
+            "Turn Wi-Fi off"
+        );
+        assert_eq!(
+            title("dock.visibility", &[("when", Arg::Text("off".into()))]),
+            "Dock: off"
+        );
+        assert_eq!(
+            title("reminder.set", &[("minutes", Arg::Number(25))]),
+            "Remind me in 25 minutes"
+        );
+        assert_eq!(
+            title("battery.limit", &[("limit", Arg::Text("once".into()))]),
+            "Charge the battery to full once"
+        );
+        assert_eq!(
+            title("display.scale", &[("scale", Arg::Text("1.25".into()))]),
+            "Scale the focused display to 1.25×"
+        );
+        assert_eq!(
+            title(
+                "bluetooth.device",
+                &[("device", Arg::Text("AA:BB:CC:DD:EE:FF".into()))]
+            ),
+            "Connect AA:BB:CC:DD:EE:FF"
+        );
+        // The reminder's message may be left out; its minutes may not.
+        let reminder = find("reminder.set").unwrap();
+        assert!(reminder.validate(&Args::new()).is_ok());
+        assert!(
+            reminder
+                .validate(&args(&[("minutes", Arg::Number(0))]))
+                .is_err()
+        );
+        // A listed field needs a value.
+        assert!(find("icons.set").unwrap().validate(&Args::new()).is_err());
+    }
+
+    #[test]
+    fn what_the_machine_has_is_listed() {
+        let sinks = r#"[{"index": 52, "name": "alsa_output.pci", "description": "Built-in Audio"},
+                        {"index": 60, "name": "bluez_output.x"}]"#;
+        assert_eq!(
+            audio_outputs_in(sinks),
+            [
+                ("Built-in Audio".to_string(), "Built-in Audio".to_string()),
+                ("bluez_output.x".to_string(), "bluez_output.x".to_string())
+            ]
+        );
+        assert!(audio_outputs_in("not json").is_empty());
+        assert_eq!(
+            bluetooth_devices_in(
+                "Device AA:BB:CC:DD:EE:FF WH-1000XM5\nDevice nonsense Thing\nController 11:22:33:44:55:66 pc\n"
+            ),
+            [("AA:BB:CC:DD:EE:FF".to_string(), "WH-1000XM5".to_string())]
+        );
+        assert!(is_bluetooth_address("aa:bb:cc:dd:ee:ff"));
+        assert!(!is_bluetooth_address("aa:bb:cc:dd:ee"));
+        assert!(!is_bluetooth_address("aa:bb:cc:dd:ee:fg"));
     }
 }
