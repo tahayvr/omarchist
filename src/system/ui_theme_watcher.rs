@@ -11,7 +11,7 @@ use crate::system::themes::color_utils::{
     adjust_lightness, darken, is_dark_color, lighten, with_alpha,
 };
 use crate::system::themes::theme_management::colors::read_colors_toml;
-use crate::types::themes::ColorsConfig;
+use crate::types::themes::{ANSI_KEYS, ColorsConfig};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -44,41 +44,8 @@ fn parse_colors_toml(path: &PathBuf) -> Option<HashMap<String, String>> {
 /// Designer uses; only keys the file sets end up in the map, and
 /// `build_theme_config` derives the rest.
 fn resolved_colors(content: &str) -> HashMap<String, String> {
-    let blank = ColorsConfig {
-        mode: String::new(),
-        accent: String::new(),
-        foreground: String::new(),
-        background: String::new(),
-        selection_foreground: String::new(),
-        selection_background: String::new(),
-        color0: String::new(),
-        color1: String::new(),
-        color2: String::new(),
-        color3: String::new(),
-        color4: String::new(),
-        color5: String::new(),
-        color6: String::new(),
-        color7: String::new(),
-        color8: String::new(),
-        color9: String::new(),
-        color10: String::new(),
-        color11: String::new(),
-        color12: String::new(),
-        color13: String::new(),
-        color14: String::new(),
-        color15: String::new(),
-        hyprland_active_border: None,
-        hyprland_inactive_border: None,
-        extra: Vec::new(),
-    };
+    let blank = ColorsConfig::blank();
     let colors = read_colors_toml(content, &blank);
-    let extra = |key: &str| {
-        colors
-            .extra
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.clone())
-    };
     let mut map = HashMap::new();
     let mut put = |key: &str, value: String| {
         if !value.trim().is_empty() {
@@ -89,37 +56,16 @@ fn resolved_colors(content: &str) -> HashMap<String, String> {
     put("accent", colors.accent.clone());
     put("foreground", colors.foreground.clone());
     put("background", colors.background.clone());
-    // Omarchy reads `selection` where a theme has no `selection_background`.
-    put(
-        "selection_background",
-        if colors.selection_background.is_empty() {
-            extra("selection").unwrap_or_default()
-        } else {
-            colors.selection_background.clone()
-        },
-    );
-    for (ix, value) in [
-        &colors.color0,
-        &colors.color1,
-        &colors.color2,
-        &colors.color3,
-        &colors.color4,
-        &colors.color5,
-        &colors.color6,
-        &colors.color7,
-        &colors.color8,
-        &colors.color9,
-        &colors.color10,
-        &colors.color11,
-        &colors.color12,
-        &colors.color13,
-        &colors.color14,
-        &colors.color15,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        put(&format!("color{ix}"), value.clone());
+    // `read_colors_toml` already gives `selection` to `selection_background`
+    // where a theme has only `selection`, as Omarchy does.
+    put("selection_background", colors.selection_background.clone());
+    // The numbered keys the rest of this file reads, from the semantic
+    // names (`color0` is the background, `color8` muted, as Omarchy maps them).
+    for (ix, key) in ANSI_KEYS.iter().enumerate() {
+        put(
+            &format!("color{ix}"),
+            colors.required(key).unwrap_or_default().to_string(),
+        );
     }
     map
 }

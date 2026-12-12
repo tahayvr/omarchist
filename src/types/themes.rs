@@ -101,11 +101,21 @@ impl Default for EditingTheme {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A theme's palette, in the semantic names Omarchy 4.6's templates read
+/// (`default/themed/*.tpl`) and its bundled themes write.
+///
+/// The required keys are always written; the shades, `selection`, `orange`,
+/// `brown` and the splash colours are optional overrides: unset, Omarchy's
+/// resolver (`omarchy-theme-color`) derives them (see
+/// `theme_management::colors::derived`). `color0`-`color15` are legacy
+/// aliases: a theme written by Omarchist 2.2 or earlier is read through
+/// them (`colors::read_colors_toml`, and the `alias`es below for its
+/// manifest) and written back in semantic names.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ColorsConfig {
     // No `cursor` key: Omarchy's resolver unconditionally derives it from
-    // `bright_foreground` (color15), so a stored value would never be read.
+    // `bright_foreground`, so a stored value would never be read.
     // Explicit dark/light marker, written into colors.toml's `mode` key —
     // Omarchy's own resolver otherwise has to fall back to a `light.mode`
     // marker file or background-luminance auto-detection, and Omarchist
@@ -117,35 +127,246 @@ pub struct ColorsConfig {
     pub background: String,
     pub selection_foreground: String,
     pub selection_background: String,
-    pub color0: String,
-    pub color1: String,
-    pub color2: String,
-    pub color3: String,
-    pub color4: String,
-    pub color5: String,
-    pub color6: String,
-    pub color7: String,
-    pub color8: String,
-    pub color9: String,
-    pub color10: String,
-    pub color11: String,
-    pub color12: String,
-    pub color13: String,
-    pub color14: String,
-    pub color15: String,
+    #[serde(alias = "color1")]
+    pub red: String,
+    #[serde(alias = "color2")]
+    pub green: String,
+    #[serde(alias = "color3")]
+    pub yellow: String,
+    #[serde(alias = "color4")]
+    pub blue: String,
+    #[serde(alias = "color5")]
+    pub magenta: String,
+    #[serde(alias = "color6")]
+    pub cyan: String,
+    /// ANSI bright black (`color8` in a terminal).
+    #[serde(alias = "color8")]
+    pub muted: String,
+    #[serde(alias = "color9")]
+    pub bright_red: String,
+    #[serde(alias = "color10")]
+    pub bright_green: String,
+    #[serde(alias = "color11")]
+    pub bright_yellow: String,
+    #[serde(alias = "color12")]
+    pub bright_blue: String,
+    #[serde(alias = "color13")]
+    pub bright_magenta: String,
+    #[serde(alias = "color14")]
+    pub bright_cyan: String,
+    /// ANSI bright white (`color15`), and the cursor.
+    #[serde(alias = "color15")]
+    pub bright_foreground: String,
+    // Optional overrides of what Omarchy derives; `None` leaves the key out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orange: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brown: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dark_background: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub darker_background: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lighter_background: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dark_foreground: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub light_foreground: Option<String>,
+    // The boot splash, login screen and shutdown cover
+    // (`omarchy-theme-set-splash`); unset, they follow the palette.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub splash_background: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub splash_foreground: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub splash_accent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub splash_error: Option<String>,
     // Optional Hyprland border overrides. These are the exact keys Quattro's
     // `default/themed/hyprland.lua.tpl` reads (`{{ hypr_gradient
     // hyprland_active_border accent }}`), so they accept any Hyprland color
     // spec including gradients, e.g. `rgba(26a269ee) rgba(2ec27eee) 45deg`.
     // Absent means Omarchy's default: accent for active, neutral grey inactive.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub hyprland_active_border: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub hyprland_inactive_border: Option<String>,
-    /// Keys in `colors.toml` that Omarchist does not edit (a user-added
-    /// `orange`, say), kept in order so a save never drops them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Keys in `colors.toml` that Omarchist does not edit, kept in order so
+    /// a save never drops them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub extra: Vec<(String, String)>,
+}
+
+/// The sixteen ANSI slots in terminal order, by the semantic key that fills
+/// each (`color0` is the background, `color7` the foreground, `color8`
+/// muted, `color15` the bright foreground, as Omarchy's templates map them).
+pub const ANSI_KEYS: [&str; 16] = [
+    "background",
+    "red",
+    "green",
+    "yellow",
+    "blue",
+    "magenta",
+    "cyan",
+    "foreground",
+    "muted",
+    "bright_red",
+    "bright_green",
+    "bright_yellow",
+    "bright_blue",
+    "bright_magenta",
+    "bright_cyan",
+    "bright_foreground",
+];
+
+/// The colours Omarchist always writes (with `mode`).
+pub const REQUIRED_KEYS: [&str; 19] = [
+    "accent",
+    "selection_foreground",
+    "selection_background",
+    "background",
+    "red",
+    "green",
+    "yellow",
+    "blue",
+    "magenta",
+    "cyan",
+    "foreground",
+    "muted",
+    "bright_red",
+    "bright_green",
+    "bright_yellow",
+    "bright_blue",
+    "bright_magenta",
+    "bright_cyan",
+    "bright_foreground",
+];
+
+/// The keys written only when set; unset, Omarchy derives them.
+pub const OPTIONAL_KEYS: [&str; 12] = [
+    "selection",
+    "orange",
+    "brown",
+    "dark_background",
+    "darker_background",
+    "lighter_background",
+    "dark_foreground",
+    "light_foreground",
+    "splash_background",
+    "splash_foreground",
+    "splash_accent",
+    "splash_error",
+];
+
+impl ColorsConfig {
+    /// A required key's value (`mode` and the hyprland borders excluded).
+    pub fn required(&self, key: &str) -> Option<&str> {
+        let value = match key {
+            "accent" => &self.accent,
+            "foreground" => &self.foreground,
+            "background" => &self.background,
+            "selection_foreground" => &self.selection_foreground,
+            "selection_background" => &self.selection_background,
+            "red" => &self.red,
+            "green" => &self.green,
+            "yellow" => &self.yellow,
+            "blue" => &self.blue,
+            "magenta" => &self.magenta,
+            "cyan" => &self.cyan,
+            "muted" => &self.muted,
+            "bright_red" => &self.bright_red,
+            "bright_green" => &self.bright_green,
+            "bright_yellow" => &self.bright_yellow,
+            "bright_blue" => &self.bright_blue,
+            "bright_magenta" => &self.bright_magenta,
+            "bright_cyan" => &self.bright_cyan,
+            "bright_foreground" => &self.bright_foreground,
+            _ => return None,
+        };
+        Some(value)
+    }
+
+    pub fn required_mut(&mut self, key: &str) -> Option<&mut String> {
+        let value = match key {
+            "accent" => &mut self.accent,
+            "foreground" => &mut self.foreground,
+            "background" => &mut self.background,
+            "selection_foreground" => &mut self.selection_foreground,
+            "selection_background" => &mut self.selection_background,
+            "red" => &mut self.red,
+            "green" => &mut self.green,
+            "yellow" => &mut self.yellow,
+            "blue" => &mut self.blue,
+            "magenta" => &mut self.magenta,
+            "cyan" => &mut self.cyan,
+            "muted" => &mut self.muted,
+            "bright_red" => &mut self.bright_red,
+            "bright_green" => &mut self.bright_green,
+            "bright_yellow" => &mut self.bright_yellow,
+            "bright_blue" => &mut self.bright_blue,
+            "bright_magenta" => &mut self.bright_magenta,
+            "bright_cyan" => &mut self.bright_cyan,
+            "bright_foreground" => &mut self.bright_foreground,
+            _ => return None,
+        };
+        Some(value)
+    }
+
+    /// An optional override (one of [`OPTIONAL_KEYS`]).
+    pub fn optional(&self, key: &str) -> Option<&Option<String>> {
+        let value = match key {
+            "selection" => &self.selection,
+            "orange" => &self.orange,
+            "brown" => &self.brown,
+            "dark_background" => &self.dark_background,
+            "darker_background" => &self.darker_background,
+            "lighter_background" => &self.lighter_background,
+            "dark_foreground" => &self.dark_foreground,
+            "light_foreground" => &self.light_foreground,
+            "splash_background" => &self.splash_background,
+            "splash_foreground" => &self.splash_foreground,
+            "splash_accent" => &self.splash_accent,
+            "splash_error" => &self.splash_error,
+            _ => return None,
+        };
+        Some(value)
+    }
+
+    pub fn optional_mut(&mut self, key: &str) -> Option<&mut Option<String>> {
+        let value = match key {
+            "selection" => &mut self.selection,
+            "orange" => &mut self.orange,
+            "brown" => &mut self.brown,
+            "dark_background" => &mut self.dark_background,
+            "darker_background" => &mut self.darker_background,
+            "lighter_background" => &mut self.lighter_background,
+            "dark_foreground" => &mut self.dark_foreground,
+            "light_foreground" => &mut self.light_foreground,
+            "splash_background" => &mut self.splash_background,
+            "splash_foreground" => &mut self.splash_foreground,
+            "splash_accent" => &mut self.splash_accent,
+            "splash_error" => &mut self.splash_error,
+            _ => return None,
+        };
+        Some(value)
+    }
+
+    /// The palette with every field empty, for reading a file without
+    /// filling its gaps.
+    pub fn blank() -> Self {
+        let mut blank = Self {
+            mode: String::new(),
+            ..Self::default()
+        };
+        for key in REQUIRED_KEYS {
+            if let Some(value) = blank.required_mut(key) {
+                value.clear();
+            }
+        }
+        blank
+    }
 }
 
 fn default_mode() -> String {
@@ -161,22 +382,32 @@ impl Default for ColorsConfig {
             background: "#0F0F19".to_string(),
             selection_foreground: "#EDEDFE".to_string(),
             selection_background: "#202034".to_string(),
-            color0: "#0A0A12".to_string(),
-            color1: "#FF3366".to_string(),
-            color2: "#00F59B".to_string(),
-            color3: "#FFEA00".to_string(),
-            color4: "#33A1FF".to_string(),
-            color5: "#FF66F6".to_string(),
-            color6: "#3CFFED".to_string(),
-            color7: "#EDEDFE".to_string(),
-            color8: "#181824".to_string(),
-            color9: "#ff9a8f".to_string(),
-            color10: "#57f8bd".to_string(),
-            color11: "#ffff80".to_string(),
-            color12: "#5a9eff".to_string(),
-            color13: "#ff99ff".to_string(),
-            color14: "#80ffff".to_string(),
-            color15: "#F8F8FF".to_string(),
+            red: "#FF3366".to_string(),
+            green: "#00F59B".to_string(),
+            yellow: "#FFEA00".to_string(),
+            blue: "#33A1FF".to_string(),
+            magenta: "#FF66F6".to_string(),
+            cyan: "#3CFFED".to_string(),
+            muted: "#181824".to_string(),
+            bright_red: "#ff9a8f".to_string(),
+            bright_green: "#57f8bd".to_string(),
+            bright_yellow: "#ffff80".to_string(),
+            bright_blue: "#5a9eff".to_string(),
+            bright_magenta: "#ff99ff".to_string(),
+            bright_cyan: "#80ffff".to_string(),
+            bright_foreground: "#F8F8FF".to_string(),
+            selection: None,
+            orange: None,
+            brown: None,
+            dark_background: None,
+            darker_background: None,
+            lighter_background: None,
+            dark_foreground: None,
+            light_foreground: None,
+            splash_background: None,
+            splash_foreground: None,
+            splash_accent: None,
+            splash_error: None,
             hyprland_active_border: None,
             hyprland_inactive_border: None,
             extra: Vec::new(),
