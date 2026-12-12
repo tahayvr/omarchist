@@ -11,9 +11,9 @@ The **Configuration** page (<kbd>Ctrl</kbd> + <kbd>2</kbd>) sets Hyprland option
 
 | Section | Settings |
 | --- | --- |
-| **General** | Border size and grab area, gaps (in, out, floating, workspaces) with Omarchy's no-gaps toggle beside them, the layout (Dwindle, Master, Scrolling, or Monocle), tearing, and floating-window snapping. |
-| **Appearance** | Corner rounding, opacity, dimming, blur, shadows, glow, motion blur, and animations. |
-| **Layouts** | Single-window aspect ratio with Omarchy's square-window toggle, and every option of the Dwindle, Master, and Scrolling layouts. |
+| **General** | Border size and grab area, gaps (in, out, floating, workspaces), the layout (Dwindle, Master, Scrolling, or Monocle), tearing, and floating-window snapping. |
+| **Decoration** | Corner rounding, opacity, dimming, blur and Hyprland's blur variants (frost, acrylic, aurora, and more), shadows, glow, motion blur, and animations. |
+| **Layouts** | Single-window aspect ratio, and every option of the Dwindle, Master, and Scrolling layouts. |
 | **Keyboard** | Layout (set system-wide through `localectl`, so Omarchy's own layout logic applies), Num Lock on start, keybinds by symbol, repeat rate and delay. |
 | **Mouse** | Sensitivity and acceleration, scrolling, and how the pointer changes focus. |
 | **Touchpad** | Tapping, clicking, and scrolling. |
@@ -28,6 +28,7 @@ Below the Hyprland pages, the list continues with Omarchy's own settings. These 
 
 | Page | Settings |
 | --- | --- |
+| **Appearance** | Window corners and transparency, no gaps, square single window, full-screen desktop, animations, the default workspace layout, the icon set, background intros, and the About and screensaver logos. See [Appearance](/configuring/appearance). |
 | **Lock & Idle** | Seconds before the screensaver and the lock, stay awake, screensaver on or off, Suspend in the system menu, and a Lock button. |
 | **Power** | The power profile on power and on battery, the battery percentage in the bar, the battery's charge limit, the hybrid GPU switch, and hibernation. |
 | **Notifications** | Do not disturb and crash capture. |
@@ -53,7 +54,7 @@ Every setting starts at the value Omarchy gives it, or the value your own `lookn
 
 Settings you have not changed keep following Omarchy, so an Omarchy update that changes a default reaches you.
 
-Two of Omarchy's own toggles override Hyprland fields while they are on: **No Gaps** (gaps, border, and rounding) and **Square Single Window** (the single-window aspect ratio). They sit next to the fields they override, which are disabled while the toggle is on.
+Omarchy's own toggles on the **Appearance** page override Hyprland fields while they are on: **No Gaps** (gaps, border, and rounding), **Square Single Window** (the single-window aspect ratio), and **No Animations** (animations, blur, and shadows). The fields they override are disabled while the toggle is on. See [Toggles that override Hyprland settings](/configuring/appearance#toggles-that-override-hyprland-settings).
 
 The page leaves out Hyprland options that do nothing on Omarchy (the default wallpaper and splash, workspace swipe without a gesture, swallowing without a pattern), options that would break it (auto reload, lock-screen recovery, permission enforcement), and driver and debugging knobs.
 
