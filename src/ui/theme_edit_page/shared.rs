@@ -1,9 +1,11 @@
 use crate::ui::color_utils::hex6;
 use crate::ui::focus::FocusSection;
 use crate::ui::text::selectable;
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::{
-    ActiveTheme, Colorize,
+    ActiveTheme, Colorize, Icon, Sizable,
+    button::{Button, ButtonVariants},
     clipboard::Clipboard,
     color_picker::{ColorPicker, ColorPickerState},
     h_flex,
@@ -218,6 +220,25 @@ pub fn color_picker_with_clipboard(
     label: impl Into<SharedString>,
     picker_state: &Entity<ColorPickerState>,
 ) -> impl IntoElement {
+    color_field(id, label, picker_state, None)
+}
+
+/// A colour that Omarchy derives unless the theme sets it: the picker shows
+/// the derived value marked `auto`, or the theme's own with a reset button
+/// (`<id>-reset`) that hands the key back to Omarchy.
+pub struct Override {
+    pub overridden: bool,
+    /// The value Omarchy derives, for the reset button's tooltip.
+    pub derived: String,
+    pub on_reset: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
+}
+
+pub fn color_field(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    picker_state: &Entity<ColorPickerState>,
+    override_state: Option<Override>,
+) -> impl IntoElement {
     let picker_state_clone = picker_state.clone();
     let id: SharedString = id.into();
     let clipboard_id: SharedString = format!("{}-clipboard", id).into();
@@ -231,16 +252,34 @@ pub fn color_picker_with_clipboard(
             .into()
     });
     let picker_state_for_hex = picker_state.clone();
+    let auto = override_state.as_ref().is_some_and(|o| !o.overridden);
+    let reset = override_state.filter(|o| o.overridden).map(|o| {
+        let on_reset = o.on_reset;
+        Button::new(SharedString::from(format!("{id}-reset")))
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(Icon::empty()).path("icons/rotate-ccw.svg"))
+            .tooltip(format!("Use Omarchy's value, {}", o.derived))
+            .cursor_pointer()
+            .on_click(move |event, window, cx| on_reset(event, window, cx))
+    });
+    let trailing = h_flex()
+        .gap_1()
+        .children(reset)
+        .child(clipboard)
+        .into_any_element();
 
     v_flex()
+        .id(id.clone())
         .gap_2()
-        .child(field_label(label, Some(clipboard.into_any_element())))
+        .child(field_label(label, Some(trailing)))
         .child(ColorPicker::new(picker_state))
         // The value in the open, selectable (Ctrl+C) without opening the
         // picker.
         .child(div().text_xs().child(HexValue {
             id: hex_id,
             state: picker_state_for_hex,
+            auto,
         }))
 }
 
@@ -250,6 +289,8 @@ pub fn color_picker_with_clipboard(
 struct HexValue {
     id: SharedString,
     state: Entity<ColorPickerState>,
+    /// Marks a value Omarchy derives rather than one the theme sets.
+    auto: bool,
 }
 
 impl RenderOnce for HexValue {
@@ -260,9 +301,17 @@ impl RenderOnce for HexValue {
             .value()
             .map(|c| hex6(&c.to_hex()))
             .unwrap_or_default();
-        div()
+        h_flex()
+            .gap_1()
             .text_color(cx.theme().muted_foreground)
-            .child(selectable(self.id, hex))
+            .child(selectable(self.id.clone(), hex))
+            .when(self.auto, |this| {
+                this.child(
+                    div()
+                        .id(SharedString::from(format!("{}-auto", self.id)))
+                        .child("auto"),
+                )
+            })
     }
 }
 

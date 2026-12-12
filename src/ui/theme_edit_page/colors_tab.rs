@@ -1,13 +1,14 @@
+use crate::system::themes::theme_management::colors::{derived, effective};
 use crate::system::themes::theme_management::update_theme;
 use crate::types::themes::{ColorsConfig, EditingTheme};
 use crate::ui::app_events::{AppEvent, emit};
 use crate::ui::color_utils::{
     hex_to_hsla, hex6, hypr_color, hypr_color_text, with_first_hypr_color,
 };
+use crate::ui::heading;
 use crate::ui::notify;
 use crate::ui::theme_edit_page::shared::{
-    color_picker_with_clipboard, field_grid, field_label, focus_section, section_title,
-    tab_container, tab_grid_columns,
+    Override, color_field, field_grid, field_label, focus_section, tab_container, tab_grid_columns,
 };
 use gpui::*;
 use gpui_component::{
@@ -18,30 +19,98 @@ use gpui_component::{
     v_flex,
 };
 
+/// One colour on the tab: the `colors.toml` key it writes and its picker.
+struct Slot {
+    key: &'static str,
+    label: &'static str,
+    picker: Entity<ColorPickerState>,
+}
+
+/// The tab's grids, in order: (heading, element id prefix, keys and labels,
+/// whether the keys are optional overrides).
+type Section = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    bool,
+);
+
+const SECTIONS: [Section; 5] = [
+    (
+        "Primary colors",
+        "colors-primary",
+        &[
+            ("accent", "Accent"),
+            ("selection_foreground", "Selection foreground"),
+            ("selection_background", "Selection background"),
+        ],
+        false,
+    ),
+    // The ANSI order a terminal uses: `color0` is the background and
+    // `color7` the foreground in Omarchy's templates.
+    (
+        "Normal colors",
+        "colors-normal",
+        &[
+            ("background", "Background"),
+            ("red", "Red"),
+            ("green", "Green"),
+            ("yellow", "Yellow"),
+            ("blue", "Blue"),
+            ("magenta", "Magenta"),
+            ("cyan", "Cyan"),
+            ("foreground", "Foreground"),
+        ],
+        false,
+    ),
+    (
+        "Bright colors",
+        "colors-bright",
+        &[
+            ("muted", "Muted"),
+            ("bright_red", "Red"),
+            ("bright_green", "Green"),
+            ("bright_yellow", "Yellow"),
+            ("bright_blue", "Blue"),
+            ("bright_magenta", "Magenta"),
+            ("bright_cyan", "Cyan"),
+            ("bright_foreground", "Foreground"),
+        ],
+        false,
+    ),
+    (
+        "Shades",
+        "colors-shades",
+        &[
+            ("dark_background", "Dark background"),
+            ("darker_background", "Darker background"),
+            ("lighter_background", "Lighter background"),
+            ("selection", "Selection"),
+            ("dark_foreground", "Dark foreground"),
+            ("light_foreground", "Light foreground"),
+            ("orange", "Orange"),
+            ("brown", "Brown"),
+        ],
+        true,
+    ),
+    (
+        "Boot splash",
+        "colors-splash",
+        &[
+            ("splash_background", "Background"),
+            ("splash_foreground", "Foreground"),
+            ("splash_accent", "Accent"),
+            ("splash_error", "Error"),
+        ],
+        true,
+    ),
+];
+
 pub struct ColorsTab {
     theme_name: String,
     theme_data: EditingTheme,
-    accent_picker: Entity<ColorPickerState>,
-    background_picker: Entity<ColorPickerState>,
-    foreground_picker: Entity<ColorPickerState>,
-    selection_bg_picker: Entity<ColorPickerState>,
-    selection_fg_picker: Entity<ColorPickerState>,
-    normal_black_picker: Entity<ColorPickerState>,
-    normal_red_picker: Entity<ColorPickerState>,
-    normal_green_picker: Entity<ColorPickerState>,
-    normal_yellow_picker: Entity<ColorPickerState>,
-    normal_blue_picker: Entity<ColorPickerState>,
-    normal_magenta_picker: Entity<ColorPickerState>,
-    normal_cyan_picker: Entity<ColorPickerState>,
-    normal_white_picker: Entity<ColorPickerState>,
-    bright_black_picker: Entity<ColorPickerState>,
-    bright_red_picker: Entity<ColorPickerState>,
-    bright_green_picker: Entity<ColorPickerState>,
-    bright_yellow_picker: Entity<ColorPickerState>,
-    bright_blue_picker: Entity<ColorPickerState>,
-    bright_magenta_picker: Entity<ColorPickerState>,
-    bright_cyan_picker: Entity<ColorPickerState>,
-    bright_white_picker: Entity<ColorPickerState>,
+    /// One list of slots per entry of `SECTIONS`.
+    sections: Vec<Vec<Slot>>,
     // Free text because Hyprland border specs can be gradients
     // ("rgba(..ee) rgba(..ee) 45deg"), which a color picker cannot express.
     active_border_input: Entity<InputState>,
@@ -62,13 +131,19 @@ pub struct ColorsTab {
 const SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl ColorsTab {
+    /// A picker for `key`: a required colour sets the key, an optional one
+    /// sets its override.
     fn create_color_picker(
         window: &mut Window,
         cx: &mut Context<Self>,
-        hex: &str,
-        setter: impl Fn(&mut ColorsConfig, String) + 'static + Copy,
+        colors: &ColorsConfig,
+        key: &'static str,
     ) -> Entity<ColorPickerState> {
-        let color = hex_to_hsla(hex).unwrap_or(gpui::rgb(0x0F0F19).into());
+        let hex = match colors.optional(key) {
+            Some(_) => effective(colors, key),
+            None => colors.required(key).unwrap_or_default().to_string(),
+        };
+        let color = hex_to_hsla(&hex).unwrap_or(gpui::rgb(0x0F0F19).into());
         let picker = cx.new(|cx| ColorPickerState::new(window, cx).default_value(color));
 
         cx.subscribe_in(
@@ -77,9 +152,13 @@ impl ColorsTab {
             move |this, _picker, event: &ColorPickerEvent, window, cx| {
                 if let ColorPickerEvent::Change(Some(color)) = event {
                     let hex = hex6(&color.to_hex());
-                    this.update_colors(|config| {
-                        setter(config, hex);
-                    });
+                    let colors = &mut this.theme_data.colors;
+                    if let Some(slot) = colors.required_mut(key) {
+                        *slot = hex;
+                    } else if let Some(slot) = colors.optional_mut(key) {
+                        *slot = Some(hex);
+                    }
+                    this.refresh_derived(window, cx);
                     this.schedule_save(window, cx);
                 }
             },
@@ -98,52 +177,18 @@ impl ColorsTab {
     ) -> Self {
         let colors = theme_data.colors.clone();
 
-        let accent_picker =
-            Self::create_color_picker(window, cx, &colors.accent, |c, v| c.accent = v);
-        let background_picker =
-            Self::create_color_picker(window, cx, &colors.background, |c, v| c.background = v);
-        let foreground_picker =
-            Self::create_color_picker(window, cx, &colors.foreground, |c, v| c.foreground = v);
-        let selection_bg_picker =
-            Self::create_color_picker(window, cx, &colors.selection_background, |c, v| {
-                c.selection_background = v
-            });
-        let selection_fg_picker =
-            Self::create_color_picker(window, cx, &colors.selection_foreground, |c, v| {
-                c.selection_foreground = v
-            });
-        let normal_black_picker =
-            Self::create_color_picker(window, cx, &colors.color0, |c, v| c.color0 = v);
-        let normal_red_picker =
-            Self::create_color_picker(window, cx, &colors.color1, |c, v| c.color1 = v);
-        let normal_green_picker =
-            Self::create_color_picker(window, cx, &colors.color2, |c, v| c.color2 = v);
-        let normal_yellow_picker =
-            Self::create_color_picker(window, cx, &colors.color3, |c, v| c.color3 = v);
-        let normal_blue_picker =
-            Self::create_color_picker(window, cx, &colors.color4, |c, v| c.color4 = v);
-        let normal_magenta_picker =
-            Self::create_color_picker(window, cx, &colors.color5, |c, v| c.color5 = v);
-        let normal_cyan_picker =
-            Self::create_color_picker(window, cx, &colors.color6, |c, v| c.color6 = v);
-        let normal_white_picker =
-            Self::create_color_picker(window, cx, &colors.color7, |c, v| c.color7 = v);
-        let bright_black_picker =
-            Self::create_color_picker(window, cx, &colors.color8, |c, v| c.color8 = v);
-        let bright_red_picker =
-            Self::create_color_picker(window, cx, &colors.color9, |c, v| c.color9 = v);
-        let bright_green_picker =
-            Self::create_color_picker(window, cx, &colors.color10, |c, v| c.color10 = v);
-        let bright_yellow_picker =
-            Self::create_color_picker(window, cx, &colors.color11, |c, v| c.color11 = v);
-        let bright_blue_picker =
-            Self::create_color_picker(window, cx, &colors.color12, |c, v| c.color12 = v);
-        let bright_magenta_picker =
-            Self::create_color_picker(window, cx, &colors.color13, |c, v| c.color13 = v);
-        let bright_cyan_picker =
-            Self::create_color_picker(window, cx, &colors.color14, |c, v| c.color14 = v);
-        let bright_white_picker =
-            Self::create_color_picker(window, cx, &colors.color15, |c, v| c.color15 = v);
+        let sections = SECTIONS
+            .iter()
+            .map(|(_, _, keys, _)| {
+                keys.iter()
+                    .map(|&(key, label)| Slot {
+                        key,
+                        label,
+                        picker: Self::create_color_picker(window, cx, &colors, key),
+                    })
+                    .collect()
+            })
+            .collect();
 
         let (active_border_input, active_border_picker) = Self::border_input(
             window,
@@ -163,27 +208,7 @@ impl ColorsTab {
         Self {
             theme_name,
             theme_data,
-            accent_picker,
-            background_picker,
-            foreground_picker,
-            selection_bg_picker,
-            selection_fg_picker,
-            normal_black_picker,
-            normal_red_picker,
-            normal_green_picker,
-            normal_yellow_picker,
-            normal_blue_picker,
-            normal_magenta_picker,
-            normal_cyan_picker,
-            normal_white_picker,
-            bright_black_picker,
-            bright_red_picker,
-            bright_green_picker,
-            bright_yellow_picker,
-            bright_blue_picker,
-            bright_magenta_picker,
-            bright_cyan_picker,
-            bright_white_picker,
+            sections,
             active_border_input,
             active_border_picker,
             inactive_border_input,
@@ -192,6 +217,35 @@ impl ColorsTab {
             saved_generation: 0,
             border_invalid: false,
             scroll: scroll.clone(),
+        }
+    }
+
+    /// Hands an optional key back to Omarchy: its override is dropped and
+    /// the picker shows what Omarchy derives.
+    pub fn reset_override(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(slot) = self.theme_data.colors.optional_mut(key) {
+            *slot = None;
+        }
+        self.refresh_derived(window, cx);
+        self.schedule_save(window, cx);
+    }
+
+    /// The palette as the tab holds it, unsaved edits included.
+    pub fn colors(&self) -> &ColorsConfig {
+        &self.theme_data.colors
+    }
+
+    /// Moves every picker of an unset optional key to what Omarchy now
+    /// derives for it (a darker background follows the background).
+    fn refresh_derived(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let colors = &self.theme_data.colors;
+        for slot in self.sections.iter().flatten() {
+            if colors.optional(slot.key).is_some_and(Option::is_none)
+                && let Some(color) = hex_to_hsla(&derived(colors, slot.key))
+            {
+                slot.picker
+                    .update(cx, |picker, cx| picker.set_value(color, window, cx));
+            }
         }
     }
 
@@ -268,13 +322,6 @@ impl ColorsTab {
         (input, picker)
     }
 
-    fn update_colors<F>(&mut self, updater: F)
-    where
-        F: FnOnce(&mut ColorsConfig),
-    {
-        updater(&mut self.theme_data.colors);
-    }
-
     /// Saves 300 ms after the last edit, off the UI thread.
     fn schedule_save(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.edit_generation += 1;
@@ -345,7 +392,7 @@ fn validate_border(value: &str) -> std::result::Result<(), String> {
 }
 
 impl Render for ColorsTab {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // One column per ANSI color, so each bright color sits under its
         // normal one; halved on narrower windows so the pairs stay together.
         let columns = match tab_grid_columns(window) {
@@ -353,73 +400,33 @@ impl Render for ColorsTab {
             4..=7 => 4,
             _ => 2,
         };
-        let cell = |id: &'static str, label: &'static str, picker: &Entity<ColorPickerState>| {
-            color_picker_with_clipboard(id, label, picker).into_any_element()
-        };
-        let section = |title: &'static str, cells: Vec<AnyElement>| {
-            v_flex()
-                .gap_1()
-                .child(section_title(title))
-                .child(field_grid(columns, cells))
-        };
+        let colors = &self.theme_data.colors;
 
-        let primary = section(
-            "Primary Colors",
-            vec![
-                cell("colors-accent", "Accent", &self.accent_picker),
-                cell("colors-background", "Background", &self.background_picker),
-                cell("colors-foreground", "Foreground", &self.foreground_picker),
-            ],
-        );
-        let selection = section(
-            "Selection Colors",
-            vec![
-                cell(
-                    "colors-selection-bg",
-                    "Background",
-                    &self.selection_bg_picker,
-                ),
-                cell(
-                    "colors-selection-fg",
-                    "Foreground",
-                    &self.selection_fg_picker,
-                ),
-            ],
-        );
-        let normal = section(
-            "Normal Colors",
-            vec![
-                cell("colors-normal-black", "Black", &self.normal_black_picker),
-                cell("colors-normal-red", "Red", &self.normal_red_picker),
-                cell("colors-normal-green", "Green", &self.normal_green_picker),
-                cell("colors-normal-yellow", "Yellow", &self.normal_yellow_picker),
-                cell("colors-normal-blue", "Blue", &self.normal_blue_picker),
-                cell(
-                    "colors-normal-magenta",
-                    "Magenta",
-                    &self.normal_magenta_picker,
-                ),
-                cell("colors-normal-cyan", "Cyan", &self.normal_cyan_picker),
-                cell("colors-normal-white", "White", &self.normal_white_picker),
-            ],
-        );
-        let bright = section(
-            "Bright Colors",
-            vec![
-                cell("colors-bright-black", "Black", &self.bright_black_picker),
-                cell("colors-bright-red", "Red", &self.bright_red_picker),
-                cell("colors-bright-green", "Green", &self.bright_green_picker),
-                cell("colors-bright-yellow", "Yellow", &self.bright_yellow_picker),
-                cell("colors-bright-blue", "Blue", &self.bright_blue_picker),
-                cell(
-                    "colors-bright-magenta",
-                    "Magenta",
-                    &self.bright_magenta_picker,
-                ),
-                cell("colors-bright-cyan", "Cyan", &self.bright_cyan_picker),
-                cell("colors-bright-white", "White", &self.bright_white_picker),
-            ],
-        );
+        let mut tab = tab_container().gap_8();
+        for ((title, prefix, _, optional), slots) in SECTIONS.iter().zip(&self.sections) {
+            let cells = slots
+                .iter()
+                .map(|slot| {
+                    let id = format!("{prefix}-{}", slot.key.replace('_', "-"));
+                    let override_state = optional.then(|| {
+                        let key = slot.key;
+                        Override {
+                            overridden: colors.optional(key).is_some_and(Option::is_some),
+                            derived: derived(colors, key),
+                            on_reset: Box::new(cx.listener(move |this, _, window, cx| {
+                                this.reset_override(key, window, cx)
+                            })),
+                        }
+                    });
+                    color_field(id, slot.label, &slot.picker, override_state).into_any_element()
+                })
+                .collect();
+            let section = v_flex()
+                .gap_3()
+                .child(heading::section(*title, cx))
+                .child(field_grid(columns, cells));
+            tab = tab.child(focus_section(*prefix, &self.scroll, section));
+        }
 
         let border_input =
             |label: &'static str, state: &Entity<InputState>, picker: &Entity<ColorPickerState>| {
@@ -441,30 +448,24 @@ impl Render for ColorsTab {
                     .into_any_element()
             };
         let borders = v_flex()
-            .gap_1()
-            .child(section_title("Window Borders"))
+            .gap_3()
+            .child(heading::section("Window borders", cx))
             .child(field_grid(
                 (columns / 4).max(1),
                 vec![
                     border_input(
-                        "Active Border",
+                        "Active border",
                         &self.active_border_input,
                         &self.active_border_picker,
                     ),
                     border_input(
-                        "Inactive Border",
+                        "Inactive border",
                         &self.inactive_border_input,
                         &self.inactive_border_picker,
                     ),
                 ],
             ));
 
-        tab_container()
-            .gap_8()
-            .child(focus_section("colors-primary", &self.scroll, primary))
-            .child(focus_section("colors-selection", &self.scroll, selection))
-            .child(focus_section("colors-normal", &self.scroll, normal))
-            .child(focus_section("colors-bright", &self.scroll, bright))
-            .child(focus_section("colors-borders", &self.scroll, borders))
+        tab.child(focus_section("colors-borders", &self.scroll, borders))
     }
 }
