@@ -240,8 +240,15 @@ pub fn migrate_legacy(legacy: &Value, scanned: &Scanned, defaults: &Value) -> Va
 pub fn sanitize(overrides: &Value, defaults: &Value) -> Value {
     let mut out = Value::Object(Map::new());
     for (path, value) in flatten(overrides) {
-        if get_path(defaults, &path).is_some_and(|default| same_kind(default, &value)) {
+        let Some(default) = get_path(defaults, &path) else {
+            continue;
+        };
+        if same_kind(default, &value) {
             set_path(&mut out, &path, value);
+        } else if let (Value::Number(_), Value::Bool(on)) = (default, &value) {
+            // A switch that Hyprland turned into a choice (0 is off, 1 is
+            // what on meant): the stored answer carries over.
+            set_path(&mut out, &path, Value::from(i64::from(*on)));
         }
     }
     out
@@ -269,6 +276,16 @@ mod tests {
 
     fn defaults() -> Value {
         serde_json::to_value(HyprlandConfig::default()).unwrap()
+    }
+
+    #[test]
+    fn a_switch_that_became_a_choice_keeps_its_answer() {
+        let stored =
+            json!({ "binds": { "workspace_back_and_forth": true }, "misc": { "vrr": "x" } });
+        assert_eq!(
+            sanitize(&stored, &defaults()),
+            json!({ "binds": { "workspace_back_and_forth": 1 } })
+        );
     }
 
     #[test]

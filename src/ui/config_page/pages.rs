@@ -711,8 +711,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "decoration.shadow.scale",
                         "Shadow Scale",
                         "Size of the shadow relative to the window",
-                        0.0,
-                        1.0,
+                        0.01,
+                        2.0,
                         0.05
                     ),
                     pair_item!(
@@ -1128,11 +1128,12 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Single Column Fills Screen",
                         "A lone column spans the whole screen"
                     ),
-                    switch_item!(
+                    choice_item!(
                         "scrolling-follow-focus",
                         "scrolling.follow_focus",
                         "Follow Focus",
-                        "Scroll to bring the focused window into view"
+                        "Whether focusing a window scrolls it into view",
+                        &[(0, "Never"), (1, "On focus and click"), (2, "On focus")]
                     ),
                     choice_item!(
                         "scrolling-focus-fit-method",
@@ -1885,11 +1886,17 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "What happens when a window behind a fullscreen one wants focus",
                         &[(0, "Ignore"), (1, "Take over"), (2, "Leave fullscreen")]
                     ),
-                    switch_item!(
+                    choice_item!(
                         "exit-window-retains-fullscreen",
                         "misc.exit_window_retains_fullscreen",
                         "Keep Fullscreen on Close",
-                        "The next window goes fullscreen when a fullscreen one closes"
+                        "The next window goes fullscreen when a fullscreen one closes",
+                        &[
+                            (0, "Never"),
+                            (1, "Always"),
+                            (2, "In a group"),
+                            (3, "Outside a group")
+                        ]
                     ),
                     switch_item!(
                         "layers-hog-keyboard-focus",
@@ -1924,11 +1931,12 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         600.0,
                         5.0
                     ),
-                    switch_item!(
+                    choice_item!(
                         "workspace-back-and-forth",
                         "binds.workspace_back_and_forth",
                         "Back and Forth",
-                        "Switching to the current workspace returns to the previous one"
+                        "Switching to the current workspace returns to the previous one",
+                        &[(0, "Off"), (1, "Across monitors"), (2, "Per monitor")]
                     ),
                     switch_item!(
                         "allow-workspace-cycles",
@@ -2470,7 +2478,7 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                         read: Read::Command {
                             argv: &["omarchy-shell", "notifications", "isDnd"],
                             parse: Parse::LineIs("on"),
-                            changes: Changes::State("notifications.json"),
+                            changes: Changes::State("notifications/quiet.json"),
                         },
                         write: Write::Bool {
                             on: &[&["omarchy-shell", "notifications", "setDnd", "true"]],
@@ -2542,6 +2550,7 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                         ("edge", "edge", "Edge", "microsoft-edge-stable"),
                         ("firefox", "firefox", "Firefox", "firefox"),
                         ("zen", "zen", "Zen", "zen-browser"),
+                        ("ladybird", "ladybird", "Ladybird", "ladybird"),
                     ])
                 ),
                 o_dropdown!(
@@ -2576,16 +2585,12 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                     "Editor",
                     "Opens config files and text",
                     Options::Installed(&[
+                        ("plain", "plain", "Plain", "plain"),
                         ("nvim", "nvim", "Neovim", "nvim"),
                         ("code", "code", "VS Code", "code"),
                         ("cursor", "cursor", "Cursor", "cursor"),
                         ("zed", "zeditor", "Zed", "zeditor"),
-                        (
-                            "sublime_text",
-                            "sublime_text",
-                            "Sublime Text",
-                            "sublime_text"
-                        ),
+                        ("sublime_text", "subl", "Sublime Text", "subl"),
                         ("helix", "helix", "Helix", "helix"),
                         ("vim", "vim", "Vim", "vim"),
                         ("emacs", "emacs", "Emacs", "emacs"),
@@ -2632,17 +2637,21 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                         ("right", "Right"),
                     ])
                 ),
-                o_switch!(
-                    "bar-transparent",
+                o_dropdown!(
+                    "bar-background",
                     Backing {
-                        read: Read::ShellJson("bar.transparent"),
-                        write: Write::Bool {
-                            on: &[&["omarchy", "bar", "transparent", "true"]],
-                            off: &[&["omarchy", "bar", "transparent", "false"]],
+                        // The script also answers for a shell.json that
+                        // still holds the older `transparent` key.
+                        read: Read::Command {
+                            argv: &["omarchy-bar", "background"],
+                            parse: Parse::Line,
+                            changes: Changes::Config("omarchy/shell.json"),
                         },
+                        write: Write::Command(&["omarchy-bar", "background"]),
                     },
-                    "Transparent",
-                    "See the wallpaper through the bar"
+                    "Background",
+                    "What is drawn behind the bar's widgets",
+                    Options::Static(&[("opaque", "Solid"), ("glassy", "Glass"), ("none", "None"),])
                 ),
             ],
         }],
@@ -2707,7 +2716,7 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                         write: Write::Command(&["omarchy-hyprland-monitor-scaling"]),
                     },
                     "Scale",
-                    "Scale of the focused monitor, kept in monitors.lua",
+                    "Scale of the focused monitor",
                     Options::Static(&[
                         ("1", "1×"),
                         ("1.25", "1.25×"),
@@ -2889,6 +2898,7 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                         ("DHCP", "From the network (DHCP)"),
                         ("Cloudflare", "Cloudflare"),
                         ("Google", "Google"),
+                        ("AliDNS", "AliDNS"),
                     ])
                 ),
                 o_dropdown!(
@@ -3081,14 +3091,6 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                         "Overwrite your tmux config with Omarchy's",
                         "Reset…",
                         &["omarchy-refresh-tmux"],
-                        true
-                    ),
-                    action!(
-                        "reset-plymouth",
-                        "Boot Screen",
-                        "Reset the Plymouth boot and unlock screen",
-                        "Reset…",
-                        &["omarchy-refresh-plymouth"],
                         true
                     ),
                 ],

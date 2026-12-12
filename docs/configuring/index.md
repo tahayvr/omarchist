@@ -32,13 +32,13 @@ Below the Hyprland pages, the list continues with Omarchy's own settings. These 
 | **Power** | The power profile on power and on battery, the battery percentage in the bar, and the hybrid GPU switch. |
 | **Notifications** | Do not disturb and crash capture. |
 | **Default Apps** | The browser, terminal, and editor; only installed apps are offered. |
-| **Bar** | Show the bar, its position, and transparency. |
+| **Bar** | Show the bar, its position, and its background: solid, glass, or none. |
 | **Fonts** | The monospace font and the text size for the shell, GTK apps, and terminals. |
 | **Displays** | The focused monitor's scale, night light and its temperature, and the laptop display. |
 | **Devices** | Touchpad, touchscreen, and Bluetooth. |
 | **Network** | The DNS provider and the Wi-Fi band. |
 | **Security** | Fingerprint, FIDO2 key, SSH server, and sudoless Docker each show whether they are set up and open Omarchy's terminal to set them up or remove them. |
-| **Updates & Resets** | The package channel, firmware updates, the timezone (type to search the list) and **Automatic Time**, and resets of the Hyprland, shell, tmux, and boot screen configs. Changing the timezone or automatic time asks for your password in Omarchy's terminal. |
+| **Updates & Resets** | The package channel, firmware updates, the timezone (type to search the list) and **Automatic Time**, and resets of the Hyprland, shell, and tmux configs. Changing the timezone or automatic time asks for your password in Omarchy's terminal. |
 
 Pages show only what applies to this machine: laptop-only rows appear on laptops, and the fingerprint row when a reader is present. Settings that need your password or a confirmation open in Omarchy's floating terminal, the same as from the menu.
 
