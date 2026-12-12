@@ -1942,6 +1942,26 @@ impl ConfigView {
                     .child(v_flex().w_full().gap_4().pb_8().pr_4().children(sections)),
             )
     }
+
+    /// Shows the sub-page that holds the item `item_id` (a search is
+    /// cleared), with the page list focused; the Dashboard's rows open
+    /// their page through this. An unknown id leaves the page as it is.
+    pub fn show_page_of(&mut self, item_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = pages().position(|page| {
+            page.groups
+                .iter()
+                .flat_map(|group| group.items)
+                .any(|item| item.id == item_id)
+        }) else {
+            return;
+        };
+        if !self.search.read(cx).value().is_empty() {
+            self.search
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.set_page(index, window, cx);
+        self.nav_focus.focus(window, cx);
+    }
 }
 
 /// The page is centred and never wider than this: a setting's label and

@@ -24,6 +24,7 @@ use crate::system::flows::store::load_flows_with_broken;
 use crate::system::flows::{Flow, icon_path};
 use crate::ui::app_events::{AppEvent, emit};
 use crate::ui::app_view::ActivePage;
+use crate::ui::dashboard_page::card::{self, RowList};
 use crate::ui::flows_page::automation_dialog::EventKind;
 use crate::ui::flows_page::history_dialog::open_history_dialog;
 use crate::ui::focus::FocusableSwitch;
@@ -257,6 +258,10 @@ pub struct FlowsCard {
     starting: Option<String>,
     /// Ids of the pinned flows, in the order they were pinned.
     pinned: Vec<String>,
+    /// The pinned flows, the runs and the automations: one tab stop each.
+    pinned_list: RowList,
+    runs_list: RowList,
+    automations_list: RowList,
 }
 
 impl FlowsCard {
@@ -273,6 +278,9 @@ impl FlowsCard {
             running: Vec::new(),
             starting: None,
             pinned: Vec::new(),
+            pinned_list: RowList::new(cx),
+            runs_list: RowList::new(cx),
+            automations_list: RowList::new(cx),
         };
         card.refresh(cx);
         card
@@ -425,6 +433,79 @@ impl FlowsCard {
         self.flows.iter().find(|flow| flow.id == id)
     }
 
+    /// The runs listed: those going on now, then the latest that ended.
+    fn listed_runs(&self) -> (Vec<Running>, Vec<PastRun>) {
+        let live: Vec<Running> = self.running.iter().take(ROWS).cloned().collect();
+        let past = self
+            .runs
+            .iter()
+            .take(ROWS.saturating_sub(live.len()))
+            .cloned()
+            .collect();
+        (live, past)
+    }
+
+    fn listed_automations(&self) -> (Vec<Shown>, usize) {
+        let now = Local::now();
+        automations(
+            &self.flows,
+            &self.runs,
+            &self.running,
+            self.service_on,
+            self.battery,
+            now.naive_local(),
+            now.timestamp(),
+        )
+    }
+
+    /// The pinned flows that exist, in their order.
+    fn pinned_flows(&self) -> Vec<&Flow> {
+        self.pinned.iter().filter_map(|id| self.flow(id)).collect()
+    }
+
+    /// A run's row: Enter opens it (the editor while it runs, its history
+    /// after), Shift+Enter stops it or runs it again.
+    fn open_run(&mut self, ix: usize, second: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.runs_list.select(ix);
+        let (live, past) = self.listed_runs();
+        if let Some(run) = live.get(ix) {
+            if second {
+                self.stop(&run.id, window, cx);
+            } else {
+                emit(cx, AppEvent::Navigate(ActivePage::FlowEdit(run.id.clone())));
+            }
+        } else if let Some(past) = past.get(ix - live.len()) {
+            if second {
+                let id = past.flow_id.clone();
+                self.run(&id, window, cx);
+            } else {
+                let name = self
+                    .flow(&past.flow_id)
+                    .map_or(past.flow_id.clone(), |flow| title_case(&flow.name));
+                open_history_dialog(&past.flow_id, &name, window, cx);
+            }
+        }
+    }
+
+    /// An automation's row opens the flow it runs.
+    fn open_automation(&mut self, ix: usize, _: bool, _: &mut Window, cx: &mut Context<Self>) {
+        self.automations_list.select(ix);
+        if let Some(shown) = self.listed_automations().0.get(ix) {
+            emit(
+                cx,
+                AppEvent::Navigate(ActivePage::FlowEdit(shown.flow_id.clone())),
+            );
+        }
+    }
+
+    /// A pinned flow runs.
+    fn open_pinned(&mut self, ix: usize, _: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.pinned_list.select(ix);
+        if let Some(id) = self.pinned_flows().get(ix).map(|flow| flow.id.clone()) {
+            self.run(&id, window, cx);
+        }
+    }
+
     /// A square with an icon on a tint of `color`.
     fn tile(icon: impl Into<SharedString>, color: Hsla) -> Div {
         div()
@@ -455,6 +536,7 @@ impl FlowsCard {
         let muted = cx.theme().muted_foreground;
         Button::new(id)
             .ghost()
+            .tab_stop(false)
             .flex_1()
             .min_w_0()
             .h_auto()
@@ -513,7 +595,13 @@ impl FlowsCard {
             )
     }
 
-    fn render_live(&self, ix: usize, run: &Running, cx: &mut Context<Self>) -> AnyElement {
+    fn render_live(
+        &self,
+        ix: usize,
+        run: &Running,
+        ringed: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let accent = Area::Flows.accent(cx);
         let flow = self.flow(&run.id);
@@ -538,6 +626,8 @@ impl FlowsCard {
             .gap_3()
             .px_4()
             .py_1p5()
+            .border_1()
+            .border_color(card::row_border(ringed, cx))
             .bg(accent.opacity(0.06))
             .child(Self::tile(icon_path(&icon), accent))
             .child(Self::label_button(
@@ -558,6 +648,7 @@ impl FlowsCard {
             .child(
                 Button::new(("dashboard-stop-run", ix))
                     .secondary()
+                    .tab_stop(false)
                     .small()
                     .icon(Icon::new(Icon::empty()).path("icons/square.svg"))
                     .tooltip("Stop")
@@ -580,7 +671,13 @@ impl FlowsCard {
             .into_any_element()
     }
 
-    fn render_past(&self, ix: usize, past: &PastRun, cx: &mut Context<Self>) -> AnyElement {
+    fn render_past(
+        &self,
+        ix: usize,
+        past: &PastRun,
+        ringed: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let color = match past.run.result {
             RunResult::Finished => theme.success,
@@ -610,6 +707,8 @@ impl FlowsCard {
             .gap_3()
             .px_4()
             .py_1p5()
+            .border_1()
+            .border_color(card::row_border(ringed, cx))
             .child(Self::tile(icon, color))
             .child(Self::label_button(
                 ("dashboard-run-open", ix),
@@ -626,6 +725,7 @@ impl FlowsCard {
             .child(
                 Button::new(("dashboard-run-again", ix))
                     .secondary()
+                    .tab_stop(false)
                     .small()
                     .icon(Icon::new(Icon::empty()).path("icons/play.svg"))
                     .tooltip(if busy {
@@ -642,7 +742,13 @@ impl FlowsCard {
             .into_any_element()
     }
 
-    fn render_automation(&self, ix: usize, shown: &Shown, cx: &mut Context<Self>) -> AnyElement {
+    fn render_automation(
+        &self,
+        ix: usize,
+        shown: &Shown,
+        ringed: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let accent = Area::Flows.accent(cx);
         let (state, color) = match shown.state {
@@ -663,6 +769,8 @@ impl FlowsCard {
             .gap_3()
             .px_4()
             .py_1p5()
+            .border_1()
+            .border_color(card::row_border(ringed, cx))
             .when(shown.state == AutoState::Paused, |row| row.opacity(0.6))
             .child(Self::tile(
                 EventKind::of(&shown.automation.event).icon(),
@@ -687,51 +795,77 @@ impl FlowsCard {
     }
 
     /// The pinned flows as run buttons: the flows run most often, one
-    /// click away. A pinned flow that was deleted is not shown.
-    fn render_pinned(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let flows: Vec<&Flow> = self.pinned.iter().filter_map(|id| self.flow(id)).collect();
+    /// click away. A pinned flow that was deleted is not shown. The row is
+    /// one tab stop; the arrow keys move between the flows.
+    fn render_pinned(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let flows = self.pinned_flows();
         if flows.is_empty() {
             return None;
         }
+        let len = flows.len();
         let accent = Area::Flows.accent(cx);
         let border = cx.theme().border;
+        let radius = cx.theme().radius;
+        let buttons: Vec<AnyElement> = flows
+            .into_iter()
+            .enumerate()
+            .map(|(ix, flow)| {
+                let id = flow.id.clone();
+                let running = self.is_running(&flow.id);
+                let ringed = self.pinned_list.ringed(ix, len, window);
+                div()
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(card::row_border(ringed, cx))
+                    .child(
+                        Button::new(("dashboard-pinned-flow", ix))
+                            .outline()
+                            .small()
+                            .tab_stop(false)
+                            .loading(running)
+                            .disabled(running)
+                            .cursor_pointer()
+                            .tooltip(if running { "Running" } else { "Run this flow" })
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        Icon::new(Icon::empty())
+                                            .path(icon_path(&flow.icon))
+                                            .size_3p5()
+                                            .text_color(accent),
+                                    )
+                                    .child(title_case(&flow.name)),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.pinned_list.select(ix);
+                                this.run(&id, window, cx);
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .collect();
         Some(
-            h_flex()
-                .id("dashboard-pinned")
-                .test_support()
-                .px_4()
-                .py_3()
-                .gap_2()
-                .flex_wrap()
-                .border_b_1()
-                .border_color(border)
-                .children(flows.into_iter().enumerate().map(|(ix, flow)| {
-                    let id = flow.id.clone();
-                    let running = self.is_running(&flow.id);
-                    Button::new(("dashboard-pinned-flow", ix))
-                        .outline()
-                        .small()
-                        .loading(running)
-                        .disabled(running)
-                        .cursor_pointer()
-                        .tooltip(if running { "Running" } else { "Run this flow" })
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .items_center()
-                                .child(
-                                    Icon::new(Icon::empty())
-                                        .path(icon_path(&flow.icon))
-                                        .size_3p5()
-                                        .text_color(accent),
-                                )
-                                .child(title_case(&flow.name)),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.run(&id, window, cx);
-                        }))
-                }))
-                .into_any_element(),
+            card::with_keys(
+                h_flex()
+                    .id("dashboard-pinned")
+                    .test_support()
+                    .key_context(card::LIST_CONTEXT)
+                    .track_focus(self.pinned_list.focus_handle())
+                    .px_4()
+                    .py_3()
+                    .gap_2()
+                    .flex_wrap()
+                    .border_b_1()
+                    .border_color(border),
+                len,
+                cx,
+                |this| &mut this.pinned_list,
+                Self::open_pinned,
+            )
+            .children(buttons)
+            .into_any_element(),
         )
     }
 
@@ -744,14 +878,8 @@ impl FlowsCard {
             .child(selectable(id, text))
     }
 
-    fn render_runs(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let live: Vec<Running> = self.running.iter().take(ROWS).cloned().collect();
-        let past: Vec<PastRun> = self
-            .runs
-            .iter()
-            .take(ROWS.saturating_sub(live.len()))
-            .cloned()
-            .collect();
+    fn render_runs(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (live, past) = self.listed_runs();
         let mut column = v_flex().id("dashboard-runs").min_w_0().pb_2().child(
             div()
                 .px_4()
@@ -772,26 +900,31 @@ impl FlowsCard {
                 cx,
             ));
         }
+        let len = live.len() + past.len();
+        let mut rows: Vec<AnyElement> = Vec::new();
         for (ix, run) in live.iter().enumerate() {
-            column = column.child(self.render_live(ix, run, cx));
+            let ringed = self.runs_list.ringed(ix, len, window);
+            rows.push(self.render_live(ix, run, ringed, cx));
         }
         for (ix, run) in past.iter().enumerate() {
-            column = column.child(self.render_past(ix, run, cx));
+            let ringed = self.runs_list.ringed(live.len() + ix, len, window);
+            rows.push(self.render_past(ix, run, ringed, cx));
+        }
+        if len > 0 {
+            column = column.child(card::list(
+                "dashboard-runs-list",
+                &self.runs_list,
+                rows,
+                cx,
+                |this| &mut this.runs_list,
+                Self::open_run,
+            ));
         }
         column
     }
 
-    fn render_automations(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let now = Local::now();
-        let (shown, total) = automations(
-            &self.flows,
-            &self.runs,
-            &self.running,
-            self.service_on,
-            self.battery,
-            now.naive_local(),
-            now.timestamp(),
-        );
+    fn render_automations(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (shown, total) = self.listed_automations();
         let title = match total {
             0 => "Automations".to_string(),
             n => format!("Automations · {n} on"),
@@ -823,8 +956,24 @@ impl FlowsCard {
                 cx,
             ));
         }
-        for (ix, item) in shown.iter().enumerate() {
-            column = column.child(self.render_automation(ix, item, cx));
+        let len = shown.len();
+        let rows: Vec<AnyElement> = shown
+            .iter()
+            .enumerate()
+            .map(|(ix, item)| {
+                let ringed = self.automations_list.ringed(ix, len, window);
+                self.render_automation(ix, item, ringed, cx)
+            })
+            .collect();
+        if len > 0 {
+            column = column.child(card::list(
+                "dashboard-automations-list",
+                &self.automations_list,
+                rows,
+                cx,
+                |this| &mut this.automations_list,
+                Self::open_automation,
+            ));
         }
         column
     }
@@ -843,8 +992,8 @@ impl Render for FlowsCard {
         // Side by side when there is room for two columns of rows, one
         // above the other otherwise.
         let stacked = window.viewport_size().width < px(1100.);
-        let runs = self.render_runs(cx).flex_1();
-        let automations = self.render_automations(cx).flex_1();
+        let runs = self.render_runs(window, cx).flex_1();
+        let automations = self.render_automations(window, cx).flex_1();
 
         v_flex()
             .id("dashboard-flows")
@@ -894,7 +1043,7 @@ impl Render for FlowsCard {
                             .on_click(|_, _, cx| emit(cx, AppEvent::Navigate(ActivePage::Flows))),
                     ),
             )
-            .children(self.render_pinned(cx))
+            .children(self.render_pinned(window, cx))
             .child(if stacked {
                 v_flex()
                     .child(runs)

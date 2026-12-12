@@ -6,7 +6,11 @@ use std::process::{Command, Stdio};
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, button::Button, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme, Disableable, Icon, Sizable,
+    button::{Button, ButtonVariants},
+    h_flex, v_flex,
+};
 use gpui_kit::TestSupportExt;
 
 use crate::shell::theme_sh_commands::theme_color_all;
@@ -17,6 +21,7 @@ use crate::ui::app_events::{AppEvent, emit};
 use crate::ui::app_view::ActivePage;
 use crate::ui::color_utils::hex_to_hsla;
 use crate::ui::dashboard_page::card::{self, Head, Link};
+use crate::ui::dialogs::theme_picker_dialog::open_theme_picker;
 use crate::ui::palette::Area;
 use crate::ui::text::selectable;
 
@@ -117,6 +122,26 @@ fn is_video(path: &std::path::Path) -> bool {
     path.extension()
         .map(|ext| ext.to_string_lossy().to_lowercase())
         .is_some_and(|ext| VIDEO_EXTENSIONS.contains(&ext.as_str()))
+}
+
+/// A background's name as people say it: "2-sunset-drive.mp4" is
+/// "Sunset drive", the number that orders a theme's backgrounds dropped.
+pub(crate) fn background_name(path: &std::path::Path) -> String {
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let words = stem
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .trim_start_matches(['-', '_', ' ', '.'])
+        .replace(['-', '_'], " ");
+    let words = words.trim();
+    let words = if words.is_empty() { stem.trim() } else { words };
+    let mut chars = words.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
+        .unwrap_or_default()
 }
 
 pub struct LookCard {
@@ -225,11 +250,16 @@ impl LookCard {
                         })
                         .size_4(),
                 )
-                .child(if other.is_some() {
-                    "Video background"
-                } else {
-                    "No background"
-                })
+                .child(
+                    div().min_w_0().truncate().child(match other {
+                        Some(path) => selectable(
+                            "look-background-name",
+                            format!("Video: {}", background_name(path)),
+                        )
+                        .into_any_element(),
+                        None => "No background".into_any_element(),
+                    }),
+                )
                 .into_any_element(),
         }
     }
@@ -276,26 +306,39 @@ impl Render for LookCard {
             .gap_3()
             .child(self.picture(cx))
             .child(
-                h_flex()
-                    .gap_2()
-                    .items_baseline()
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .id("look-theme")
-                            .test_support()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(selectable("look-theme-name", name)),
-                    )
-                    .children(
-                        look.mode
-                            .map(|mode| div().text_xs().text_color(muted).child(mode)),
-                    ),
+                h_flex().gap_2().items_baseline().flex_wrap().child(
+                    div()
+                        .id("look-theme")
+                        .test_support()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(selectable("look-theme-name", name)),
+                ),
             )
             .when(!look.palette.is_empty(), |this| this.child(swatches))
             .child(
                 v_flex()
                     .text_sm()
+                    .children(look.mode.map(|mode| {
+                        h_flex()
+                            .gap_3()
+                            .justify_between()
+                            .child(div().text_color(muted).child("Mode"))
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .child(
+                                        Icon::new(Icon::empty())
+                                            .path(if mode == "Light" {
+                                                "icons/sun.svg"
+                                            } else {
+                                                "icons/moon.svg"
+                                            })
+                                            .size_3p5()
+                                            .text_color(muted),
+                                    )
+                                    .child(selectable("look-mode", mode)),
+                            )
+                    }))
                     .children(look.icons.clone().map(|icons| {
                         h_flex()
                             .gap_3()
@@ -315,6 +358,15 @@ impl Render for LookCard {
                 h_flex()
                     .gap_2()
                     .flex_wrap()
+                    .child(
+                        Button::new("look-change-theme")
+                            .label("Change theme")
+                            .icon(Icon::new(Icon::empty()).path("icons/palette.svg"))
+                            .small()
+                            .primary()
+                            .cursor_pointer()
+                            .on_click(|_, window, cx| open_theme_picker(window, cx)),
+                    )
                     .child(
                         Button::new("look-next-background")
                             .label("Next background")
@@ -357,7 +409,22 @@ impl Render for LookCard {
 
 #[cfg(test)]
 mod tests {
-    use super::palette_of;
+    use std::path::Path;
+
+    use super::{background_name, palette_of};
+
+    #[test]
+    fn a_background_is_named_without_its_order_number() {
+        assert_eq!(
+            background_name(Path::new("/t/backgrounds/2-sunset-drive.mp4")),
+            "Sunset drive"
+        );
+        assert_eq!(
+            background_name(Path::new("ocean_waves.webm")),
+            "Ocean waves"
+        );
+        assert_eq!(background_name(Path::new("1.png")), "1");
+    }
 
     #[test]
     fn the_palette_is_the_named_swatches_in_order_and_the_mode() {

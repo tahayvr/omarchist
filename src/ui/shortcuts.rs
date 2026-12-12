@@ -4,7 +4,9 @@
 use gpui::{Action, KeyBinding};
 
 use crate::ui::config_page::config_view::config_nav;
+use crate::ui::dashboard_page::card::dashboard_list;
 use crate::ui::dialogs::settings_dialog::{self, settings_nav};
+use crate::ui::dialogs::theme_picker_dialog::theme_picker_nav;
 use crate::ui::editable_title::title;
 use crate::ui::flows_page::catalog_view::catalog_nav;
 use crate::ui::flows_page::flow_edit_view::flow_edit_nav;
@@ -65,6 +67,7 @@ pub const DIALOGS: &str = "Dialogs";
 pub const CONFIG: &str = "Configuration";
 pub const KEYBINDS: &str = "Keybinds";
 pub const FLOWS: &str = "Flows";
+pub const DASHBOARD: &str = "Dashboard";
 
 pub const SHORTCUTS: &[Shortcut] = &[
     // Global
@@ -1492,6 +1495,135 @@ pub const SHORTCUTS: &[Shortcut] = &[
         Some("DialogBody > Input"),
         DIALOGS,
         "Previous control (from a text field)"
+    ),
+    // The lists on the Dashboard's cards (attention, system, keybinds,
+    // runs, automations, pinned flows) are one tab stop each.
+    shortcut!(
+        "up",
+        dashboard_list::Prev,
+        Some("DashboardList"),
+        DASHBOARD,
+        "Previous row"
+    ),
+    shortcut!(
+        "left",
+        dashboard_list::Prev,
+        Some("DashboardList"),
+        DASHBOARD,
+        "Previous row"
+    ),
+    shortcut!(
+        "down",
+        dashboard_list::Next,
+        Some("DashboardList"),
+        DASHBOARD,
+        "Next row"
+    ),
+    shortcut!(
+        "right",
+        dashboard_list::Next,
+        Some("DashboardList"),
+        DASHBOARD,
+        "Next row"
+    ),
+    shortcut!(
+        "home",
+        dashboard_list::First,
+        Some("DashboardList"),
+        DASHBOARD,
+        "First row"
+    ),
+    shortcut!(
+        "end",
+        dashboard_list::Last,
+        Some("DashboardList"),
+        DASHBOARD,
+        "Last row"
+    ),
+    shortcut!(
+        "enter",
+        dashboard_list::Open,
+        Some("DashboardList"),
+        DASHBOARD,
+        "Open the highlighted row"
+    ),
+    shortcut!(
+        "space",
+        dashboard_list::Open,
+        Some("DashboardList"),
+        DASHBOARD,
+        "Open the highlighted row"
+    ),
+    shortcut!(
+        "shift-enter",
+        dashboard_list::Second,
+        Some("DashboardList"),
+        DASHBOARD,
+        "Run, run again or stop the highlighted flow"
+    ),
+    // The Dashboard's Change theme dialog.
+    shortcut!(
+        "down",
+        theme_picker_nav::FocusGrid,
+        Some("ThemePickerSearch > Input"),
+        DIALOGS,
+        "From the theme search to the themes"
+    ),
+    shortcut!(
+        "left",
+        theme_picker_nav::Left,
+        Some("ThemePicker"),
+        DIALOGS,
+        "Previous theme"
+    ),
+    shortcut!(
+        "right",
+        theme_picker_nav::Right,
+        Some("ThemePicker"),
+        DIALOGS,
+        "Next theme"
+    ),
+    shortcut!(
+        "up",
+        theme_picker_nav::Up,
+        Some("ThemePicker"),
+        DIALOGS,
+        "Theme above"
+    ),
+    shortcut!(
+        "down",
+        theme_picker_nav::Down,
+        Some("ThemePicker"),
+        DIALOGS,
+        "Theme below"
+    ),
+    shortcut!(
+        "home",
+        theme_picker_nav::First,
+        Some("ThemePicker"),
+        DIALOGS,
+        "First theme"
+    ),
+    shortcut!(
+        "end",
+        theme_picker_nav::Last,
+        Some("ThemePicker"),
+        DIALOGS,
+        "Last theme"
+    ),
+    shortcut!(
+        "enter",
+        theme_picker_nav::Pick,
+        Some("ThemePicker"),
+        DIALOGS,
+        "Apply the highlighted theme"
+    ),
+    shortcut!(
+        "space",
+        theme_picker_nav::Pick,
+        Some("ThemePicker"),
+        DIALOGS,
+        "Apply the highlighted theme"
     ),
 ];
 

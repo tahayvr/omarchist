@@ -8,11 +8,67 @@ use crate::ui::dashboard_page::keybinds_card::KeybindsCard;
 use crate::ui::dashboard_page::look_card::LookCard;
 use crate::ui::dashboard_page::quick_card::QuickCard;
 use crate::ui::dashboard_page::system_card::SystemCard;
-use crate::ui::focus;
+use crate::ui::focus::{self, FocusSection};
+use crate::ui::omarchy_page::updates::OmarchyUpdates;
 
 const KEY_CONTEXT: &str = "DashboardView";
 /// How often the cards are read again while the page is shown.
 const POLL_EVERY: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Roughly how tall a card is, in rows, so the columns come out even: a
+/// card goes into the shortest column so far. `None` takes a full row.
+fn height_of(card: &str) -> Option<u32> {
+    match card {
+        "look" => Some(7),
+        "quick" => Some(4),
+        "system" => Some(5),
+        "keybinds" => Some(3),
+        _ => None,
+    }
+}
+
+/// One stretch of the page: columns of cards side by side.
+type Section<'a> = Vec<Vec<&'a str>>;
+
+/// How the cards in `order` are laid out in `columns` columns: runs of
+/// small cards dealt into columns (each into the shortest so far), broken
+/// by a card that takes a full row. Each column lists its cards from the
+/// top, so Tab walks a column before the next.
+pub(crate) fn sections<'a>(order: &[&'a str], columns: usize) -> Vec<Section<'a>> {
+    let columns = columns.max(1);
+    let mut out: Vec<Section<'a>> = Vec::new();
+    let mut dealt: Vec<(u32, Vec<&'a str>)> = Vec::new();
+    let flush = |dealt: &mut Vec<(u32, Vec<&'a str>)>, out: &mut Vec<Section<'a>>| {
+        if !dealt.is_empty() {
+            out.push(
+                dealt
+                    .drain(..)
+                    .map(|(_, cards)| cards)
+                    .filter(|cards| !cards.is_empty())
+                    .collect(),
+            );
+        }
+    };
+    for card in order {
+        match height_of(card) {
+            Some(height) => {
+                if dealt.is_empty() {
+                    dealt = (0..columns).map(|_| (0, Vec::new())).collect();
+                }
+                if let Some(column) = dealt.iter_mut().min_by_key(|(filled, _)| *filled) {
+                    column.0 += height;
+                    column.1.push(card);
+                }
+            }
+            None => {
+                flush(&mut dealt, &mut out);
+                out.push(vec![vec![card]]);
+            }
+        }
+    }
+    flush(&mut dealt, &mut out);
+    out
+}
 
 /// The page the app opens on: cards that each give a glance at one part of
 /// the system, wrapping into fewer columns as the window narrows.
@@ -27,14 +83,17 @@ pub struct DashboardView {
     /// The Dashboard is the page on screen: its cards are read again
     /// every few seconds only while it is.
     shown: bool,
-    /// Ids of the cards switched off in Settings.
-    hidden: Vec<String>,
+    /// The cards on screen, in the person's order (Settings).
+    order: Vec<&'static str>,
+    scroll: ScrollHandle,
 }
 
 impl DashboardView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    /// `updates` is the title bar's model: Needs attention shows its
+    /// answer instead of asking Omarchy a second time.
+    pub fn new(updates: Entity<OmarchyUpdates>, cx: &mut Context<Self>) -> Self {
         // The page lays the attention card out only when it has lines.
-        let attention = cx.new(AttentionCard::new);
+        let attention = cx.new(|cx| AttentionCard::new(updates, cx));
         cx.observe(&attention, |_, _, cx| cx.notify()).detach();
         Self {
             focus_handle: cx.focus_handle(),
@@ -45,20 +104,32 @@ impl DashboardView {
             quick: cx.new(QuickCard::new),
             system: cx.new(SystemCard::new),
             shown: true,
-            hidden: settings().dashboard_hidden_cards,
+            order: Self::shown_cards(),
+            scroll: ScrollHandle::new(),
         }
+    }
+
+    /// The cards switched on in Settings, in the order chosen there.
+    fn shown_cards() -> Vec<&'static str> {
+        let settings = settings();
+        settings
+            .dashboard_card_order()
+            .into_iter()
+            .filter(|card| !settings.dashboard_hidden_cards.iter().any(|h| h == card))
+            .collect()
     }
 
     /// Focuses the first control on the page.
     pub fn focus_entry(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll.set_offset(Point::default());
         focus::focus_first_in(&self.focus_handle, window, cx);
     }
 
     /// Reads every card's data again: a visit shows what changed meanwhile.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let hidden = settings().dashboard_hidden_cards;
-        if self.hidden != hidden {
-            self.hidden = hidden;
+        let order = Self::shown_cards();
+        if self.order != order {
+            self.order = order;
             cx.notify();
         }
         self.attention.update(cx, |card, cx| card.refresh(cx));
@@ -108,6 +179,23 @@ impl DashboardView {
         })
         .detach();
     }
+
+    /// A card in the section that scrolls it into view when it takes focus.
+    fn card(&self, id: &str) -> AnyElement {
+        let card = match id {
+            "look" => self.look.clone().into_any_element(),
+            "quick" => self.quick.clone().into_any_element(),
+            "system" => self.system.clone().into_any_element(),
+            "keybinds" => self.keybinds.clone().into_any_element(),
+            _ => self.flows.clone().into_any_element(),
+        };
+        FocusSection::new(
+            SharedString::from(format!("dashboard-section-{id}")),
+            &self.scroll,
+        )
+        .child(card)
+        .into_any_element()
+    }
 }
 
 impl Render for DashboardView {
@@ -121,43 +209,73 @@ impl Render for DashboardView {
         } else {
             3
         };
-        let on = |id: &str| !self.hidden.iter().any(|hidden| hidden == id);
-        // Each with roughly how tall it is, in rows, so the columns come
-        // out even: a card goes into the shortest column so far.
-        let small = [
-            ("look", 7, self.look.clone().into_any_element()),
-            ("quick", 4, self.quick.clone().into_any_element()),
-            ("system", 5, self.system.clone().into_any_element()),
-            ("keybinds", 3, self.keybinds.clone().into_any_element()),
-        ];
-        let flows = on("flows").then(|| self.flows.clone());
-        let mut dealt: Vec<(u32, Vec<AnyElement>)> =
-            (0..columns).map(|_| (0, Vec::new())).collect();
-        for (id, height, card) in small {
-            if !on(id) {
-                continue;
-            }
-            if let Some(column) = dealt.iter_mut().min_by_key(|(filled, _)| *filled) {
-                column.0 += height;
-                column.1.push(card);
-            }
-        }
-        let dealt = dealt.into_iter().map(|(_, cards)| cards);
-        v_flex()
+        let attention = (!self.attention.read(cx).is_empty()).then(|| {
+            FocusSection::new("dashboard-section-attention", &self.scroll)
+                .child(self.attention.clone())
+        });
+        let sections: Vec<AnyElement> = sections(&self.order, columns)
+            .into_iter()
+            .map(|section| {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap_4()
+                    .children(section.into_iter().map(|column| {
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_4()
+                            .children(column.into_iter().map(|id| self.card(id)))
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        div()
             .id("dashboard-view")
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .size_full()
             .overflow_y_scroll()
-            .gap_4()
-            .children((!self.attention.read(cx).is_empty()).then(|| self.attention.clone()))
+            .track_scroll(&self.scroll)
             .child(
-                div().flex().flex_row().items_start().gap_4().children(
-                    dealt
-                        .filter(|column| !column.is_empty())
-                        .map(|column| v_flex().flex_1().min_w_0().gap_4().children(column)),
+                focus::scroll_area(&self.scroll).child(
+                    v_flex()
+                        .w_full()
+                        .gap_4()
+                        .children(attention)
+                        .children(sections),
                 ),
             )
-            .children(flows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sections;
+
+    #[test]
+    fn small_cards_share_columns_and_the_flows_card_takes_a_row() {
+        let all = ["look", "quick", "system", "keybinds", "flows"];
+        assert_eq!(
+            sections(&all, 3),
+            vec![
+                vec![vec!["look"], vec!["quick", "keybinds"], vec!["system"]],
+                vec![vec!["flows"]],
+            ]
+        );
+        assert_eq!(
+            sections(&all, 1),
+            vec![
+                vec![vec!["look", "quick", "system", "keybinds"]],
+                vec![vec!["flows"]],
+            ]
+        );
+        // The order is the person's: Flows first, then the others.
+        assert_eq!(
+            sections(&["flows", "keybinds", "look"], 2),
+            vec![vec![vec!["flows"]], vec![vec!["keybinds"], vec!["look"]]]
+        );
+        assert!(sections(&[], 3).is_empty());
     }
 }

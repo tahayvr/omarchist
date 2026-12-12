@@ -21,6 +21,14 @@ pub enum AppEvent {
     RefreshThemes,
     /// The Dashboard's cards were switched on or off in Settings.
     RefreshDashboard,
+    /// Open Configuration on the sub-page that holds this item id
+    /// (`config_page::pages`), as the Dashboard's System rows do.
+    OpenConfiguration(&'static str),
+    /// Open Keybinds with this text in its search box, as the Dashboard's
+    /// Keybinds rows do.
+    OpenKeybinds(String),
+    /// Open Keybinds with the dialog that adds a bind.
+    AddKeybind,
     ToggleSidebar,
     ReloadUiTheme,
     /// A failure to report as an error toast, from code without a window.

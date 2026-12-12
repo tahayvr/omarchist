@@ -1,14 +1,15 @@
 //! The Dashboard's Keybinds card: how many binds there are, how many the
 //! person changed, and the latest of those changes.
 use gpui::*;
-use gpui_component::{ActiveTheme, h_flex};
+use gpui_component::{ActiveTheme, Icon, Sizable, button::Button, h_flex, v_flex};
 
 use crate::system::config::hypr_setup;
 use crate::system::keybinds::overrides::Override;
 use crate::system::keybinds::replay::scan_keybinds;
 use crate::system::keybinds::store::load_overrides;
+use crate::ui::app_events::{AppEvent, emit};
 use crate::ui::app_view::ActivePage;
-use crate::ui::dashboard_page::card::{self, Head, Link};
+use crate::ui::dashboard_page::card::{self, Head, Link, RowList};
 use crate::ui::palette::Area;
 use crate::ui::text::selectable;
 
@@ -24,6 +25,8 @@ pub(crate) struct Change {
     what: String,
     /// The chord it has now, or had when it was turned off.
     keys: String,
+    /// What the Keybinds page searches for to show this bind.
+    query: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -56,6 +59,20 @@ fn readable_keys(keys: &str) -> String {
         .join(" + ")
 }
 
+/// The Keybinds page's search for a bind: its description, or its keys
+/// as words ("SUPER SHIFT B") when it has none.
+fn query_of(description: &str, keys: &str) -> String {
+    if description.trim().is_empty() {
+        keys.split('+')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        description.trim().to_string()
+    }
+}
+
 pub(crate) fn change_of(override_: &Override) -> Change {
     let named = |description: &str, fallback: &str| {
         if description.trim().is_empty() {
@@ -65,20 +82,26 @@ pub(crate) fn change_of(override_: &Override) -> Change {
         }
     };
     match override_ {
-        Override::Rebind { bind, target, .. } => Change {
-            kind: "Changed",
-            what: named(&bind.description, &target.description),
-            keys: readable_keys(&bind.keys),
-        },
+        Override::Rebind { bind, target, .. } => {
+            let description = named(&bind.description, &target.description);
+            Change {
+                kind: "Changed",
+                query: query_of(&description, &bind.keys),
+                what: description,
+                keys: readable_keys(&bind.keys),
+            }
+        }
         Override::Disable { target, .. } => Change {
             kind: "Turned off",
             what: named(&target.description, "A bind"),
             keys: readable_keys(&target.keys),
+            query: query_of(&target.description, &target.keys),
         },
         Override::Add { bind } => Change {
             kind: "Added",
             what: named(&bind.description, "A bind"),
             keys: readable_keys(&bind.keys),
+            query: query_of(&bind.description, &bind.keys),
         },
     }
 }
@@ -102,6 +125,7 @@ fn load() -> Loaded {
 pub struct KeybindsCard {
     loaded: Loaded,
     read: bool,
+    list: RowList,
 }
 
 impl KeybindsCard {
@@ -109,9 +133,18 @@ impl KeybindsCard {
         let mut card = Self {
             loaded: Loaded::default(),
             read: false,
+            list: RowList::new(cx),
         };
         card.refresh(cx);
         card
+    }
+
+    /// Opens the Keybinds page searching for the change's bind.
+    fn open(&mut self, ix: usize, _second: bool, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(change) = self.loaded.latest.get(ix) {
+            self.list.select(ix);
+            emit(cx, AppEvent::OpenKeybinds(change.query.clone()));
+        }
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -131,17 +164,18 @@ impl KeybindsCard {
 }
 
 impl Render for KeybindsCard {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let border = theme.border;
+        let radius = theme.radius;
         let note = match (self.loaded.total, self.loaded.changed) {
             (Some(total), 0) => Some(format!("· {total} binds")),
             (Some(total), changed) => Some(format!("· {total} binds · {changed} yours")),
             (None, 0) => None,
             (None, changed) => Some(format!("· {changed} yours")),
         };
-        let body = if self.loaded.latest.is_empty() {
+        let list = if self.loaded.latest.is_empty() {
             card::empty(
                 if self.read {
                     "Every bind is as Omarchy ships it"
@@ -150,54 +184,75 @@ impl Render for KeybindsCard {
                 },
                 cx,
             )
+            .into_any_element()
         } else {
+            let len = self.loaded.latest.len();
             let rows = self
                 .loaded
                 .latest
                 .iter()
                 .enumerate()
                 .map(|(ix, change)| {
-                    h_flex()
-                        .px_4()
-                        .py_2()
-                        .gap_3()
-                        .justify_between()
-                        .text_sm()
-                        .child(
-                            h_flex()
-                                .gap_3()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .w(px(84.))
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(change.kind),
-                                )
-                                .child(div().min_w_0().child(selectable(
-                                    ("keybind-change-what", ix),
-                                    change.what.clone(),
-                                ))),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .px_2()
-                                .rounded(theme.radius)
-                                .border_1()
-                                .border_color(border)
-                                .text_xs()
-                                .child(selectable(
-                                    ("keybind-change-keys", ix),
-                                    change.keys.clone(),
-                                )),
-                        )
-                        .into_any_element()
+                    card::list_row(
+                        ("keybind-change", ix),
+                        self.list.ringed(ix, len, window),
+                        cx,
+                    )
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .min_w_0()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(84.))
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(change.kind),
+                            )
+                            .child(div().min_w_0().child(selectable(
+                                ("keybind-change-what", ix),
+                                change.what.clone(),
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(relative(0.5))
+                            .px_2()
+                            .rounded(radius)
+                            .border_1()
+                            .border_color(border)
+                            .text_xs()
+                            .child(selectable(("keybind-change-keys", ix), change.keys.clone())),
+                    )
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.open(ix, false, window, cx)),
+                    )
+                    .into_any_element()
                 })
                 .collect();
-            card::rows(rows, cx)
+            card::list(
+                "dashboard-keybinds-list",
+                &self.list,
+                rows,
+                cx,
+                |this| &mut this.list,
+                Self::open,
+            )
         };
+        let body = v_flex().child(list).child(
+            h_flex().px_4().pt_1().pb_3().child(
+                Button::new("dashboard-add-keybind")
+                    .label("Add keybind")
+                    .icon(Icon::new(Icon::empty()).path("icons/plus.svg"))
+                    .small()
+                    .outline()
+                    .cursor_pointer()
+                    .on_click(|_, _, cx| emit(cx, AppEvent::AddKeybind)),
+            ),
+        );
         card::frame(
             Head {
                 id: "dashboard-keybinds",
@@ -248,6 +303,7 @@ mod tests {
                 kind: "Changed",
                 what: "Browser".into(),
                 keys: "Super + Shift + B".into(),
+                query: "Browser".into(),
             }
         );
         assert_eq!(
@@ -259,6 +315,7 @@ mod tests {
                 kind: "Turned off",
                 what: "A bind".into(),
                 keys: "Super + code:10".into(),
+                query: "SUPER code:10".into(),
             }
         );
         assert_eq!(

@@ -156,7 +156,8 @@ impl MainWindowView {
     ) -> Self {
         // The Dashboard is the landing page and Themes the fallback for a
         // page not created yet; both are created eagerly.
-        let dashboard_view = cx.new(DashboardView::new);
+        let updates = title_bar.read(cx).updates().clone();
+        let dashboard_view = cx.new(|cx| DashboardView::new(updates, cx));
         let dashboard_root = dashboard_view.clone().into();
         let themes_view = cx.new(|cx| ThemesPage::new(window, cx));
         let themes_root = themes_view.clone().into();
@@ -707,6 +708,30 @@ impl MainWindowView {
             }
             AppEvent::RefreshDashboard => {
                 self.dashboard_view.update(cx, |view, cx| view.refresh(cx));
+            }
+            AppEvent::OpenConfiguration(item_id) => {
+                self.navigate_to(ActivePage::Configuration, window, cx);
+                if self.active_page == ActivePage::Configuration
+                    && let Some(view) = &self.config_view
+                {
+                    view.update(cx, |view, cx| view.show_page_of(item_id, window, cx));
+                }
+            }
+            AppEvent::OpenKeybinds(query) => {
+                self.navigate_to(ActivePage::Keybinds, window, cx);
+                if self.active_page == ActivePage::Keybinds
+                    && let Some(view) = &self.keybinds_view
+                {
+                    view.update(cx, |view, cx| view.search_for(&query, window, cx));
+                }
+            }
+            AppEvent::AddKeybind => {
+                self.navigate_to(ActivePage::Keybinds, window, cx);
+                if self.active_page == ActivePage::Keybinds
+                    && let Some(view) = &self.keybinds_view
+                {
+                    view.update(cx, |view, cx| view.open_add(window, cx));
+                }
             }
             AppEvent::ToggleSidebar => {
                 self.toggle_sidebar(window, cx);

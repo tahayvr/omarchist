@@ -3,18 +3,33 @@
 use std::process::{Command, Stdio};
 
 use gpui::*;
+use gpui_component::{ActiveTheme, Icon, h_flex};
 
 use crate::system::flows::automations::wifi_in;
 use crate::system::flows::condition::power;
 use crate::system::omarchy::updates::installed_version;
-use crate::ui::dashboard_page::card::{self, Head, Link};
+use crate::ui::app_events::{AppEvent, emit};
+use crate::ui::dashboard_page::card::{self, Head, Link, RowList};
 use crate::ui::palette::Area;
+use crate::ui::text::selectable;
 
 /// One line of the card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Fact {
     label: &'static str,
     value: String,
+}
+
+/// Where a fact's row goes: the place that changes what it shows. A
+/// Configuration target is an item id on the sub-page to open.
+pub(crate) fn target_of(label: &str) -> Option<AppEvent> {
+    match label {
+        "Omarchy" => Some(AppEvent::OpenOmarchy),
+        "Battery" => Some(AppEvent::OpenConfiguration("profile-ac")),
+        "Wi-Fi" => Some(AppEvent::OpenConfiguration("dns")),
+        "Displays" => Some(AppEvent::OpenConfiguration("monitor-scale")),
+        _ => None,
+    }
 }
 
 fn output_of(program: &str, args: &[&str]) -> Option<String> {
@@ -182,6 +197,8 @@ fn load() -> Vec<Fact> {
 pub struct SystemCard {
     facts: Vec<Fact>,
     loaded: bool,
+    /// Over the facts that open a page, in their order.
+    list: RowList,
 }
 
 impl SystemCard {
@@ -189,9 +206,27 @@ impl SystemCard {
         let mut card = Self {
             facts: Vec::new(),
             loaded: false,
+            list: RowList::new(cx),
         };
         card.refresh(cx);
         card
+    }
+
+    /// The facts that open a page, as (index into `facts`, where to).
+    fn links(&self) -> Vec<(usize, AppEvent)> {
+        self.facts
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, fact)| Some((ix, target_of(fact.label)?)))
+            .collect()
+    }
+
+    /// Opens the place of the `nth` fact that has one.
+    fn open(&mut self, nth: usize, _second: bool, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, event)) = self.links().into_iter().nth(nth) {
+            self.list.select(nth);
+            emit(cx, event);
+        }
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -211,7 +246,7 @@ impl SystemCard {
 }
 
 impl Render for SystemCard {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = if self.facts.is_empty() {
             card::empty(
                 if self.loaded {
@@ -221,17 +256,56 @@ impl Render for SystemCard {
                 },
                 cx,
             )
+            .into_any_element()
         } else {
-            card::rows(
-                self.facts
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, fact)| {
-                        card::fact(("system-fact", ix), fact.label, fact.value.clone(), cx)
-                            .into_any_element()
-                    })
-                    .collect(),
+            let links = self.links();
+            let len = links.len();
+            let muted = cx.theme().muted_foreground;
+            let rows = self
+                .facts
+                .iter()
+                .enumerate()
+                .map(|(ix, fact)| {
+                    let Some(nth) = links.iter().position(|(at, _)| *at == ix) else {
+                        return card::fact(("system-fact", ix), fact.label, fact.value.clone(), cx)
+                            .into_any_element();
+                    };
+                    // The row opens the page that changes it.
+                    card::list_row(("system-link", ix), self.list.ringed(nth, len, window), cx)
+                        .child(div().flex_none().text_color(muted).child(fact.label))
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_right()
+                                        .child(selectable(("system-fact", ix), fact.value.clone())),
+                                )
+                                .child(
+                                    Icon::new(Icon::empty())
+                                        .path("icons/chevron-right.svg")
+                                        .size_3()
+                                        .text_color(muted),
+                                ),
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.open(nth, false, window, cx)
+                            }),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+            card::list_of(
+                "dashboard-system-list",
+                &self.list,
+                rows,
+                len,
                 cx,
+                |this| &mut this.list,
+                Self::open,
             )
         };
         card::frame(
@@ -251,7 +325,22 @@ impl Render for SystemCard {
 
 #[cfg(test)]
 mod tests {
-    use super::{disk_text, displays_text, memory_text, uptime_text};
+    use super::{disk_text, displays_text, memory_text, target_of, uptime_text};
+    use crate::ui::app_events::AppEvent;
+    use crate::ui::config_page::pages::items;
+
+    #[test]
+    fn a_fact_that_can_be_changed_opens_where_it_is_changed() {
+        assert_eq!(target_of("Omarchy"), Some(AppEvent::OpenOmarchy));
+        assert_eq!(target_of("Kernel"), None);
+        // Every Configuration target is an item the page still has.
+        for label in ["Battery", "Wi-Fi", "Displays"] {
+            let Some(AppEvent::OpenConfiguration(id)) = target_of(label) else {
+                panic!("{label} opens Configuration");
+            };
+            assert!(items().any(|item| item.id == id), "{label}: {id}");
+        }
+    }
 
     #[test]
     fn uptime_reads_in_the_two_largest_units() {

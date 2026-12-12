@@ -3,8 +3,6 @@
 //! where it is settled. A healthy system has none, and the card is then
 //! not drawn at all.
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
 use gpui::*;
 use gpui_component::{ActiveTheme, Sizable, button::Button, h_flex};
@@ -16,19 +14,16 @@ use crate::system::flows::service;
 use crate::system::flows::store::load_flows_with_broken;
 use crate::system::keybinds::replay::scan_keybinds;
 use crate::system::keybinds::store::load_overrides;
-use crate::system::omarchy::updates::{UpdateCheck, check_for_updates};
 use crate::system::omarchy_paths::{
     is_quattro_installed, is_supported_omarchy, omarchist_hyprland_dir,
 };
 use crate::ui::app_events::{AppEvent, emit};
 use crate::ui::app_view::ActivePage;
-use crate::ui::dashboard_page::card::{self, Head};
+use crate::ui::dashboard_page::card::{self, Head, RowList};
+use crate::ui::omarchy_page::updates::{OmarchyUpdates, UpdateState};
 use crate::ui::palette::{self, Area};
 use crate::ui::text::{selectable, title_case};
 
-/// How long an answer about Omarchy updates is kept: the check asks the
-/// package repositories.
-const UPDATE_CHECK_EVERY: Duration = Duration::from_secs(30 * 60);
 /// How many flows one kind of line names before the rest are counted.
 const NAMED: usize = 3;
 
@@ -255,21 +250,13 @@ pub fn notices(facts: &Facts) -> Vec<Notice> {
     out
 }
 
-/// Pending Omarchy updates, asked at most every `UPDATE_CHECK_EVERY`.
-fn pending_updates() -> Vec<String> {
-    static LAST: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((at, updates)) = last.as_ref()
-        && at.elapsed() < UPDATE_CHECK_EVERY
-    {
-        return updates.clone();
-    }
-    let updates = match check_for_updates() {
-        Ok(UpdateCheck::Available(lines)) => lines,
+/// The pending updates the title bar's model found, on the schedule set in
+/// Settings; nothing while it checks, failed, or an update is running.
+pub(crate) fn pending_updates(state: &UpdateState) -> Vec<String> {
+    match state {
+        UpdateState::Available(lines) => lines.clone(),
         _ => Vec::new(),
-    };
-    *last = Some((Instant::now(), updates.clone()));
-    updates
+    }
 }
 
 fn config_errors() -> usize {
@@ -284,8 +271,9 @@ fn config_errors() -> usize {
         })
 }
 
-/// Reads everything. `live` adds what asks the compositor and the package
-/// repositories, which a headless test window must not do.
+/// Reads everything but the updates, which the title bar's model owns.
+/// `live` adds what asks the compositor, which a headless test window must
+/// not do.
 fn gather(live: bool) -> Facts {
     let mut facts = Facts {
         quattro: is_quattro_installed(),
@@ -296,7 +284,6 @@ fn gather(live: bool) -> Facts {
         return facts;
     }
     if live {
-        facts.updates = pending_updates();
         facts.config_errors = config_errors();
     }
 
@@ -363,20 +350,60 @@ fn gather(live: bool) -> Facts {
 }
 
 pub struct AttentionCard {
+    /// What was read last, the updates from `updates` included.
+    facts: Facts,
     notices: Vec<Notice>,
     /// Set once `main.rs` starts the polls: a test window never asks the
-    /// compositor or the package repositories.
+    /// compositor.
     live: bool,
+    /// The title bar's model: one check of Omarchy's updates for the app.
+    updates: Entity<OmarchyUpdates>,
+    list: RowList,
+    _observe: Subscription,
 }
 
 impl AttentionCard {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(updates: Entity<OmarchyUpdates>, cx: &mut Context<Self>) -> Self {
+        let observe = cx.observe(&updates, |this, updates, cx| {
+            let found = pending_updates(updates.read(cx).state());
+            if this.facts.updates != found {
+                this.facts.updates = found;
+                this.show(cx);
+            }
+        });
         let mut card = Self {
+            facts: Facts::default(),
             notices: Vec::new(),
             live: false,
+            updates,
+            list: RowList::new(cx),
+            _observe: observe,
         };
         card.refresh(cx);
         card
+    }
+
+    fn show(&mut self, cx: &mut Context<Self>) {
+        let found = notices(&self.facts);
+        if self.notices != found {
+            self.notices = found;
+            cx.notify();
+        }
+    }
+
+    fn open(&mut self, ix: usize, _second: bool, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(notice) = self.notices.get(ix) else {
+            return;
+        };
+        self.list.select(ix);
+        emit(
+            cx,
+            match notice.target.clone() {
+                Target::Page(page) => AppEvent::Navigate(page),
+                Target::Omarchy => AppEvent::OpenOmarchy,
+                Target::Settings => AppEvent::OpenSettings,
+            },
+        );
     }
 
     pub fn set_live(&mut self, cx: &mut Context<Self>) {
@@ -392,14 +419,11 @@ impl AttentionCard {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let live = self.live;
         cx.spawn(async move |this, cx| {
-            let found = cx
-                .background_spawn(async move { notices(&gather(live)) })
-                .await;
+            let mut facts = cx.background_spawn(async move { gather(live) }).await;
             this.update(cx, |this, cx| {
-                if this.notices != found {
-                    this.notices = found;
-                    cx.notify();
-                }
+                facts.updates = pending_updates(this.updates.read(cx).state());
+                this.facts = facts;
+                this.show(cx);
             })
             .ok();
         })
@@ -408,49 +432,54 @@ impl AttentionCard {
 }
 
 impl Render for AttentionCard {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows =
-            self.notices
-                .iter()
-                .enumerate()
-                .map(|(ix, notice)| {
-                    let target = notice.target.clone();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let len = self.notices.len();
+        let rows = self
+            .notices
+            .iter()
+            .enumerate()
+            .map(|(ix, notice)| {
+                card::list_row(
+                    ("attention-line", ix),
+                    self.list.ringed(ix, len, window),
+                    cx,
+                )
+                .child(
                     h_flex()
-                        .px_4()
-                        .py_2()
                         .gap_3()
-                        .justify_between()
-                        .text_sm()
+                        .min_w_0()
+                        .child(palette::dot(notice.area.accent(cx)))
                         .child(
-                            h_flex()
-                                .gap_3()
+                            div()
                                 .min_w_0()
-                                .child(palette::dot(notice.area.accent(cx)))
-                                .child(div().min_w_0().child(selectable(
-                                    ("attention-text", ix),
-                                    notice.text.clone(),
-                                ))),
-                        )
-                        .child(
-                            Button::new(("attention-action", ix))
-                                .label(notice.action)
-                                .small()
-                                .outline()
-                                .cursor_pointer()
-                                .on_click(move |_, _, cx| {
-                                    emit(
-                                        cx,
-                                        match target.clone() {
-                                            Target::Page(page) => AppEvent::Navigate(page),
-                                            Target::Omarchy => AppEvent::OpenOmarchy,
-                                            Target::Settings => AppEvent::OpenSettings,
-                                        },
-                                    )
-                                }),
-                        )
-                        .into_any_element()
-                })
-                .collect();
+                                .child(selectable(("attention-text", ix), notice.text.clone())),
+                        ),
+                )
+                .child(
+                    Button::new(("attention-action", ix))
+                        .label(notice.action)
+                        .small()
+                        .outline()
+                        .tab_stop(false)
+                        .cursor_pointer()
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.open(ix, false, window, cx)
+                            }),
+                        ),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| this.open(ix, false, window, cx)))
+                .into_any_element()
+            })
+            .collect();
+        let list = card::list(
+            "dashboard-attention-list",
+            &self.list,
+            rows,
+            cx,
+            |this| &mut this.list,
+            Self::open,
+        );
         card::frame(
             Head {
                 id: "dashboard-attention",
@@ -460,7 +489,7 @@ impl Render for AttentionCard {
                 note: None,
                 link: None,
             },
-            card::rows(rows, cx),
+            list,
             cx,
         )
     }
@@ -527,6 +556,22 @@ mod tests {
             ]
         );
         assert_eq!(found[0].area, Area::Keybinds);
+    }
+
+    #[test]
+    fn only_an_update_found_is_a_line() {
+        use super::pending_updates;
+        use crate::ui::omarchy_page::updates::UpdateState;
+        let line = vec!["omarchy 4.6.1-1 -> 4.6.2-1".to_string()];
+        assert_eq!(pending_updates(&UpdateState::Available(line.clone())), line);
+        for state in [
+            UpdateState::Checking,
+            UpdateState::UpToDate,
+            UpdateState::Updating,
+            UpdateState::Failed("offline".into()),
+        ] {
+            assert!(pending_updates(&state).is_empty(), "{state:?}");
+        }
     }
 
     #[test]

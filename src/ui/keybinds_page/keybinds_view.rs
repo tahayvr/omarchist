@@ -1066,6 +1066,22 @@ impl KeybindsView {
             }
         });
     }
+
+    /// Shows every bind that matches `query` (the filter goes back to All
+    /// and a keystroke search ends), with the query in the search box; the
+    /// Dashboard's Keybinds rows open the page on their bind through this.
+    pub fn search_for(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chord_search_on {
+            self.toggle_chord_search(window, cx);
+        }
+        self.filter = KeybindFilter::All;
+        let query = query.to_string();
+        self.search.update(cx, |input, cx| {
+            input.set_value(query, window, cx);
+            input.focus(window, cx);
+        });
+        self.rebuild_rows(cx);
+    }
 }
 
 /// The page is centred and never wider than this, so the table's rows stay
