@@ -15,7 +15,7 @@ Everything in Omarchist works from the keyboard. <kbd>Ctrl</kbd> + <kbd>/</kbd> 
 
 | Keys | Action |
 | --- | --- |
-| <kbd>Ctrl</kbd> + <kbd>1</kbd> … <kbd>4</kbd> | Themes, Configuration, Keybinds, Flows |
+| <kbd>Ctrl</kbd> + <kbd>1</kbd> … <kbd>5</kbd> | Themes, Configuration, Keybinds, Flows, Software |
 | <kbd>Ctrl</kbd> + <kbd>,</kbd> | Settings |
 | <kbd>Ctrl</kbd> + <kbd>N</kbd> | Create a new theme |
 | <kbd>Ctrl</kbd> + <kbd>R</kbd> | Reload the current page |
@@ -88,6 +88,17 @@ On the Templates and Catalog pages: <kbd>Escape</kbd> clears the search, then go
 In the step list: <kbd>↑</kbd> / <kbd>↓</kbd>, <kbd>Home</kbd>, and <kbd>End</kbd> move between steps, <kbd>Enter</kbd> edits, <kbd>Shift</kbd> + <kbd>Enter</kbd> runs only that step, <kbd>Space</kbd> turns a step on or off, <kbd>Alt</kbd> + <kbd>↑</kbd> / <kbd>↓</kbd> moves it, <kbd>Ctrl</kbd> + <kbd>D</kbd> duplicates it, <kbd>Delete</kbd> removes it, and <kbd>←</kbd> / <kbd>→</kbd> fold or unfold a block (<kbd>←</kbd> on a step inside a block goes to the block).
 
 In the step dialog: <kbd>↓</kbd> from the search goes to the step types, arrows, <kbd>Home</kbd>, and <kbd>End</kbd> move among them (<kbd>←</kbd> / <kbd>→</kbd> on the group row change the group), <kbd>Enter</kbd> or <kbd>Space</kbd> picks one. In a list of options, <kbd>Enter</kbd> adds another after the current one. On the **Insert** row of variables, <kbd>←</kbd> / <kbd>→</kbd> choose and <kbd>Enter</kbd> or <kbd>Space</kbd> inserts. The icon picker works the same way as the step types. In the run history, <kbd>↑</kbd> / <kbd>↓</kbd>, <kbd>Home</kbd>, and <kbd>End</kbd> move between runs and <kbd>Enter</kbd> or <kbd>Space</kbd> shows a run's steps.
+
+## Software
+
+| Keys | Action |
+| --- | --- |
+| <kbd>Ctrl</kbd> + <kbd>F</kbd>, or <kbd>/</kbd> from the list | Search |
+| <kbd>Alt</kbd> + <kbd>1</kbd> … <kbd>3</kbd> | Show all, what is installed, or what is not |
+| <kbd>↓</kbd> from the search box | Go to the list |
+| <kbd>Escape</kbd> in the search box | Clear the search, then go to the list |
+
+In the list: arrows, <kbd>Home</kbd>, and <kbd>End</kbd> move between entries, and <kbd>Enter</kbd> installs or removes the selected one. See [Software](/software).
 
 ## Dialogs
 
