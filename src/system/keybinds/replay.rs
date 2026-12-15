@@ -2,12 +2,17 @@
 // list, applying Hyprland's semantics: binds on one chord stack (all fire),
 // and `hl.unbind(chord)` removes every bind registered on that chord so far.
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::error::Result;
-use crate::system::omarchy_paths::{omarchy_install_dir, user_hyprland_config_dir};
+use crate::system::omarchy_paths::{
+    omarchy_install_dir, omarchy_state_dir, user_hyprland_config_dir,
+};
 
 use super::chord::Chord;
 use super::scanner::{ScanEvent, run_scan};
+use super::store::overrides_path;
 use super::{BindStatus, Keybind, Origin};
 
 const HYPRLAND_LUA: &str = "hyprland.lua";
@@ -108,13 +113,181 @@ pub fn replay(events: &[ScanEvent], paths: &ScanPaths) -> ScanResult {
     result
 }
 
-/// Scans the user's `~/.config/hypr/hyprland.lua` and replays it.
+/// Scans the user's `~/.config/hypr/hyprland.lua` and replays it. A scan
+/// is a Lua run of the whole config, so the result is kept and handed out
+/// again while none of the files it could have read changed (see
+/// `ScanInputs`) and it is younger than `SCAN_MAX_AGE`.
 pub fn scan_keybinds() -> Result<ScanResult> {
-    let config = user_hyprland_config_dir()
-        .ok_or(crate::error::Error::UnknownDirectory("Hyprland config"))?
-        .join(HYPRLAND_LUA);
-    let events = run_scan(&config)?;
-    Ok(replay(&events, &ScanPaths::from_environment()))
+    let config_dir = user_hyprland_config_dir()
+        .ok_or(crate::error::Error::UnknownDirectory("Hyprland config"))?;
+    let inputs = ScanInputs::from_environment(&config_dir);
+    cached_scan(&SCAN_CACHE, &inputs, SCAN_MAX_AGE, || {
+        let events = run_scan(&config_dir.join(HYPRLAND_LUA))?;
+        Ok(replay(&events, &ScanPaths::from_environment()))
+    })
+}
+
+/// Scans again whatever the kept result says: a reload asked for by the
+/// person, or a save that must show what Hyprland now runs.
+pub fn rescan_keybinds() -> Result<ScanResult> {
+    forget_scan();
+    scan_keybinds()
+}
+
+/// Drops the kept scan, so the next `scan_keybinds` runs Lua.
+fn forget_scan() {
+    *SCAN_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// How long a kept scan is trusted without a rescan even when no file
+/// changed: a config can also depend on what is installed (Omarchy binds
+/// dictation keys only once its program is there).
+const SCAN_MAX_AGE: Duration = Duration::from_secs(300);
+
+static SCAN_CACHE: Mutex<Option<CachedScan>> = Mutex::new(None);
+
+struct CachedScan {
+    /// The stamps of `ScanInputs::files` plus the result's own sources,
+    /// taken before the scan ran.
+    stamps: Vec<FileStamp>,
+    /// Files the result names that the folders do not hold.
+    sources: Vec<PathBuf>,
+    at: Instant,
+    result: ScanResult,
+}
+
+/// Where the files a scan reads can be: the user's Hyprland folder (every
+/// file of theirs it requires and `omarchist.lua`), Omarchy's own
+/// `default/hypr`, Omarchy's toggle state, and `keybinds.json`.
+#[derive(Debug, Clone)]
+struct ScanInputs {
+    dirs: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+}
+
+impl ScanInputs {
+    fn from_environment(config_dir: &Path) -> Self {
+        let mut dirs = vec![
+            config_dir.to_path_buf(),
+            omarchy_install_dir().join("default/hypr"),
+        ];
+        dirs.extend(omarchy_state_dir().map(|d| d.join("toggles")));
+        Self {
+            dirs,
+            files: overrides_path().into_iter().collect(),
+        }
+    }
+
+    /// Every file to stamp: the folders' files (any depth) and the named
+    /// files, plus `extra`, sorted and without repeats.
+    fn watched(&self, extra: &[PathBuf]) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        for dir in &self.dirs {
+            walk(dir, &mut files);
+        }
+        files.extend(self.files.iter().cloned());
+        files.extend(extra.iter().cloned());
+        files.sort();
+        files.dedup();
+        files
+    }
+}
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => walk(&path, out),
+            Ok(_) => out.push(path),
+            Err(_) => {}
+        }
+    }
+}
+
+/// A file as a stat sees it; `None` fields for a file that is not there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    path: PathBuf,
+    meta: Option<(u64, Option<SystemTime>, u64)>,
+}
+
+fn stamps(paths: &[PathBuf]) -> Vec<FileStamp> {
+    use std::os::unix::fs::MetadataExt;
+    paths
+        .iter()
+        .map(|path| FileStamp {
+            path: path.clone(),
+            // Follows links, as `require` and `dofile` do.
+            meta: std::fs::metadata(path)
+                .ok()
+                .map(|m| (m.ino(), m.modified().ok(), m.len())),
+        })
+        .collect()
+}
+
+/// The files `result` says binds came from that `inputs` does not watch.
+fn outside_sources(result: &ScanResult, watched: &[PathBuf]) -> Vec<PathBuf> {
+    let mut sources: Vec<PathBuf> = result
+        .binds
+        .iter()
+        .map(|b| b.source.clone())
+        .filter(|s| !s.as_os_str().is_empty() && watched.binary_search(s).is_err())
+        .collect();
+    sources.sort();
+    sources.dedup();
+    sources
+}
+
+/// `scan`'s result, or the kept one while it is still what a scan would
+/// give. Only a successful scan is kept; the lock is not held while Lua
+/// runs, so callers on other threads are never held up by one another.
+fn cached_scan(
+    cache: &Mutex<Option<CachedScan>>,
+    inputs: &ScanInputs,
+    max_age: Duration,
+    scan: impl FnOnce() -> Result<ScanResult>,
+) -> Result<ScanResult> {
+    let kept = {
+        let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .as_ref()
+            .filter(|kept| kept.at.elapsed() < max_age)
+            .map(|kept| {
+                (
+                    kept.sources.clone(),
+                    kept.stamps.clone(),
+                    kept.result.clone(),
+                )
+            })
+    };
+    if let Some((sources, kept_stamps, result)) = kept
+        && stamps(&inputs.watched(&sources)) == kept_stamps
+    {
+        return Ok(result);
+    }
+
+    // Stamped before the scan: a file saved while Lua runs makes the next
+    // call scan again rather than keep a result that predates it.
+    let at = Instant::now();
+    let before = inputs.watched(&[]);
+    let before_stamps = stamps(&before);
+    let result = scan()?;
+    let sources = outside_sources(&result, &before);
+    let stamps = if sources.is_empty() {
+        before_stamps
+    } else {
+        stamps(&inputs.watched(&sources))
+    };
+    *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedScan {
+        stamps,
+        sources,
+        at,
+        result: result.clone(),
+    });
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -218,6 +391,121 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// A folder of config files, removed when the test ends.
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "omarchist-scan-cache-{name}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("hypr/nested")).unwrap();
+            std::fs::write(dir.join("hypr/hyprland.lua"), "-- config").unwrap();
+            std::fs::write(dir.join("hypr/nested/bindings.lua"), "-- binds").unwrap();
+            std::fs::write(dir.join("keybinds.json"), "{}").unwrap();
+            Self(dir)
+        }
+
+        fn inputs(&self) -> ScanInputs {
+            ScanInputs {
+                dirs: vec![self.0.join("hypr"), self.0.join("missing")],
+                files: vec![self.0.join("keybinds.json")],
+            }
+        }
+
+        /// A scan that counts its runs and says where its one bind came from.
+        fn scan<'a>(
+            &self,
+            runs: &'a std::cell::Cell<u32>,
+            source: PathBuf,
+        ) -> impl FnOnce() -> Result<ScanResult> + 'a {
+            move || {
+                runs.set(runs.get() + 1);
+                let mut result = replay(&[bind(1, "/x.lua", "SUPER + K", "K")], &paths());
+                result.binds[0].source = source;
+                Ok(result)
+            }
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_kept_scan_is_reused_until_a_file_it_could_read_changes() {
+        let fx = Fixture::new("files");
+        let cache = Mutex::new(None);
+        let runs = std::cell::Cell::new(0);
+        let inputs = fx.inputs();
+        let age = Duration::from_secs(60);
+        let source = fx.0.join("hypr/nested/bindings.lua");
+        let scan = |runs| fx.scan(runs, source.clone());
+
+        cached_scan(&cache, &inputs, age, scan(&runs)).unwrap();
+        cached_scan(&cache, &inputs, age, scan(&runs)).unwrap();
+        assert_eq!(runs.get(), 1, "nothing changed: no second scan");
+
+        // A changed file, a new file, a removed file, keybinds.json.
+        std::fs::write(fx.0.join("hypr/nested/bindings.lua"), "-- binds, longer").unwrap();
+        cached_scan(&cache, &inputs, age, scan(&runs)).unwrap();
+        assert_eq!(runs.get(), 2);
+        std::fs::write(fx.0.join("hypr/new.lua"), "").unwrap();
+        cached_scan(&cache, &inputs, age, scan(&runs)).unwrap();
+        assert_eq!(runs.get(), 3);
+        std::fs::remove_file(fx.0.join("hypr/new.lua")).unwrap();
+        cached_scan(&cache, &inputs, age, scan(&runs)).unwrap();
+        assert_eq!(runs.get(), 4);
+        std::fs::write(fx.0.join("keybinds.json"), "{\"overrides\": []}").unwrap();
+        cached_scan(&cache, &inputs, age, scan(&runs)).unwrap();
+        assert_eq!(runs.get(), 5);
+        cached_scan(&cache, &inputs, age, scan(&runs)).unwrap();
+        assert_eq!(runs.get(), 5);
+
+        // Too old, or forgotten.
+        cached_scan(&cache, &inputs, Duration::ZERO, scan(&runs)).unwrap();
+        assert_eq!(runs.get(), 6);
+        *cache.lock().unwrap() = None;
+        cached_scan(&cache, &inputs, age, scan(&runs)).unwrap();
+        assert_eq!(runs.get(), 7);
+    }
+
+    #[test]
+    fn a_source_outside_the_folders_is_watched_too() {
+        let fx = Fixture::new("outside");
+        let outside = fx.0.join("elsewhere.lua");
+        std::fs::write(&outside, "-- binds").unwrap();
+        let cache = Mutex::new(None);
+        let runs = std::cell::Cell::new(0);
+        let inputs = fx.inputs();
+        let age = Duration::from_secs(60);
+
+        let first = cached_scan(&cache, &inputs, age, fx.scan(&runs, outside.clone())).unwrap();
+        let again = cached_scan(&cache, &inputs, age, fx.scan(&runs, outside.clone())).unwrap();
+        assert_eq!(runs.get(), 1);
+        assert_eq!(again.binds, first.binds, "the kept result is handed out");
+        std::fs::write(&outside, "-- binds, changed").unwrap();
+        cached_scan(&cache, &inputs, age, fx.scan(&runs, outside.clone())).unwrap();
+        assert_eq!(runs.get(), 2);
+    }
+
+    #[test]
+    fn a_failed_scan_is_not_kept() {
+        let fx = Fixture::new("failed");
+        let cache = Mutex::new(None);
+        let inputs = fx.inputs();
+        let age = Duration::from_secs(60);
+        let failed = cached_scan(&cache, &inputs, age, || {
+            Err(crate::error::Error::Invalid("no lua".into()))
+        });
+        assert!(failed.is_err());
+        assert!(cache.lock().unwrap().is_none());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 // The Keybinds page: every effective Hyprland keybind (Omarchy defaults,
 // the user's bindings.lua, Omarchist's overrides) in a searchable table.
 //
-// Data flow: `refresh` scans the config on a background thread
+// Data flow: `load` scans the config on a background thread
 // (`scan_keybinds`) and loads `keybinds.json`; `rebuild_index` combines the
 // two with conflict detection into a `RowIndex` once, and `rebuild_rows`
 // (every keystroke) filters and searches that index and hands the rows to
@@ -25,7 +25,7 @@ use crate::system::config::hypr_setup::HOOK_RESTORED_MESSAGE;
 use crate::system::hyprland_config::manager;
 use crate::system::keybinds::chord::{Chord, ModMask};
 use crate::system::keybinds::overrides::{KeybindOverrides, Override, restore_specs};
-use crate::system::keybinds::replay::{ScanResult, scan_keybinds};
+use crate::system::keybinds::replay::{ScanResult, rescan_keybinds, scan_keybinds};
 use crate::system::keybinds::store::{load_overrides, save_overrides};
 use crate::system::keybinds::{BindIdentity, Keybind, Origin};
 use crate::ui::focus;
@@ -112,8 +112,8 @@ pub struct KeybindsView {
     error: Option<String>,
     /// The overrides file failed to parse: nothing may be saved over it.
     overrides_broken: bool,
-    /// A refresh asked for while one was running.
-    refresh_pending: bool,
+    /// A load asked for while one was running; `true` when it must rescan.
+    refresh_pending: Option<bool>,
     /// Every row the scan and the overrides give, built when either changes.
     index: RowIndex,
     dialog: Option<(Entity<KeybindDialog>, Subscription)>,
@@ -198,7 +198,7 @@ impl KeybindsView {
             loading: false,
             error: None,
             overrides_broken: false,
-            refresh_pending: false,
+            refresh_pending: None,
             index: RowIndex::default(),
             dialog: None,
             pending_reselect: None,
@@ -206,7 +206,7 @@ impl KeybindsView {
             _subscriptions: subscriptions,
             sidebar_collapsed: true,
         };
-        view.refresh(window, cx);
+        view.visit(window, cx);
         view
     }
 
@@ -215,11 +215,24 @@ impl KeybindsView {
         self.search.update(cx, |input, cx| input.focus(window, cx));
     }
 
-    /// Rescans the Hyprland config and reloads the overrides file.
+    /// Rescans the Hyprland config and reloads the overrides file: the
+    /// reload button, Ctrl+R, and the read-back after a save.
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load(true, window, cx);
+    }
+
+    /// Reads the keybinds again on a visit. The Flows page saves keybinds
+    /// too and bindings.lua may have been edited, but the scan is kept
+    /// while none of the files it reads changed, so a visit seldom runs Lua.
+    pub fn visit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load(false, window, cx);
+    }
+
+    /// Loads the scan (`fresh`: never the kept one) and the overrides.
+    fn load(&mut self, fresh: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.loading {
             // A save landed during the scan; scan again when it is done.
-            self.refresh_pending = true;
+            self.refresh_pending = Some(self.refresh_pending.unwrap_or(false) || fresh);
             return;
         }
         self.loading = true;
@@ -232,7 +245,14 @@ impl KeybindsView {
         cx.spawn_in(window, async move |this, cx| {
             let scanned = cx
                 .background_executor()
-                .spawn(async { (scan_keybinds(), load_overrides()) })
+                .spawn(async move {
+                    let scan = if fresh {
+                        rescan_keybinds()
+                    } else {
+                        scan_keybinds()
+                    };
+                    (scan, load_overrides())
+                })
                 .await;
             this.update_in(cx, |this, window, cx| this.apply_scan(scanned, window, cx))
                 .ok();
@@ -284,8 +304,8 @@ impl KeybindsView {
         if std::mem::take(&mut self.add_when_loaded) {
             self.open_add(window, cx);
         }
-        if std::mem::take(&mut self.refresh_pending) {
-            self.refresh(window, cx);
+        if let Some(fresh) = self.refresh_pending.take() {
+            self.load(fresh, window, cx);
         }
     }
 

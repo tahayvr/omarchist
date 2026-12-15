@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::error::{Error, Result};
 
@@ -121,22 +121,24 @@ fn run_lua(hyprland_lua: &Path) -> Result<ScanOutput> {
         })
     });
 
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() < SCAN_TIMEOUT => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(Error::Invalid(
-                    "Keybind scan timed out: your hyprland.lua did not finish evaluating"
-                        .to_string(),
-                ));
-            }
-            Err(e) => return Err(Error::io("Failed to wait for the lua interpreter", e)),
+    // Wait on a helper thread, so the scan ends the moment lua exits rather
+    // than at the next tick of a polling loop, and the timeout still holds.
+    let pid = child.id();
+    let (exited, exit) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = exited.send(child.wait());
+    });
+    match exit.recv_timeout(SCAN_TIMEOUT) {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => return Err(Error::io("Failed to wait for the lua interpreter", e)),
+        Err(_) => {
+            // The waiting thread reaps it once it is killed.
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+            return Err(Error::Invalid(
+                "Keybind scan timed out: your hyprland.lua did not finish evaluating".to_string(),
+            ));
         }
     }
 
