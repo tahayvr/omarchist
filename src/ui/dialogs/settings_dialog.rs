@@ -27,7 +27,6 @@ use crate::system::flows::service;
 use crate::system::logging;
 use crate::system::ui_theme_watcher;
 use crate::ui::app_events::{AppEvent, emit};
-use crate::ui::config_page::pages::items;
 use crate::ui::dashboard_page::quick_card;
 use crate::ui::explain::{explain, explained_label};
 use crate::ui::focus::{self, FocusSection, FocusableSwitch};
@@ -123,7 +122,11 @@ impl Row {
 
     fn item(self) -> Option<&'static crate::ui::config_page::pages::ItemDef> {
         match self {
-            Row::QuickSetting(id) => items().find(|item| item.id == id),
+            // A quick setting row is only ever made from the eligible ones.
+            Row::QuickSetting(id) => quick_card::eligible()
+                .iter()
+                .find(|item| item.id == id)
+                .copied(),
             _ => None,
         }
     }
@@ -212,7 +215,7 @@ impl Group {
                 .map(Row::DashboardCard)
                 .collect(),
             Rows::QuickSettings => quick_card::eligible()
-                .into_iter()
+                .iter()
                 .map(|item| Row::QuickSetting(item.id))
                 .collect(),
         }
@@ -811,7 +814,7 @@ impl SettingsPanel {
             .justify_between()
             .py_2()
             .child(div().flex_1().min_w_0().child(explain(
-                SharedString::from(format!("{}-desc", row.id())),
+                "desc",
                 explained_label(row.label(), cx),
                 row.description(),
             )))
@@ -887,12 +890,16 @@ impl SettingsPanel {
             .iter()
             .enumerate()
             .map(|(ix, page)| {
-                let hits = page
-                    .groups
-                    .iter()
-                    .flat_map(|g| g.rows(&self.settings))
-                    .filter(|row| row_matches(*row, query))
-                    .count();
+                // Counted only while searching, the one time it is shown.
+                let hits = if searching {
+                    page.groups
+                        .iter()
+                        .flat_map(|g| g.rows(&self.settings))
+                        .filter(|row| row_matches(*row, query))
+                        .count()
+                } else {
+                    0
+                };
                 let current = !searching && self.page == ix;
                 let icon = palette::icon(page.icon).text_color(page.area.accent(cx));
                 let mut item = SidebarMenuItem::new(page.title)

@@ -21,7 +21,7 @@ use gpui_kit::TestSupportExt;
 use serde_json::Value;
 
 use super::shell_nav::*;
-use super::{BAR_SECTION_CONTEXT, ShellData, ShellView, placeholder, reload, submit};
+use super::{BAR_SECTION_CONTEXT, RowColors, ShellData, ShellView, placeholder, reload, submit};
 use crate::system::omarchy_settings::same_value;
 use crate::system::shell_config::{
     self, Layout, Manifest, Section, SettingDef, SettingKind, Spot, WidgetMeta, fits, setting_value,
@@ -618,19 +618,15 @@ impl BarLayoutView {
 
     // ── sections ─────────────────────────────────────────────────────
 
-    fn render_add(&self, section: Section, cx: &mut Context<Self>) -> AnyElement {
-        let addable: Vec<(String, String)> = self
-            .data
-            .state
-            .as_ref()
-            .map(|s| {
-                s.addable()
-                    .into_iter()
-                    .filter(|m| fits(&m.id, section))
-                    .map(|m| (m.id.clone(), m.title().to_string()))
-                    .collect()
-            })
-            .unwrap_or_default();
+    /// The Add button of a section; `addable` is every widget the bar can
+    /// take now (`ShellState::addable`), worked out once a frame, and the
+    /// menu keeps those that fit `section` when it opens.
+    fn render_add(
+        &self,
+        section: Section,
+        addable: &Rc<Vec<(String, String)>>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let view = cx.entity();
         let button = Button::new(("bar-add", section_ix(section)))
             .icon(Icon::new(Icon::empty()).path("icons/plus.svg"))
@@ -638,16 +634,18 @@ impl BarLayoutView {
             .ghost()
             .xsmall()
             .cursor_pointer();
-        if addable.is_empty() {
+        if !addable.iter().any(|(id, _)| fits(id, section)) {
             return button
                 .disabled(true)
                 .tooltip("Every widget is on the bar")
                 .into_any_element();
         }
+        let addable = addable.clone();
         button
             .dropdown_menu(move |menu, _, _| {
                 let menu = menu.scrollable(true).max_h(px(400.));
-                addable.iter().fold(menu, |menu, (id, title)| {
+                let fitting = addable.iter().filter(|(id, _)| fits(id, section));
+                fitting.fold(menu, |menu, (id, title)| {
                     let view = view.clone();
                     let id = id.clone();
                     menu.item(
@@ -672,7 +670,7 @@ impl BarLayoutView {
         focused: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme().clone();
+        let theme = RowColors::of(cx);
         let placed = &layout.section(at.section)[at.index];
         let selected = self.selected == Some(at);
         let manifest = self.manifest(&placed.id);
@@ -770,10 +768,11 @@ impl BarLayoutView {
         &self,
         section: Section,
         layout: &Layout,
+        addable: &Rc<Vec<(String, String)>>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme().clone();
+        let theme = RowColors::of(cx);
         let ix = section_ix(section);
         let focused = self.sections[ix].is_focused(window);
         let rows: Vec<AnyElement> = (0..layout.section(section).len())
@@ -789,7 +788,7 @@ impl BarLayoutView {
                     .justify_between()
                     .gap_2()
                     .child(heading::section(section.label(), cx))
-                    .child(self.render_add(section, cx)),
+                    .child(self.render_add(section, addable, cx)),
             )
             .child(
                 v_flex()
@@ -867,12 +866,20 @@ impl Render for BarLayoutView {
                 self.sync_form(window, cx);
             }
         }
-        let Some(layout) = self.layout().cloned() else {
+        let Some(state) = self.data.state.as_ref() else {
             return div().into_any_element();
         };
+        let addable: Rc<Vec<(String, String)>> = Rc::new(
+            state
+                .addable()
+                .into_iter()
+                .map(|m| (m.id.clone(), m.title().to_string()))
+                .collect(),
+        );
+        let layout = &state.layout;
         let sections: Vec<AnyElement> = Section::ALL
             .into_iter()
-            .map(|section| self.render_section(section, &layout, window, cx))
+            .map(|section| self.render_section(section, layout, &addable, window, cx))
             .collect();
         v_flex()
             .id("bar-layout")

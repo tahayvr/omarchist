@@ -9,7 +9,7 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::{
-    ActiveTheme, Disableable as _, Icon, Sizable, WindowExt,
+    Disableable as _, Icon, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     h_flex,
     input::{Input, InputState},
@@ -21,7 +21,7 @@ use gpui_component::{
 use gpui_kit::TestSupportExt;
 
 use super::shell_nav::*;
-use super::{PLUGINS_CONTEXT, ShellData, ShellView, placeholder, reload, submit};
+use super::{PLUGINS_CONTEXT, RowColors, ShellData, ShellView, placeholder, reload, submit};
 use crate::system::omarchy_settings::{launch_in_terminal, wait_for_terminal_to_close};
 use crate::system::shell_config::{self, OMARCHIST_WIDGET, PluginInfo};
 use crate::ui::dialogs::confirm_dialog::{ConfirmDialog, open_confirm_dialog};
@@ -276,7 +276,7 @@ impl PluginListView {
         focused: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme().clone();
+        let theme = RowColors::of(cx);
         let selected = index == self.cursor;
         let manifest = &plugin.manifest;
         let is_bar = manifest.is("bar");
@@ -393,10 +393,10 @@ impl Render for PluginListView {
         if let Some(placeholder) = placeholder("plugin-list", &self.data, "the plugins", cx) {
             return placeholder;
         }
-        let theme = cx.theme().clone();
+        let theme = RowColors::of(cx);
         let focused = self.focus.is_focused(window);
-        let plugins = self.plugins().to_vec();
-        let rows: Vec<AnyElement> = plugins
+        let rows: Vec<AnyElement> = self
+            .plugins()
             .iter()
             .enumerate()
             .map(|(index, plugin)| self.render_row(index, plugin, focused, cx))

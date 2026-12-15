@@ -13,6 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use gpui::*;
@@ -22,7 +23,7 @@ use gpui_component::{
     group_box::{GroupBox, GroupBoxVariant, GroupBoxVariants},
     h_flex,
     input::{InputEvent, InputState, NumberInput},
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::{DropdownMenu, PopupMenu, PopupMenuItem},
     scroll::ScrollableElement as _,
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     sidebar::{SidebarItem, SidebarMenuItem},
@@ -46,8 +47,13 @@ use crate::ui::explain::{explain, explained_label};
 use crate::ui::focus::{self, FocusSection, FocusableSwitch};
 use crate::ui::heading;
 use crate::ui::palette::{self, Area};
-use crate::ui::text::selectable;
+use crate::ui::text::{folds, selectable};
 use crate::ui::toolbar;
+
+/// Shown above the page when no compositor answers `hyprctl`.
+const NO_COMPOSITOR: &str = "Hyprland is not running (or hyprctl is missing), so its settings \
+                             cannot be read or changed here";
+
 /// A dynamic dropdown with more choices than this is a searchable select.
 const LONG_LIST: usize = 40;
 
@@ -60,6 +66,22 @@ pub mod config_nav {
         config_nav,
         [Prev, Next, First, Last, Activate, Back, FocusSearch]
     );
+}
+
+/// Every item's label and description folded for search (`folds`), once:
+/// the search runs over every item of every page on each keystroke and
+/// each frame while a query is typed.
+fn folded_text(item: &ItemDef) -> &'static (String, String) {
+    static FOLDED: OnceLock<HashMap<&'static str, (String, String)>> = OnceLock::new();
+    static EMPTY: (String, String) = (String::new(), String::new());
+    FOLDED
+        .get_or_init(|| {
+            items()
+                .map(|item| (item.id, (folds(item.label), folds(item.description))))
+                .collect()
+        })
+        .get(item.id)
+        .unwrap_or(&EMPTY)
 }
 
 /// The shortest text that reads back as the same number, so a value such
@@ -287,7 +309,9 @@ struct Live {
 #[derive(Default)]
 struct OmarchyState {
     values: HashMap<&'static str, Value>,
-    choices: HashMap<&'static str, Vec<Choice>>,
+    /// Shared with the dropdown's menu, which reads them only when it
+    /// opens rather than on every frame.
+    choices: HashMap<&'static str, Rc<Vec<Choice>>>,
     hidden: HashSet<&'static str>,
     loaded: HashSet<usize>,
     loading: HashSet<usize>,
@@ -301,6 +325,13 @@ struct OmarchyState {
     pending: HashSet<&'static str>,
     /// Items being written: a read meanwhile could show the old value.
     writing: HashSet<&'static str>,
+}
+
+/// Where a string dropdown's choices come from.
+enum DropdownChoices {
+    Fixed(&'static [(&'static str, &'static str)]),
+    /// Read from Omarchy at run time; `reads_as` marks the current one.
+    Found(Rc<Vec<Choice>>),
 }
 
 #[derive(Clone, Debug)]
@@ -388,52 +419,18 @@ pub struct ConfigView {
 
 impl ConfigView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // The settings themselves are read in the background (below), so
-        // the page appears at once; until they land the controls are
-        // disabled like an unavailable compositor's.
-        let compositor = HyprlandConfigManager::compositor_reachable();
+        // The settings themselves are read in the background (below), as is
+        // whether a compositor answers, so the page appears at once; until
+        // they land the controls are disabled like an unavailable
+        // compositor's.
         let config_manager = HyprlandConfigManager::unavailable();
-        let error = (!compositor).then(|| {
-            "Hyprland is not running (or hyprctl is missing), so its settings cannot \
-             be read or changed here"
-                .to_string()
-        });
         let hyprland_unavailable = true;
 
-        let catalog = crate::system::hyprland_config::keyboard::load_keyboard_catalog();
-        let mut layout_items: Vec<KeyboardLayoutItem> = match catalog {
-            Ok(c) => c
-                .layouts
-                .into_iter()
-                .map(|l| KeyboardLayoutItem {
-                    value: l.name.clone().into(),
-                    label: l.description.clone().into(),
-                })
-                .collect(),
-            Err(e) => {
-                log::error!("Failed to load keyboard catalog: {}", e);
-                vec![KeyboardLayoutItem {
-                    value: "us".into(),
-                    label: "English (US)".into(),
-                }]
-            }
-        };
-        layout_items.sort_by(|a, b| a.label.cmp(&b.label));
-
-        // vconsole's layout is read with the page; until then the select
-        // shows Hyprland's live value.
-        let current_kb = config_manager
-            .value(KEYBOARD_LAYOUT_PATH)
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_default();
-        let initial_index = layout_items
-            .iter()
-            .position(|item| item.value.as_ref() == current_kb.as_str())
-            .map(|i| IndexPath::default().row(i));
-
-        let delegate = SearchableVec::new(layout_items);
-        let keyboard_layout_select =
-            cx.new(|cx| SelectState::new(delegate, initial_index, window, cx).searchable(true));
+        // The layouts come from xkb's rules file, read in the background;
+        // the select is filled when they land (`load_keyboard_layouts`).
+        let keyboard_layout_select = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(Vec::new()), None, window, cx).searchable(true)
+        });
 
         let mut subscriptions = vec![cx.subscribe_in(
             &keyboard_layout_select,
@@ -476,12 +473,12 @@ impl ConfigView {
             content_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             nav_scroll: ScrollHandle::new(),
-            error,
+            error: None,
             hook_restored: false,
             inputs_stale: false,
             stale_after_terminal: false,
             hyprland_unavailable,
-            hyprland_loading: compositor,
+            hyprland_loading: true,
             config_errors: None,
             may_watch: false,
             live: None,
@@ -502,9 +499,8 @@ impl ConfigView {
             }
         });
         this._subscriptions.push(activation);
-        if compositor {
-            this.load_hyprland(cx);
-        }
+        this.load_hyprland(cx);
+        this.load_keyboard_layouts(window, cx);
 
         for item in items() {
             let (min, max, step) = match item.field {
@@ -619,19 +615,10 @@ impl ConfigView {
 
     /// Re-reads the saved configuration from disk and refreshes the fields.
     pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if HyprlandConfigManager::compositor_reachable() {
-            self.error = None;
-            self.hyprland_loading = true;
-            self.load_hyprland(cx);
-        } else {
-            *self.config_manager.borrow_mut() = HyprlandConfigManager::unavailable();
-            self.hyprland_unavailable = true;
-            self.error = Some(
-                "Hyprland is not running (or hyprctl is missing), so its settings cannot \
-                 be read or changed here"
-                    .to_string(),
-            );
-        }
+        // The load asks whether a compositor answers, off the UI thread.
+        self.error = None;
+        self.hyprland_loading = true;
+        self.load_hyprland(cx);
         cx.notify();
         let read: Vec<usize> = self.omarchy.loaded.iter().copied().collect();
         self.omarchy.stale.extend(read);
@@ -804,24 +791,72 @@ impl ConfigView {
 
     /// The first read of the Hyprland settings, off the UI thread; a failure
     /// leaves the Hyprland controls disabled with the reason.
+    /// Whether a compositor answers is asked there too (`hyprctl` blocks).
     fn load_hyprland(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let loaded = cx
-                .background_spawn(async { HyprlandConfigManager::load() })
+                .background_spawn(async {
+                    HyprlandConfigManager::compositor_reachable().then(HyprlandConfigManager::load)
+                })
                 .await;
             this.update(cx, |this, cx| {
                 this.hyprland_loading = false;
                 match loaded {
-                    Ok(manager) => {
+                    Some(Ok(manager)) => {
                         *this.config_manager.borrow_mut() = manager;
                         this.hyprland_unavailable = false;
                         this.inputs_stale = true;
                     }
-                    Err(e) => {
+                    Some(Err(e)) => {
                         this.error = Some(format!("Hyprland settings could not be loaded: {e}"));
+                    }
+                    None => {
+                        *this.config_manager.borrow_mut() = HyprlandConfigManager::unavailable();
+                        this.hyprland_unavailable = true;
+                        this.error = Some(NO_COMPOSITOR.to_string());
                     }
                 }
                 cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Fills the keyboard layout select from xkb's rules file, off the UI
+    /// thread, selecting the layout shown now.
+    fn load_keyboard_layouts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let layout_items = cx
+                .background_spawn(async {
+                    let catalog = crate::system::hyprland_config::keyboard::load_keyboard_catalog();
+                    let mut layout_items: Vec<KeyboardLayoutItem> = match catalog {
+                        Ok(c) => c
+                            .layouts
+                            .into_iter()
+                            .map(|l| KeyboardLayoutItem {
+                                value: l.name.into(),
+                                label: l.description.into(),
+                            })
+                            .collect(),
+                        Err(e) => {
+                            log::error!("Failed to load keyboard catalog: {}", e);
+                            vec![KeyboardLayoutItem {
+                                value: "us".into(),
+                                label: "English (US)".into(),
+                            }]
+                        }
+                    };
+                    layout_items.sort_by(|a, b| a.label.cmp(&b.label));
+                    layout_items
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                let current = this.current_layout();
+                this.keyboard_layout_select.update(cx, |select, cx| {
+                    select.set_items(SearchableVec::new(layout_items), window, cx);
+                    select.set_selected_value(&current, window, cx);
+                });
             })
             .ok();
         })
@@ -987,14 +1022,26 @@ impl ConfigView {
                 if input.read(cx).focus_handle(cx).is_focused(window) {
                     continue;
                 }
-                let value = self.number_at(item);
-                input.update(cx, |input, cx| {
-                    input.set_value(format_number(value), window, cx);
-                });
+                // Only the fields whose value moved: a reload changes a few
+                // of them, and setting a field's text re-lays it out.
+                let text = format_number(self.number_at(item));
+                if input.read(cx).value() != text {
+                    input.update(cx, |input, cx| input.set_value(text, window, cx));
+                }
             }
         }
-        let layout: SharedString = self
-            .omarchy
+        let layout = self.current_layout();
+        self.keyboard_layout_select.update(cx, |select, cx| {
+            if select.selected_value() != Some(&layout) {
+                select.set_selected_value(&layout, window, cx);
+            }
+        });
+    }
+
+    /// The keyboard layout to select: vconsole's once its page was read,
+    /// until then Hyprland's live value.
+    fn current_layout(&self) -> SharedString {
+        self.omarchy
             .values
             .get("kb-layout")
             .and_then(|v| v.as_str().map(str::to_string))
@@ -1005,10 +1052,7 @@ impl ConfigView {
                     .and_then(|v| v.as_str().map(str::to_string))
             })
             .unwrap_or_default()
-            .into();
-        self.keyboard_layout_select.update(cx, |select, cx| {
-            select.set_selected_value(&layout, window, cx);
-        });
+            .into()
     }
 
     /// Runs an action item's command: in the floating terminal, or in the
@@ -1156,7 +1200,7 @@ impl ConfigView {
             if choices.len() > LONG_LIST {
                 self.ensure_long_select(id, &choices, window, cx);
             }
-            self.omarchy.choices.insert(id, choices);
+            self.omarchy.choices.insert(id, Rc::new(choices));
         }
         // Number inputs were created before the values were known.
         let ids: Vec<&'static str> = page(load.page)
@@ -1380,12 +1424,7 @@ impl ConfigView {
         }
         pages()
             .enumerate()
-            .filter(|(_, page)| {
-                page.groups
-                    .iter()
-                    .flat_map(|g| g.items)
-                    .any(|item| Self::item_matches(item, &query))
-            })
+            .filter(|(_, page)| Self::page_matches(page, &query))
             .map(|(ix, _)| ix)
             .collect()
     }
@@ -1535,12 +1574,7 @@ impl ConfigView {
         }
         let matching: Vec<usize> = pages()
             .enumerate()
-            .filter(|(_, page)| {
-                page.groups
-                    .iter()
-                    .flat_map(|g| g.items)
-                    .any(|item| Self::item_matches(item, &query))
-            })
+            .filter(|(_, page)| Self::page_matches(page, &query))
             .map(|(ix, _)| ix)
             .collect();
         for ix in matching {
@@ -1584,14 +1618,26 @@ impl ConfigView {
         child
     }
 
+    /// The search text folded once (`folds`), ready for `item_matches`.
     fn query(&self, cx: &App) -> String {
-        self.search.read(cx).value().trim().to_lowercase()
+        folds(self.search.read(cx).value().trim())
     }
 
+    /// Whether `item` matches a query already folded by `query`.
     fn item_matches(item: &ItemDef, query: &str) -> bool {
-        query.is_empty()
-            || crate::ui::text::folds(item.label).contains(&crate::ui::text::folds(query))
-            || crate::ui::text::folds(item.description).contains(&crate::ui::text::folds(query))
+        if query.is_empty() {
+            return true;
+        }
+        let (label, description) = folded_text(item);
+        label.contains(query) || description.contains(query)
+    }
+
+    /// Whether any item of `page` matches a folded query.
+    fn page_matches(page: &PageDef, query: &str) -> bool {
+        page.groups
+            .iter()
+            .flat_map(|g| g.items)
+            .any(|item| Self::item_matches(item, query))
     }
 
     // ── rendering ────────────────────────────────────────────────────
@@ -1673,11 +1719,14 @@ impl ConfigView {
             .children(children)
     }
 
+    /// A string setting's button and menu. The menu's rows are built when
+    /// it opens, from `choices` as they are then, not on every frame.
     fn render_dropdown_button(
         &self,
         item: &'static ItemDef,
         label: String,
-        choices: Vec<(String, String, bool)>,
+        current: String,
+        choices: DropdownChoices,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = cx.entity();
@@ -1693,12 +1742,12 @@ impl ConfigView {
                 // Long lists (every monospace font) scroll instead of
                 // running off the window.
                 let menu = menu.scrollable(true).max_h(px(400.));
-                choices.iter().fold(menu, |menu, (value, label, checked)| {
+                let entry = |menu: PopupMenu, value: &str, label: &str, checked: bool| {
                     let view = view.clone();
-                    let value = value.clone();
+                    let value = value.to_string();
                     menu.item(
-                        PopupMenuItem::new(SharedString::from(label.clone()))
-                            .checked(*checked)
+                        PopupMenuItem::new(SharedString::from(label.to_string()))
+                            .checked(checked)
                             .on_click(move |_, _, cx| {
                                 let value = value.clone();
                                 view.update(cx, |this, cx| {
@@ -1706,13 +1755,28 @@ impl ConfigView {
                                 });
                             }),
                     )
-                })
+                };
+                match &choices {
+                    DropdownChoices::Fixed(options) => {
+                        options.iter().fold(menu, |menu, (value, label)| {
+                            entry(menu, value, label, *value == current)
+                        })
+                    }
+                    DropdownChoices::Found(found) => {
+                        found.iter().filter(|c| c.available).fold(menu, |menu, c| {
+                            entry(menu, &c.value, &c.label, c.reads_as == current)
+                        })
+                    }
+                }
             })
             .into_any_element()
     }
 
     fn render_item(&self, item: &'static ItemDef, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let (success, muted, danger) = {
+            let theme = cx.theme();
+            (theme.success, theme.muted_foreground, theme.danger)
+        };
         // An Omarchy toggle that overrides this setting is on.
         let disabled = item
             .disabled_by
@@ -1753,11 +1817,8 @@ impl ConfigView {
                     .find(|(value, _)| *value == current)
                     .map(|(_, label)| label.to_string())
                     .unwrap_or_else(|| current.clone());
-                let choices = options
-                    .iter()
-                    .map(|(value, label)| (value.to_string(), label.to_string(), *value == current))
-                    .collect();
-                self.render_dropdown_button(item, label, choices, cx)
+                let choices = DropdownChoices::Fixed(options);
+                self.render_dropdown_button(item, label, current, choices, cx)
             }
             FieldDef::DynamicDropdown { .. } if self.long_selects.contains_key(item.id) => {
                 let select = &self.long_selects[item.id];
@@ -1786,15 +1847,8 @@ impl ConfigView {
                             current.clone()
                         }
                     });
-                let choices = choices
-                    .into_iter()
-                    .filter(|c| c.available)
-                    .map(|c| {
-                        let checked = c.reads_as == current;
-                        (c.value, c.label, checked)
-                    })
-                    .collect();
-                self.render_dropdown_button(item, label, choices, cx)
+                let choices = DropdownChoices::Found(choices);
+                self.render_dropdown_button(item, label, current, choices, cx)
             }
             FieldDef::Choice { options } => {
                 let current = self
@@ -1872,11 +1926,7 @@ impl ConfigView {
                     .child(
                         div()
                             .text_sm()
-                            .text_color(if on {
-                                theme.success
-                            } else {
-                                theme.muted_foreground
-                            })
+                            .text_color(if on { success } else { muted })
                             .child(if on { "Set up" } else { "Not set up" }),
                     )
                     .child(
@@ -1905,7 +1955,7 @@ impl ConfigView {
                     .baseline_value(path)
                     .map(|v| display_value(&v, &item.field))
                     .unwrap_or_default();
-                Button::new(ElementId::Name(format!("reset-{}", item.id).into()))
+                Button::new("reset")
                     .icon(Icon::new(Icon::empty()).path("icons/rotate-ccw.svg"))
                     .ghost()
                     .small()
@@ -1925,8 +1975,10 @@ impl ConfigView {
         });
         let error = self.omarchy.errors.get(item.id).cloned();
 
+        // Ids are scoped by their parents, so the row's own (item ids are
+        // unique) keeps the plain ones inside it apart from other rows'.
         v_flex()
-            .id(ElementId::Name(format!("config-item-{}", item.id).into()))
+            .id(item.id)
             .w_full()
             .py_2()
             .gap_1()
@@ -1937,7 +1989,7 @@ impl ConfigView {
                     .items_center()
                     .justify_between()
                     .child(div().flex_1().min_w_0().child(explain(
-                        SharedString::from(format!("desc-{}", item.id)),
+                        "desc",
                         explained_label(item.label, cx),
                         item.description,
                     )))
@@ -1953,13 +2005,13 @@ impl ConfigView {
             .children(error.map(|message| {
                 div()
                     .text_xs()
-                    .text_color(theme.danger)
+                    .text_color(danger)
                     .child(selectable("error", message))
             }))
             .children(self.omarchy.pending.contains(item.id).then(|| {
                 div()
                     .text_xs()
-                    .text_color(theme.muted_foreground)
+                    .text_color(muted)
                     .child("Running in the terminal…")
             }))
     }
@@ -1973,7 +2025,7 @@ impl ConfigView {
             ShellControl::Plugins => self.plugin_list.clone().into(),
         };
         div()
-            .id(ElementId::Name(format!("config-item-{}", item.id).into()))
+            .id(item.id)
             .w_full()
             .py_2()
             .child(view)
@@ -2006,17 +2058,14 @@ impl ConfigView {
             return None;
         }
         Some(
-            FocusSection::new(
-                ElementId::Name(format!("config-group-{page_ix}-{}", group.title).into()),
-                &self.scroll,
-            )
-            .child(
-                GroupBox::new()
-                    .with_variant(GroupBoxVariant::Outline)
-                    .title(heading::section(group.title, cx))
-                    .children(items),
-            )
-            .into_any_element(),
+            FocusSection::new((group.title, page_ix), &self.scroll)
+                .child(
+                    GroupBox::new()
+                        .with_variant(GroupBoxVariant::Outline)
+                        .title(heading::section(group.title, cx))
+                        .children(items),
+                )
+                .into_any_element(),
         )
     }
 
@@ -2075,12 +2124,7 @@ impl ConfigView {
         for (page_ix, page) in shown {
             // While searching, only a page with a matching item is worth a
             // "Reading…" placeholder; the others are simply not shown.
-            let has_match = query.is_empty()
-                || page
-                    .groups
-                    .iter()
-                    .flat_map(|g| g.items)
-                    .any(|item| Self::item_matches(item, &query));
+            let has_match = Self::page_matches(page, &query);
             let loading = has_match
                 && match page.group {
                     PageGroup::Omarchy => !self.omarchy.loaded.contains(&page_ix),

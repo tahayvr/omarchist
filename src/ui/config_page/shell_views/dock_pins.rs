@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::{
-    ActiveTheme, Disableable as _, Icon, IndexPath, Sizable, WindowExt,
+    Disableable as _, Icon, IndexPath, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     h_flex,
     select::{SearchableVec, Select, SelectState},
@@ -15,7 +15,7 @@ use gpui_component::{
 use gpui_kit::TestSupportExt;
 
 use super::shell_nav::*;
-use super::{DOCK_PINS_CONTEXT, ShellData, ShellView, placeholder, reload, submit};
+use super::{DOCK_PINS_CONTEXT, RowColors, ShellData, ShellView, placeholder, reload, submit};
 use crate::system::apps::{DesktopApp, installed_apps};
 use crate::system::shell_config;
 use crate::ui::focus;
@@ -84,11 +84,11 @@ impl DockPinsView {
         reload(self, window, cx);
     }
 
-    fn pinned(&self) -> Vec<String> {
+    fn pinned(&self) -> &[String] {
         self.data
             .state
             .as_ref()
-            .map(|s| s.pinned.clone())
+            .map(|s| s.pinned.as_slice())
             .unwrap_or_default()
     }
 
@@ -112,7 +112,7 @@ impl DockPinsView {
     }
 
     fn reorder(&mut self, index: usize, down: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(next) = shell_config::reorder_pinned(&self.pinned(), index, down) else {
+        let Some(next) = shell_config::reorder_pinned(self.pinned(), index, down) else {
             return;
         };
         match shell_config::set_pinned(&next) {
@@ -126,7 +126,7 @@ impl DockPinsView {
     }
 
     fn unpin(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let mut pinned = self.pinned();
+        let mut pinned = self.pinned().to_vec();
         if index >= pinned.len() {
             return;
         }
@@ -143,7 +143,7 @@ impl DockPinsView {
     }
 
     fn pin(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let mut pinned = self.pinned();
+        let mut pinned = self.pinned().to_vec();
         if pinned.contains(&id) {
             notify::warning(window, "That app is pinned already", cx);
             return;
@@ -246,7 +246,7 @@ impl DockPinsView {
         focused: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme().clone();
+        let theme = RowColors::of(cx);
         let selected = index == self.cursor;
         let app = self.app(id);
         let name = app
@@ -338,7 +338,7 @@ impl Render for DockPinsView {
         if let Some(placeholder) = placeholder("dock-pins", &self.data, "the dock", cx) {
             return placeholder;
         }
-        let theme = cx.theme().clone();
+        let theme = RowColors::of(cx);
         let pinned = self.pinned();
         let focused = self.focus.is_focused(window);
         let rows: Vec<AnyElement> = pinned
