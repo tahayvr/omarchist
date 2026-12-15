@@ -225,11 +225,7 @@ impl LookCard {
         }
     }
 
-    fn read(
-        &mut self,
-        known: Option<Inputs>,
-        cx: &mut Context<Self>,
-    ) {
+    fn read(&mut self, known: Option<Inputs>, cx: &mut Context<Self>) {
         if self.reading {
             return;
         }
