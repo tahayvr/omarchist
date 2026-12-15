@@ -191,6 +191,10 @@ pub struct FlowEditPage {
     automation_dialog: Option<(Entity<AutomationDialog>, Subscription)>,
     /// Whether the background service that runs automations is on.
     service_on: bool,
+    /// A file manager with a Scripts menu is installed, found off the UI
+    /// thread with the rest of the context (a search of every PATH folder
+    /// that `render` used to make on every frame).
+    files_menu: bool,
     /// The service is being turned on.
     service_pending: bool,
     keybind_dialog: Option<(Entity<KeybindDialog>, Subscription)>,
@@ -332,6 +336,7 @@ impl FlowEditPage {
             step_dialog: None,
             automation_dialog: None,
             service_on: false,
+            files_menu: false,
             service_pending: false,
             keybind_dialog: None,
             scroll: ScrollHandle::new(),
@@ -407,12 +412,14 @@ impl FlowEditPage {
                         scan_keybinds(),
                         service::is_enabled(),
                         catalog::cached(),
+                        crate::system::flows::launcher::files_menu_available(),
                     )
                 })
                 .await;
             this.update(cx, |this, cx| {
-                let (apps, flows, scan, service_on, catalog) = loaded;
+                let (apps, flows, scan, service_on, catalog, files_menu) = loaded;
                 this.service_on = service_on;
+                this.files_menu = files_menu;
                 // The copy of the catalog kept from the last visit says
                 // whether this flow has an update or was pulled.
                 this.catalog = catalog.and_then(|catalog| {
@@ -1828,25 +1835,15 @@ impl FlowEditPage {
                     )
                     // A flow that already has the trigger keeps its switch, so
                     // it can be turned off where no file manager shows it.
-                    .when(
-                        self.flow.triggers.files
-                            || crate::system::flows::launcher::files_menu_available(),
-                        |this| {
-                            this.child(
-                                switch(
-                                    "flow-trigger-files",
-                                    "Files menu",
-                                    self.flow.triggers.files,
-                                )
-                                .on_change(cx.listener(
-                                    |this, checked, _, cx| {
-                                        this.flow.triggers.files = *checked;
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                        },
-                    ),
+                    .when(self.flow.triggers.files || self.files_menu, |this| {
+                        this.child(
+                            switch("flow-trigger-files", "Files menu", self.flow.triggers.files)
+                                .on_change(cx.listener(|this, checked, _, cx| {
+                                    this.flow.triggers.files = *checked;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
             .children(input_fallback)
             .child(automations)

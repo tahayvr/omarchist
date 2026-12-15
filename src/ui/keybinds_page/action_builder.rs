@@ -197,9 +197,12 @@ pub struct ActionBuilder {
     /// A dispatcher the builder cannot express, kept until replaced.
     kept_lua: Option<String>,
 
+    /// Read off the UI thread when the builder opens (`load_flows`).
     flows: Vec<Flow>,
     flow_select: Picker,
     flow_id: Option<String>,
+    /// A flow the picker never offers (the flow being edited).
+    excluded_flow: Option<String>,
 
     command: Entity<InputState>,
 
@@ -330,16 +333,10 @@ impl ActionBuilder {
             .unwrap_or((100, 0));
         let resize_x = text(window, cx, "0", &dx.to_string());
         let resize_y = text(window, cx, "0", &dy.to_string());
-        let flows = load_flows().unwrap_or_default();
-        let flow_items = flows
-            .iter()
-            .map(|f| LabeledItem {
-                id: f.id.clone(),
-                label: f.name.clone().into(),
-                group: step_count(f).into(),
-            })
-            .collect();
-        let flow_select = picker(window, cx, flow_items, flow_id.as_deref());
+        // Filled by `load_flows`, which reads every flow file off the UI
+        // thread.
+        let flows = Vec::new();
+        let flow_select = picker(window, cx, Vec::new(), None);
         let command = text(
             window,
             cx,
@@ -466,11 +463,52 @@ impl ActionBuilder {
             flows,
             flow_select,
             flow_id,
+            excluded_flow: None,
             command,
             _subscriptions: subscriptions,
         };
         builder.load_apps(window, cx);
+        builder.load_flows(window, cx);
         builder
+    }
+
+    fn load_flows(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let flows = cx
+                .background_spawn(async { load_flows().unwrap_or_default() })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.flows = flows;
+                this.fill_flow_select(window, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The Flow picker's items from `flows`, without the excluded one, and
+    /// the flow chosen so far selected.
+    fn fill_flow_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(excluded) = &self.excluded_flow {
+            self.flows.retain(|f| &f.id != excluded);
+        }
+        let items: Vec<LabeledItem> = self
+            .flows
+            .iter()
+            .map(|f| LabeledItem {
+                id: f.id.clone(),
+                label: f.name.clone().into(),
+                group: step_count(f).into(),
+            })
+            .collect();
+        let selected = self.flow_id.clone();
+        self.flow_select.update(cx, |select, cx| {
+            select.set_items(SearchableVec::new(items), window, cx);
+            if let Some(id) = &selected {
+                select.set_selected_value(id, window, cx);
+            }
+        });
     }
 
     fn load_apps(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -636,26 +674,11 @@ impl ActionBuilder {
 
     /// Drops a flow from the Flow picker, so a flow cannot pick itself.
     pub fn exclude_flow(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.flows.retain(|f| f.id != id);
+        self.excluded_flow = Some(id.to_string());
         if self.flow_id.as_deref() == Some(id) {
             self.flow_id = None;
         }
-        let items: Vec<LabeledItem> = self
-            .flows
-            .iter()
-            .map(|f| LabeledItem {
-                id: f.id.clone(),
-                label: f.name.clone().into(),
-                group: step_count(f).into(),
-            })
-            .collect();
-        let selected = self.flow_id.clone();
-        self.flow_select.update(cx, |select, cx| {
-            select.set_items(SearchableVec::new(items), window, cx);
-            if let Some(id) = &selected {
-                select.set_selected_value(id, window, cx);
-            }
-        });
+        self.fill_flow_select(window, cx);
     }
 
     fn cycle_kind(&mut self, delta: isize, cx: &mut Context<Self>) {

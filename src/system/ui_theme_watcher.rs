@@ -28,6 +28,25 @@ pub fn get_active_omarchy_theme_name() -> Option<String> {
     }
 }
 
+/// The applied theme's name as the watcher last read it: `None` until the
+/// watcher runs (tests, a command without a window).
+static WATCHED_THEME_NAME: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
+
+/// The applied theme's name for drawing: the watcher's copy, read at most a
+/// second ago, so a page that marks the applied theme reads no file per
+/// frame; the file itself when no watcher runs.
+pub fn active_theme_name() -> Option<String> {
+    let watched = WATCHED_THEME_NAME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    watched.unwrap_or_else(get_active_omarchy_theme_name)
+}
+
+fn set_watched_theme_name(name: &Option<String>) {
+    *WATCHED_THEME_NAME.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.clone());
+}
+
 // `~/.local/state/omarchy/current/theme/colors.toml`
 fn get_colors_toml_path() -> Option<PathBuf> {
     Some(crate::system::omarchy_paths::current_theme_dir()?.join("colors.toml"))
@@ -457,6 +476,7 @@ pub fn spawn_ui_theme_watcher(cx: &mut App) {
     cx.spawn(async move |cx| {
         let (mut last_theme_name, mut last_dir_modified, mut last_colors_modified) =
             cx.background_spawn(async move { read() }).await;
+        set_watched_theme_name(&last_theme_name);
 
         loop {
             Timer::after(POLL_INTERVAL).await;
@@ -466,6 +486,7 @@ pub fn spawn_ui_theme_watcher(cx: &mut App) {
 
             let (current_theme_name, dir_modified, colors_modified) =
                 cx.background_spawn(async move { read() }).await;
+            set_watched_theme_name(&current_theme_name);
 
             if current_theme_name != last_theme_name || colors_modified != last_colors_modified {
                 last_theme_name = current_theme_name;

@@ -99,10 +99,24 @@ pub fn rows(steps: &[Step], collapsed: &HashSet<u64>) -> Vec<Row> {
     out
 }
 
-/// A stable id for the lines that belong to a branch rather than a step.
-fn branch_id(prefix: &str, flow: &flows::Flow, list: &[usize]) -> ElementId {
+/// A stable id for the lines that belong to a branch rather than a step:
+/// the number of the block the branch is in (`facts`), and the branch.
+fn branch_id(prefix: &str, facts: &StepFacts, list: &[usize]) -> ElementId {
     let (branch, step) = list.split_last().unwrap_or((&0, &[]));
-    ElementId::Name(format!("{prefix}-{}-{branch}", flow.step_number(step)).into())
+    let number = facts.get(step).map_or(0, |(number, _)| *number);
+    ElementId::Name(format!("{prefix}-{number}-{branch}").into())
+}
+
+/// Each step's number and the names it can use, by path, from one walk of
+/// the flow per frame (`Flow::walk_with_names`).
+type StepFacts = std::collections::HashMap<StepPath, (usize, Vec<String>)>;
+
+fn step_facts(flow: &flows::Flow) -> StepFacts {
+    flow.walk_with_names()
+        .into_iter()
+        .enumerate()
+        .map(|(ix, (path, _, names))| (path, (ix + 1, names)))
+        .collect()
 }
 
 impl FlowEditPage {
@@ -420,13 +434,14 @@ impl FlowEditPage {
         list: &[usize],
         label: String,
         selected: bool,
+        facts: &StepFacts,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
         let accent = StepGroup::Logic.accent(cx);
         let key = RowKey::Branch(list.to_vec());
         h_flex()
-            .id(branch_id("flow-branch", &self.flow, list))
+            .id(branch_id("flow-branch", facts, list))
             .test_support()
             .relative()
             .my_0p5()
@@ -462,12 +477,13 @@ impl FlowEditPage {
         &self,
         list: &[usize],
         selected: bool,
+        facts: &StepFacts,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
         let target = list.to_vec();
         h_flex()
-            .id(branch_id("flow-add", &self.flow, list))
+            .id(branch_id("flow-add", facts, list))
             .test_support()
             .relative()
             .my_0p5()
@@ -502,6 +518,7 @@ impl FlowEditPage {
         path: &StepPath,
         step: &Step,
         number: usize,
+        known: &[String],
         summaries: &SummaryContext,
         selected: bool,
         connect: bool,
@@ -546,11 +563,6 @@ impl FlowEditPage {
         };
         // A move or delete can leave a step using a name nothing before it
         // saves; saving the flow refuses that, so point at the step now.
-        let (list, index) = match path.split_last() {
-            Some((index, list)) => (list, *index),
-            None => (&[][..], 0),
-        };
-        let known = self.flow.names_at(list, index);
         let unknown: Vec<String> = step
             .kind
             .references()
@@ -929,7 +941,7 @@ impl FlowEditPage {
             flows: &self.flows,
         };
         let rows = self.rows();
-        let numbers: Vec<StepPath> = self.flow.walk().into_iter().map(|(p, _)| p).collect();
+        let facts = step_facts(&self.flow);
         let mut list = v_flex()
             .id("flow-steps")
             .test_support()
@@ -997,24 +1009,30 @@ impl FlowEditPage {
                     let Some(step) = self.flow.step_at(path) else {
                         continue;
                     };
-                    let number = numbers.iter().position(|p| p == path).map_or(0, |n| n + 1);
+                    let (number, known) = facts
+                        .get(path)
+                        .map_or((0, &[][..]), |(number, known)| (*number, known.as_slice()));
                     // A stroke leads to the next step when that is the
                     // line right below, on the same level.
                     let connect = rows.get(ix + 1).is_some_and(|next| {
                         next.depth == row.depth && matches!(next.key, RowKey::Step(_))
                     });
-                    self.render_step_row(path, step, number, &summaries, selected, connect, cx)
-                        .into_any_element()
+                    self.render_step_row(
+                        path, step, number, known, &summaries, selected, connect, cx,
+                    )
+                    .into_any_element()
                 }
                 RowKey::Branch(branch) => {
                     let label = branch
                         .split_last()
                         .and_then(|(b, step)| branch_label(&self.flow.step_at(step)?.kind, *b))
                         .unwrap_or_default();
-                    self.render_branch_row(branch, label, selected, cx)
+                    self.render_branch_row(branch, label, selected, &facts, cx)
                         .into_any_element()
                 }
-                RowKey::Add(branch) => self.render_add_row(branch, selected, cx).into_any_element(),
+                RowKey::Add(branch) => self
+                    .render_add_row(branch, selected, &facts, cx)
+                    .into_any_element(),
             };
             list = list.child(Self::line(row.depth, element, cx));
         }

@@ -17,12 +17,20 @@ pub enum GeneralTabEvent {
 
 impl EventEmitter<GeneralTabEvent> for GeneralTab {}
 
+/// How long the Author field waits after a keystroke before it is written.
+const AUTHOR_SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
+
 pub struct GeneralTab {
     theme_data: EditingTheme,
     /// Folder name the tab saves to; only a rename changes it.
     original_theme_name: String,
     author_input: Entity<InputState>,
     is_saving: bool,
+    /// Bumped by every keystroke in the Author field; the field is written
+    /// once typing pauses (`AUTHOR_SAVE_DELAY`), off the UI thread, instead
+    /// of a read and two writes of the theme's files per keystroke.
+    author_generation: u64,
+    saved_author_generation: u64,
     /// The entries with a file or bundle of their own, read when the tab is
     /// shown (not on every render: it stats every override file).
     scroll: ScrollHandle,
@@ -52,6 +60,8 @@ impl GeneralTab {
             original_theme_name,
             author_input,
             is_saving: false,
+            author_generation: 0,
+            saved_author_generation: 0,
             scroll: scroll.clone(),
         };
 
@@ -66,7 +76,8 @@ impl GeneralTab {
                     } else {
                         Some(author)
                     };
-                    this.save(window, cx);
+                    let _ = window;
+                    this.schedule_author_save(cx);
                 }
             },
         )
@@ -77,6 +88,49 @@ impl GeneralTab {
 
     pub fn theme_data(&self) -> &EditingTheme {
         &self.theme_data
+    }
+
+    /// Writes the Author field once typing pauses.
+    fn schedule_author_save(&mut self, cx: &mut Context<Self>) {
+        self.author_generation += 1;
+        let generation = self.author_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(AUTHOR_SAVE_DELAY).await;
+            let Ok(Some((folder, author))) = this.update(cx, |this, _| {
+                (this.author_generation == generation).then(|| {
+                    this.saved_author_generation = generation;
+                    (
+                        this.original_theme_name.clone(),
+                        this.theme_data.author.clone(),
+                    )
+                })
+            }) else {
+                return;
+            };
+            let result = cx
+                .background_spawn(
+                    async move { update_theme(&folder, |theme| theme.author = author) },
+                )
+                .await;
+            if let Err(e) = result {
+                this.update(cx, |_, cx| emit(cx, AppEvent::Error(e.to_string())))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Writes an Author edit that has not reached disk yet, now: Apply and
+    /// Back call it so nothing typed is lost.
+    pub fn flush(&mut self, cx: &mut Context<Self>) {
+        if self.author_generation == self.saved_author_generation {
+            return;
+        }
+        self.saved_author_generation = self.author_generation;
+        let author = self.theme_data.author.clone();
+        if let Err(e) = update_theme(&self.original_theme_name, |theme| theme.author = author) {
+            emit(cx, AppEvent::Error(e.to_string()));
+        }
     }
 
     fn save(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -131,6 +185,8 @@ impl GeneralTab {
         if new_name == old_name || new_name.is_empty() {
             return;
         }
+        // An Author edit still waiting goes to the folder it was typed for.
+        self.flush(cx);
 
         self.is_saving = true;
         cx.notify();

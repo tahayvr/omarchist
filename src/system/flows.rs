@@ -992,6 +992,38 @@ impl Flow {
         names
     }
 
+    /// Every step as `walk` lists it, each with what `names_at` gives its
+    /// place, in one walk: `walk` is in path order, so the names saved
+    /// before a step are the outputs of the steps listed before it. The
+    /// editor draws every step's line with this, where a `names_at` per
+    /// line walked the whole flow once a line.
+    pub fn walk_with_names(&self) -> Vec<(StepPath, &Step, Vec<String>)> {
+        let mut saved: Vec<String> = Vec::new();
+        let mut out = Vec::new();
+        for (path, step) in self.walk() {
+            let mut names = saved.clone();
+            // Each pair of the step's list is a step and the branch inside.
+            let list = &path[..path.len() - 1];
+            for depth in (2..=list.len()).step_by(2) {
+                if let Some(around) = self.step_at(&list[..depth - 1]) {
+                    for name in around.kind.loop_names() {
+                        if !names.iter().any(|n| n == name) {
+                            names.push(name.to_string());
+                        }
+                    }
+                }
+            }
+            if let Some(name) = &step.output {
+                let name = vars::normalize(name);
+                if !saved.contains(&name) {
+                    saved.push(name);
+                }
+            }
+            out.push((path, step, names));
+        }
+        out
+    }
+
     /// The names the step at `path` needs a value for when it runs
     /// alone: what it and the steps inside it use of the names saved before
     /// it, of the loops around it, and of the flow's input. The other
@@ -2084,6 +2116,32 @@ mod block_tests {
         let mut flow = Flow::new("f".into(), "F".into());
         flow.steps = steps;
         flow
+    }
+
+    #[test]
+    fn one_walk_names_what_each_step_can_use() {
+        let flow = flow(vec![
+            command("a").saving("first"),
+            each(
+                "x",
+                vec![
+                    command("b").saving("second"),
+                    repeat(2, vec![command("c").saving("third"), wait(1)]),
+                ],
+            ),
+            command("d").saving("first"),
+            menu(vec![
+                ("One", vec![wait(1).saving("fourth")]),
+                ("Two", vec![wait(2)]),
+            ]),
+            wait(3),
+        ]);
+        let walked = flow.walk_with_names();
+        assert_eq!(walked.len(), flow.walk().len());
+        for (path, _, names) in walked {
+            let (index, list) = path.split_last().unwrap();
+            assert_eq!(names, flow.names_at(list, *index), "at {path:?}");
+        }
     }
 
     #[test]

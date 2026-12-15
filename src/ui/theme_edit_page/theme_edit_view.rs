@@ -182,6 +182,7 @@ impl ThemeEditPage {
     }
 
     pub fn flush_pending_saves(&self, cx: &mut App) {
+        self.general_tab.update(cx, |tab, cx| tab.flush(cx));
         self.colors_tab.update(cx, |tab, cx| tab.flush(cx));
     }
 
@@ -255,7 +256,7 @@ impl Render for ThemeEditPage {
             cx,
         );
         let theme = cx.theme();
-        let applied = crate::system::ui_theme_watcher::get_active_omarchy_theme_name().as_deref()
+        let applied = crate::system::ui_theme_watcher::active_theme_name().as_deref()
             == Some(self.theme_name.as_str());
 
         v_flex()
