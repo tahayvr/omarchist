@@ -6,6 +6,8 @@
 //
 // Set OMARCHIST_FRAME_DATA to a home folder to copy its flows and themes
 // into the test home first, so the pages draw what a real machine holds.
+// Set OMARCHIST_FRAME_PAGE to one page's name and OMARCHIST_FRAME_SECONDS
+// to keep drawing that page alone for that long, for a sampling profiler.
 mod common;
 
 use std::time::{Duration, Instant};
@@ -59,8 +61,19 @@ fn frame_cost_per_page(cx: &mut TestAppContext) {
         ("software", ActivePage::Software),
         ("about", ActivePage::About),
     ];
-    println!("{:<14} {:>10} {:>10} {:>10}", "page", "open ms", "frame ms", "max ms");
+    println!(
+        "{:<14} {:>10} {:>10} {:>10}",
+        "page", "open ms", "frame ms", "max ms"
+    );
+    let only = std::env::var("OMARCHIST_FRAME_PAGE").ok();
+    let seconds: f64 = std::env::var("OMARCHIST_FRAME_SECONDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0.);
     for (name, page) in pages {
+        if only.as_deref().is_some_and(|only| only != name) {
+            continue;
+        }
         let opened = Instant::now();
         common::with(cx, handle, |_, cx| emit(cx, AppEvent::Navigate(page)));
         common::settle(cx, handle);
@@ -68,6 +81,23 @@ fn frame_cost_per_page(cx: &mut TestAppContext) {
         cx.executor().advance_clock(Duration::from_secs(1));
         common::settle(cx, handle);
         let open_ms = opened.elapsed().as_secs_f64() * 1000.0;
+        if seconds > 0. {
+            // A sampler that is not this process's parent may attach
+            // (Yama's ptrace_scope 1 allows only ancestors otherwise).
+            unsafe extern "C" {
+                fn prctl(option: i32, arg2: u64, arg3: u64, arg4: u64, arg5: u64) -> i32;
+            }
+            const PR_SET_PTRACER: i32 = 0x5961_6d61;
+            unsafe { prctl(PR_SET_PTRACER, u64::MAX, 0, 0, 0) };
+            println!("profiling {name} in process {}", std::process::id());
+            let until = Instant::now() + Duration::from_secs_f64(seconds);
+            while Instant::now() < until {
+                common::with(cx, handle, |window, cx| {
+                    window.refresh();
+                    window.render_frame(cx);
+                });
+            }
+        }
         let mut total = Duration::ZERO;
         let mut max = Duration::ZERO;
         for _ in 0..FRAMES {

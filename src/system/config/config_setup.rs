@@ -250,11 +250,67 @@ pub fn get_settings_path() -> Result<PathBuf> {
     get_config_dir().map(|dir| dir.join("settings.json"))
 }
 
-pub fn read_settings() -> Result<SettingsSchema> {
-    let path = get_settings_path()?;
-    let content = fs::read_to_string(&path).map_err(|e| Error::io("Failed to read settings", e))?;
+/// What tells one version of settings.json from another without reading
+/// it: `write_atomic` renames a new file into place (a new inode), and an
+/// edit by hand changes the modification time or the length.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    path: PathBuf,
+    inode: u64,
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+}
 
-    serde_json::from_str(&content).map_err(|e| Error::json("Failed to parse settings", e))
+impl FileStamp {
+    fn of(path: &Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(path).ok()?;
+        Some(Self {
+            path: path.to_path_buf(),
+            inode: meta.ino(),
+            modified: meta.modified().ok(),
+            len: meta.len(),
+        })
+    }
+}
+
+/// The settings as last read or written, with the file they came from.
+/// `settings()` is called from the UI thread and from every timer; a stat
+/// tells whether the copy is still the file's, so a read and a JSON parse
+/// happen only after the file changed.
+static SETTINGS_CACHE: std::sync::Mutex<Option<(FileStamp, SettingsSchema)>> =
+    std::sync::Mutex::new(None);
+
+fn cache_settings(path: &Path, schema: &SettingsSchema) {
+    let stamp = FileStamp::of(path);
+    let mut cache = SETTINGS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    *cache = stamp.map(|stamp| (stamp, schema.clone()));
+}
+
+pub fn read_settings() -> Result<SettingsSchema> {
+    read_settings_at(&get_settings_path()?)
+}
+
+fn read_settings_at(path: &Path) -> Result<SettingsSchema> {
+    let stamp = FileStamp::of(path);
+    if let Some(stamp) = &stamp {
+        let cache = SETTINGS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached, schema)) = cache.as_ref()
+            && cached == stamp
+        {
+            return Ok(schema.clone());
+        }
+    }
+    let content = fs::read_to_string(path).map_err(|e| Error::io("Failed to read settings", e))?;
+    let schema: SettingsSchema =
+        serde_json::from_str(&content).map_err(|e| Error::json("Failed to parse settings", e))?;
+    // The stamp taken before the read: a write that lands in between makes
+    // the next call read again rather than keep a stale copy.
+    if let Some(stamp) = stamp {
+        let mut cache = SETTINGS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        *cache = Some((stamp, schema.clone()));
+    }
+    Ok(schema)
 }
 
 /// The user's settings, or the defaults when the file cannot be read.
@@ -263,11 +319,15 @@ pub fn settings() -> SettingsConfig {
 }
 
 pub fn save_settings(settings: &SettingsSchema) -> Result<()> {
-    let path = get_settings_path()?;
+    save_settings_at(&get_settings_path()?, settings)
+}
+
+fn save_settings_at(path: &Path, settings: &SettingsSchema) -> Result<()> {
     let content = serde_json::to_string_pretty(settings)
         .map_err(|e| Error::json("Failed to serialize settings", e))?;
 
-    write_atomic(&path, content, "settings.json")?;
+    write_atomic(path, content, "settings.json")?;
+    cache_settings(path, settings);
 
     Ok(())
 }
@@ -496,6 +556,44 @@ fn remove_legacy_hyprland_conf(config_dir: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// The cached copy follows the file: a save is read back without a
+    /// parse, and an edit by hand (another process, an editor) is seen.
+    #[test]
+    fn settings_are_cached_until_the_file_changes() {
+        let dir =
+            std::env::temp_dir().join(format!("omarchist-settings-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let mut schema = SettingsSchema {
+            version: "1".into(),
+            settings: SettingsConfig::default(),
+            metadata: Metadata::default(),
+        };
+        schema.settings.catalog_author = "ada".into();
+        save_settings_at(&path, &schema).unwrap();
+        assert_eq!(
+            read_settings_at(&path).unwrap().settings.catalog_author,
+            "ada"
+        );
+
+        let edited = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("\"ada\"", "\"grace\"");
+        std::fs::write(&path, edited).unwrap();
+        assert_eq!(
+            read_settings_at(&path).unwrap().settings.catalog_author,
+            "grace"
+        );
+
+        schema.settings.catalog_author = "lin".into();
+        save_settings_at(&path, &schema).unwrap();
+        assert_eq!(
+            read_settings_at(&path).unwrap().settings.catalog_author,
+            "lin"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_wrong_type_or_older_file_is_migrated_and_a_broken_one_is_an_error() {
         let dir = std::env::temp_dir().join(format!(
