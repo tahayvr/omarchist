@@ -127,12 +127,15 @@ fn load() -> Look {
     }
 }
 
+/// Each input file as (path, inode, modification time, length).
+type Inputs = Vec<Option<(PathBuf, u64, Option<std::time::SystemTime>, u64)>>;
+
 /// What `load` reads, as stats and a link: the theme's name and colours,
 /// the background, the icon set (`omarchy-icons-current` reads its state
 /// file) and the font (`omarchy-font-current` asks fontconfig, which the
 /// user's `fonts.conf` decides). The poll compares this and runs the three
 /// scripts only after something changed.
-fn inputs() -> Vec<Option<(PathBuf, u64, Option<std::time::SystemTime>, u64)>> {
+fn inputs() -> Inputs {
     use std::os::unix::fs::MetadataExt;
     let current = omarchy_state_dir().map(|dir| dir.join("current"));
     let mut files: Vec<Option<PathBuf>> = vec![
@@ -187,7 +190,7 @@ pub struct LookCard {
     look: Look,
     loaded: bool,
     /// What the shown look was read from (`inputs`).
-    inputs: Vec<Option<(PathBuf, u64, Option<std::time::SystemTime>, u64)>>,
+    inputs: Inputs,
     /// A read is on its way.
     reading: bool,
     /// Set while the next background is being switched in.
@@ -224,7 +227,7 @@ impl LookCard {
 
     fn read(
         &mut self,
-        known: Option<Vec<Option<(PathBuf, u64, Option<std::time::SystemTime>, u64)>>>,
+        known: Option<Inputs>,
         cx: &mut Context<Self>,
     ) {
         if self.reading {
