@@ -183,20 +183,31 @@ fn groups() -> Vec<Group> {
 /// commands are dispatched along its path once the dialog has closed.
 pub fn open_command_palette(target: FocusHandle, window: &mut Window, cx: &mut App) {
     let groups = Rc::new(groups());
+    // The rows, shortcut hints included, are built once here: the dialog's
+    // builder runs on every frame the palette is drawn, typing included.
+    let rows: Rc<Vec<CommandGroup>> = Rc::new(
+        groups
+            .iter()
+            .map(|group| {
+                CommandGroup::new().label(group.title).items(
+                    group
+                        .entries
+                        .iter()
+                        .map(|entry| palette_item(entry, window)),
+                )
+            })
+            .collect(),
+    );
     let state = cx.new(|cx| CommandState::new(window, cx));
 
     let dialog_state = state.clone();
     window.open_dialog(cx, move |dialog, window, _| {
         let confirm_groups = groups.clone();
         let target = target.clone();
-        let command = groups
+        let command = rows
             .iter()
             .fold(Command::new(&dialog_state), |command, group| {
-                command.group(
-                    CommandGroup::new()
-                        .label(group.title)
-                        .items(group.entries.iter().map(palette_item)),
-                )
+                command.group(group.clone())
             })
             .placeholder("Type a command…")
             .bordered(false)
@@ -229,15 +240,18 @@ pub fn open_command_palette(target: FocusHandle, window: &mut Window, cx: &mut A
     });
 }
 
-/// A palette row: the label and, when bound, its shortcut.
-fn palette_item(entry: &Entry) -> CommandItem {
+/// A palette row: the label and, when bound, its shortcut, looked up in
+/// the keymap once. Only a binding without a key context counts: the
+/// palette is opened with focus on a page whose own contexts (`?` in a
+/// list) would win otherwise, and the command runs from the main view.
+fn palette_item(entry: &Entry, window: &Window) -> CommandItem {
     let label = entry.label;
-    let action = entry.action.boxed_clone();
+    let kbd = Kbd::global_binding_for_action(entry.action.as_ref(), window);
     CommandItem::new()
         .label(label)
         .keywords(entry.keywords.iter().copied())
-        .child(move |window, _cx| {
-            let kbd = Kbd::binding_for_action(action.as_ref(), None, window);
+        .child(move |_window, _cx| {
+            let kbd = kbd.clone();
             h_flex()
                 .w_full()
                 .gap_4()

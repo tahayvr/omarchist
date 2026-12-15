@@ -2,6 +2,8 @@
 //! each the same item as on the Configuration page (`config_page::pages`),
 //! read and written through the same `Backing`, so nothing is implemented
 //! twice and a value changed here is the value shown there.
+use std::sync::OnceLock;
+
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::{
@@ -45,9 +47,11 @@ fn chosen_ids() -> Vec<String> {
 
 /// Every Configuration item the card can show, in the Configuration
 /// page's order: the Omarchy-backed switches and dropdowns. Built at run
-/// time, so an item another page adds is offered by itself.
-pub fn eligible() -> Vec<&'static ItemDef> {
-    pages::items().filter(|item| qualifies(item)).collect()
+/// time, so an item another page adds is offered by itself. Worked out
+/// once: the Settings dialog asks on every frame.
+pub fn eligible() -> &'static [&'static ItemDef] {
+    static ELIGIBLE: OnceLock<Vec<&'static ItemDef>> = OnceLock::new();
+    ELIGIBLE.get_or_init(|| pages::items().filter(|item| qualifies(item)).collect())
 }
 
 fn qualifies(item: &ItemDef) -> bool {
