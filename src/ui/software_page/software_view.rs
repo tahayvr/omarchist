@@ -123,6 +123,17 @@ struct Shown {
 /// group's heading. `rows` hold indices into the shown entries, and
 /// `row_child` is each row's place among the list's children (headings
 /// count), which is what scrolling to a row needs.
+/// A row of the virtual list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ListRow {
+    Heading {
+        group: usize,
+        first: bool,
+    },
+    /// Places in the shown entries (`rows_key.1`).
+    Cards(Vec<usize>),
+}
+
 struct Layout {
     rows: Vec<Vec<usize>>,
     row_child: Vec<usize>,
@@ -150,7 +161,19 @@ pub struct SoftwareView {
     /// The id of the entry the list's keyboard cursor is on.
     focused: Option<String>,
     columns: usize,
-    scroll: ScrollHandle,
+    /// The list draws only the rows on screen: a menu has a hundred and
+    /// more entries, and laying out every card made each frame (a scroll
+    /// step, a hover, the search field's cursor) cost tens of milliseconds.
+    list: ListState,
+    /// The list's rows as the last render laid them out; `render_row`
+    /// draws one when the list asks for it.
+    rows: Vec<ListRow>,
+    /// What the rows were made from: the entries shown and the columns.
+    /// A change re-lays the list out from the top.
+    rows_key: (usize, Vec<Shown>),
+    /// What the cards say (states, the ones running): a change keeps the
+    /// scroll and measures the rows again.
+    content_key: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -196,7 +219,10 @@ impl SoftwareView {
             filters_focus: focus::tab_stop(cx),
             focused: None,
             columns: 1,
-            scroll: ScrollHandle::new(),
+            list: ListState::new(0, ListAlignment::Top, px(600.)),
+            rows: Vec::new(),
+            rows_key: (0, Vec::new()),
+            content_key: 0,
             _subscriptions: subscriptions,
         };
         view.refresh(cx);
@@ -399,8 +425,8 @@ impl SoftwareView {
             // A group's first row brings its heading along.
             let child = layout.row_child[row];
             let first_of_group = row == 0 || layout.row_child[row - 1] + 1 != child;
-            self.scroll
-                .scroll_to_item(if first_of_group { child - 1 } else { child });
+            self.list
+                .scroll_to_reveal_item(if first_of_group { child - 1 } else { child });
         }
         cx.notify();
     }
@@ -764,47 +790,85 @@ impl SoftwareView {
             .into_any_element()
     }
 
-    fn render_list(
-        &self,
-        shown: &[Shown],
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let list_focused = self.list_focus.is_focused(window);
-        let layout = self.layout(shown);
-        let mut children: Vec<AnyElement> = Vec::new();
-        let accent = Area::Software.accent(cx);
-        let mut last_group = None;
-        for row in &layout.rows {
-            let group = shown[row[0]].group;
-            if last_group != Some(group) {
-                last_group = Some(group);
-                children.push(
-                    h_flex()
-                        .id(("software-group", group))
-                        .gap_2()
-                        .items_center()
-                        .when(children.is_empty(), |this| this.pt_1())
-                        .when(!children.is_empty(), |this| this.pt_4())
-                        .child(palette::dot(accent))
-                        .child(heading::section(self.groups[group].title.clone(), cx))
-                        .into_any_element(),
-                );
+    /// Lays the shown entries out in rows (a heading per group, then its
+    /// cards) and tells the list what changed since the last frame.
+    fn update_rows(&mut self, shown: &[Shown]) {
+        let key = (self.columns.max(1), shown.to_vec());
+        if self.rows_key != key {
+            let layout = self.layout(shown);
+            let mut rows = Vec::with_capacity(layout.rows.len() * 2);
+            let mut last_group = None;
+            for row in layout.rows {
+                let group = shown[row[0]].group;
+                if last_group != Some(group) {
+                    last_group = Some(group);
+                    rows.push(ListRow::Heading {
+                        group,
+                        first: rows.is_empty(),
+                    });
+                }
+                rows.push(ListRow::Cards(row));
             }
-            let mut cells: Vec<AnyElement> = row
-                .iter()
-                .map(|&ix| {
-                    let entry = shown[ix];
-                    let item = &self.groups[entry.group].items[entry.item];
-                    self.render_entry(ix, item, list_focused, cx)
-                })
-                .collect();
-            while cells.len() < self.columns.max(1) {
-                cells.push(div().flex_1().min_w_0().into_any_element());
-            }
-            children.push(h_flex().gap_3().children(cells).into_any_element());
+            self.list.reset(rows.len());
+            self.rows = rows;
+            self.rows_key = key;
         }
-        children
+        let content_key = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::hash::DefaultHasher::new();
+            for entry in shown {
+                let id = &self.groups[entry.group].items[entry.item].id;
+                self.status.get(id).hash(&mut hasher);
+                self.busy.contains(id).hash(&mut hasher);
+            }
+            hasher.finish()
+        };
+        if self.content_key != content_key {
+            self.content_key = content_key;
+            self.list.remeasure_items(0..self.rows.len());
+        }
+    }
+
+    /// One row of the list: a group's heading or a row of cards.
+    fn render_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.rows.get(ix) else {
+            return div().into_any_element();
+        };
+        let last = ix + 1 == self.rows.len();
+        match row {
+            ListRow::Heading { group, first } => h_flex()
+                .id(("software-group", *group))
+                .gap_2()
+                .items_center()
+                .pb_3()
+                .when(*first, |this| this.pt_1())
+                .when(!*first, |this| this.pt_4())
+                .child(palette::dot(Area::Software.accent(cx)))
+                .child(heading::section(self.groups[*group].title.clone(), cx))
+                .into_any_element(),
+            ListRow::Cards(entries) => {
+                let list_focused = self.list_focus.is_focused(window);
+                let mut cells: Vec<AnyElement> = entries
+                    .iter()
+                    .filter_map(|&ix| {
+                        let entry = self.rows_key.1.get(ix)?;
+                        let item = &self.groups[entry.group].items[entry.item];
+                        Some(self.render_entry(ix, item, list_focused, cx))
+                    })
+                    .collect();
+                while cells.len() < self.columns.max(1) {
+                    cells.push(div().flex_1().min_w_0().into_any_element());
+                }
+                // A list row is laid out at its own width, never stretched.
+                h_flex()
+                    .w_full()
+                    .gap_3()
+                    .pb_3()
+                    .when(last, |this| this.pb_8())
+                    .children(cells)
+                    .into_any_element()
+            }
+        }
     }
 
     /// What stands on the page when there is no list to show.
@@ -912,6 +976,7 @@ impl Render for SoftwareView {
             3
         };
         let shown = self.shown();
+        self.update_rows(&shown);
         let standing = self.render_standing(&shown, cx);
         let warning = cx.theme().warning;
 
@@ -951,7 +1016,6 @@ impl Render for SoftwareView {
                     }))
                     .children(standing)
                     .when(!shown.is_empty(), |this| {
-                        let children = self.render_list(&shown, window, cx);
                         this.child(
                             div()
                                 .id("software-list")
@@ -983,13 +1047,15 @@ impl Render for SoftwareView {
                                 }))
                                 .flex_1()
                                 .min_h_0()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.scroll)
-                                .flex()
-                                .flex_col()
-                                .gap_3()
-                                .pb_8()
-                                .children(children),
+                                .child(
+                                    list(
+                                        self.list.clone(),
+                                        cx.processor(|this, ix, window, cx| {
+                                            this.render_row(ix, window, cx)
+                                        }),
+                                    )
+                                    .size_full(),
+                                ),
                         )
                     }),
             )

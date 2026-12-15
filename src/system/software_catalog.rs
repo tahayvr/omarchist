@@ -524,7 +524,7 @@ pub fn catalog(menu: &Menu) -> Vec<SoftwareGroup> {
 }
 
 /// Whether an entry is on the machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Installed {
     Yes,
     No,
@@ -534,7 +534,7 @@ pub enum Installed {
 }
 
 /// What the page shows for an entry, from its conditions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Status {
     /// The menu would list it: not hidden by a hardware or region check.
     pub shown: bool,
