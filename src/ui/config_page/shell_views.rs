@@ -39,6 +39,32 @@ pub const BAR_SECTION_CONTEXT: &str = "BarSection";
 pub const DOCK_PINS_CONTEXT: &str = "DockPins";
 pub const PLUGINS_CONTEXT: &str = "ShellPlugins";
 
+/// The few theme values the views' rows use, copied out once a frame
+/// rather than cloning the whole theme for every row.
+#[derive(Clone, Copy)]
+pub struct RowColors {
+    pub radius: Pixels,
+    pub accent: Hsla,
+    pub muted: Hsla,
+    pub muted_foreground: Hsla,
+    pub transparent: Hsla,
+    pub border: Hsla,
+}
+
+impl RowColors {
+    pub fn of(cx: &App) -> Self {
+        let theme = cx.theme();
+        Self {
+            radius: theme.radius,
+            accent: theme.accent,
+            muted: theme.muted,
+            muted_foreground: theme.muted_foreground,
+            transparent: theme.transparent,
+            border: theme.border,
+        }
+    }
+}
+
 struct Job {
     changes: Vec<Change>,
     /// The toast's start when it fails: "Could not move the widget".

@@ -14,6 +14,8 @@
 //! shell is told to reload it, the way `omarchy-shell-config` commits.
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 use serde_json::{Map, Value};
 
@@ -905,7 +907,7 @@ impl ShellState {
                 !self.layout.contains(&m.id) || m.widget.as_ref().is_some_and(|w| w.allow_multiple)
             })
             .collect();
-        list.sort_by_key(|m| m.title().to_lowercase());
+        list.sort_by_cached_key(|m| m.title().to_lowercase());
         list
     }
 }
@@ -975,16 +977,91 @@ fn read_shell() -> Result<(Value, Value)> {
     Ok((shell, defaults))
 }
 
-/// Reads everything the shell pages show. Blocking; runs the catalog
-/// script, so call it off the UI thread.
-pub fn load() -> Result<ShellState> {
-    let (shell, defaults) = read_shell()?;
+/// The manifest files `omarchy-plugin-catalog` reads, found the way it
+/// finds them, with their modification times: what its answer depends on.
+fn manifest_stamps() -> Vec<(PathBuf, Option<SystemTime>)> {
+    fn walk(dir: &Path, depth: usize, max: usize, out: &mut Vec<(PathBuf, Option<SystemTime>)>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            // Followed through links, as `find -L` does.
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                if depth < max {
+                    walk(&path, depth + 1, max, out);
+                }
+            } else if depth >= 2
+                && entry
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with("manifest.json")
+            {
+                out.push((path, meta.modified().ok()));
+            }
+        }
+    }
+    let mut stamps = Vec::new();
+    walk(
+        &omarchy_install_dir().join("shell/plugins"),
+        1,
+        4,
+        &mut stamps,
+    );
+    if let Some(user) = user_plugins_dir() {
+        // The script skips the user's hidden folders.
+        if let Ok(entries) = std::fs::read_dir(&user) {
+            for entry in entries.flatten() {
+                if !entry.file_name().to_string_lossy().starts_with('.') {
+                    let manifest = entry.path().join("manifest.json");
+                    if let Ok(meta) = std::fs::metadata(&manifest) {
+                        stamps.push((manifest, meta.modified().ok()));
+                    }
+                }
+            }
+        }
+    }
+    stamps.sort();
+    stamps
+}
+
+/// Every plugin's manifest, from `omarchy-plugin-catalog` (bash, find and
+/// jq). The answer is kept until a manifest file appears, goes or
+/// changes, so the three shell views reading after one `shell.json`
+/// change run the script once between them, and none while no plugin
+/// changed. Blocking.
+fn catalog() -> Result<Vec<Manifest>> {
+    type Cached = (Vec<(PathBuf, Option<SystemTime>)>, Vec<Manifest>);
+    static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
+    // Held while the script runs: a view reading meanwhile waits for its
+    // answer rather than running it a second time.
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let stamps = manifest_stamps();
+    if let Some((cached_stamps, manifests)) = cache.as_ref()
+        && *cached_stamps == stamps
+    {
+        return Ok(manifests.clone());
+    }
     let output = Command::new("omarchy-plugin-catalog")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .map_err(|e| Error::io("Failed to run omarchy-plugin-catalog", e))?;
     let manifests = parse_catalog(&String::from_utf8_lossy(&output.stdout))?;
+    if output.status.success() {
+        *cache = Some((stamps, manifests.clone()));
+    }
+    Ok(manifests)
+}
+
+/// Reads everything the shell pages show. Blocking; may run the catalog
+/// script, so call it off the UI thread.
+pub fn load() -> Result<ShellState> {
+    let (shell, defaults) = read_shell()?;
+    let manifests = catalog()?;
     let plugins_dir = user_plugins_dir();
     Ok(state_from(&shell, &defaults, manifests, |id| {
         let Some(dir) = plugins_dir.as_ref().map(|d| d.join(id)) else {
