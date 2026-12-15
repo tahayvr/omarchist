@@ -217,12 +217,15 @@ Panel {
     // and filled with the color a glyph would take.
     Component {
         id: logo
+        // No anchors: the shell's BarIconContent sizes a Canvas it loads
+        // (Omarchy 4.6.1 measures its bounds from its own width and height,
+        // and the Loader around it has no size to fill).
         Canvas {
             id: mark
-            anchors.fill: parent
             readonly property color tint: button.active && button.useActiveColor ? button.activeColor : button.foreground
             onTintChanged: requestPaint()
             onWidthChanged: requestPaint()
+            onHeightChanged: requestPaint()
             onPaint: {
                 var ctx = getContext("2d")
                 ctx.reset()
