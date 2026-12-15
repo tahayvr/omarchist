@@ -212,11 +212,8 @@ fn get_config_dir() -> Result<PathBuf> {
 }
 
 fn validate_settings(settings_path: &Path) -> Result<()> {
-    let content = fs::read_to_string(settings_path)
-        .map_err(|e| Error::io("Failed to read settings.json", e))?;
-
-    let settings: SettingsSchema = serde_json::from_str(&content)
-        .map_err(|e| Error::json("Invalid settings.json schema", e))?;
+    // From the cache `should_update_settings` just filled.
+    let settings = read_settings_at(settings_path)?;
 
     // Additional validation: check required fields are not empty
     if settings.version.is_empty() {
@@ -332,8 +329,14 @@ fn save_settings_at(path: &Path, settings: &SettingsSchema) -> Result<()> {
     Ok(())
 }
 
+/// Held across each read-change-write of the file, so a change made on a
+/// background thread (the last page shown) and one made from the UI never
+/// write over each other.
+static SETTINGS_CHANGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Changes the settings in place and stamps the modification time.
 pub fn update_settings(change: impl FnOnce(&mut SettingsConfig)) -> Result<()> {
+    let _changing = SETTINGS_CHANGE.lock().unwrap_or_else(|e| e.into_inner());
     let mut schema = read_settings()?;
     change(&mut schema.settings);
     schema.metadata.last_modified = Utc::now().to_rfc3339();
@@ -342,6 +345,7 @@ pub fn update_settings(change: impl FnOnce(&mut SettingsConfig)) -> Result<()> {
 
 /// Records the page shown last, when the app is set to reopen on it.
 pub fn remember_last_page(page: &str) -> Result<()> {
+    let _changing = SETTINGS_CHANGE.lock().unwrap_or_else(|e| e.into_inner());
     let mut schema = read_settings()?;
     if schema.settings.startup_page != "last" || schema.metadata.last_page.as_deref() == Some(page)
     {
@@ -420,6 +424,16 @@ fn is_version_older(user_version: &str, default_version: &str) -> Result<bool> {
 }
 
 fn should_update_settings(settings_path: &Path, default_version: &str) -> Result<UpdateAction> {
+    // The usual case: a file that parses, read once and kept in the cache
+    // (`logging::init` has usually read it already), so neither this nor
+    // `validate_settings` nor `main`'s read parses it again.
+    if let Ok(schema) = read_settings_at(settings_path) {
+        return if is_version_older(&schema.version, default_version)? {
+            Ok(UpdateAction::Update)
+        } else {
+            Ok(UpdateAction::Keep)
+        };
+    }
     let content = fs::read_to_string(settings_path)
         .map_err(|e| Error::io("Failed to read settings.json", e))?;
     // Only the version matters here; the tolerant merge that follows an

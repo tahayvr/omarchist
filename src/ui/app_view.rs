@@ -34,6 +34,35 @@ const KEY_CONTEXT: &str = "MainWindow";
 
 const SIDEBAR_CONTEXT: &str = "Sidebar";
 
+/// The page shown last that has not been written yet: each navigation
+/// replaces it, and whichever write runs next takes the newest.
+static PENDING_LAST_PAGE: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+/// Held while a page is taken and written, so writes land in the order the
+/// pages were shown and the last one wins.
+static WRITING_LAST_PAGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Writes the page shown last (when Settings reopens on it) off the UI
+/// thread: a navigation never waits for `settings.json`.
+fn remember_last_page(page: &'static str, cx: &mut App) {
+    *PENDING_LAST_PAGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(page);
+    cx.background_spawn(async { flush_last_page() }).detach();
+}
+
+/// Writes the page shown last if a write is still pending; `main.rs` calls
+/// it on quit so a navigation just before it is not lost.
+pub fn flush_last_page() {
+    let _writing = WRITING_LAST_PAGE.lock().unwrap_or_else(|e| e.into_inner());
+    let page = PENDING_LAST_PAGE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(page) = page
+        && let Err(e) = crate::system::config::config_setup::remember_last_page(page)
+    {
+        log::warn!("Failed to remember the last page: {e}");
+    }
+}
+
 /// Sidebar entries in display order: label, icon, page.
 const SIDEBAR_ITEMS: [(&str, &str); 6] = [
     ("Dashboard", "ctrl-0"),
@@ -574,11 +603,7 @@ impl MainWindowView {
             self.sidebar_index = ix;
         }
         // Only written when Settings asks to reopen on the last page.
-        if let Err(e) =
-            crate::system::config::config_setup::remember_last_page(self.active_page.view_name())
-        {
-            log::warn!("Failed to remember the last page: {e}");
-        }
+        remember_last_page(self.active_page.view_name(), cx);
 
         // Keyboard users land on the page's first control.
         self.focus_page_entry(window, cx);

@@ -360,24 +360,30 @@ fn build_theme_config(colors: &HashMap<String, String>, theme_name: &str) -> The
 /// The app's own look, a light and a dark theme.
 const THEME_FILE: &str = include_str!("../../ui_themes/theme.json");
 
-fn embedded_themes() -> (Option<ThemeConfig>, Option<ThemeConfig>) {
-    let theme_set: ThemeSet = match serde_json::from_str(THEME_FILE) {
-        Ok(theme_set) => theme_set,
-        Err(err) => {
-            log::error!("Failed to parse the Omarchist theme JSON: {err}");
-            return (None, None);
+/// The app's light and dark themes, parsed from [`THEME_FILE`] once: every
+/// theme change starts from them.
+fn embedded_themes() -> &'static (Option<ThemeConfig>, Option<ThemeConfig>) {
+    static EMBEDDED: std::sync::OnceLock<(Option<ThemeConfig>, Option<ThemeConfig>)> =
+        std::sync::OnceLock::new();
+    EMBEDDED.get_or_init(|| {
+        let theme_set: ThemeSet = match serde_json::from_str(THEME_FILE) {
+            Ok(theme_set) => theme_set,
+            Err(err) => {
+                log::error!("Failed to parse the Omarchist theme JSON: {err}");
+                return (None, None);
+            }
+        };
+        let mut light = None;
+        let mut dark = None;
+        for theme in theme_set.themes {
+            if theme.mode.is_dark() {
+                dark = Some(theme);
+            } else {
+                light = Some(theme);
+            }
         }
-    };
-    let mut light = None;
-    let mut dark = None;
-    for theme in theme_set.themes {
-        if theme.mode.is_dark() {
-            dark = Some(theme);
-        } else {
-            light = Some(theme);
-        }
-    }
-    (light, dark)
+        (light, dark)
+    })
 }
 
 /// Applies the look Settings holds (`theme_mode`): `light` and
@@ -391,15 +397,13 @@ pub fn apply_ui_theme(cx: &mut App) {
     // shows the desktop theme's colours left behind by an earlier follow.
     let (light, dark) = embedded_themes();
     if let Some(light) = light {
-        Theme::global_mut(cx).light_theme = Rc::new(light);
+        Theme::global_mut(cx).light_theme = Rc::new(light.clone());
     }
     if let Some(dark) = dark {
-        Theme::global_mut(cx).dark_theme = Rc::new(dark);
+        Theme::global_mut(cx).dark_theme = Rc::new(dark.clone());
     }
-    match crate::system::config::config_setup::settings()
-        .theme_mode
-        .as_str()
-    {
+    let settings = crate::system::config::config_setup::settings();
+    match settings.theme_mode.as_str() {
         "light" => Theme::change(ThemeMode::Light, None, cx),
         "dark" => Theme::change(ThemeMode::Dark, None, cx),
         _ => {
@@ -423,7 +427,7 @@ pub fn apply_ui_theme(cx: &mut App) {
             }
         }
     }
-    apply_font_size(cx);
+    set_font_size(&settings.font_size, cx);
     // Toasts keep the corner `ui::toasts::install` chose; a theme change
     // must not put them back over the toolbars.
     Theme::global_mut(cx).notification.placement = crate::ui::toasts::PLACEMENT;
@@ -440,8 +444,14 @@ pub fn font_size_px(size: &str) -> f32 {
 
 /// Applies the saved font size over whatever the theme config carries.
 pub fn apply_font_size(cx: &mut App) {
-    let size = crate::system::config::config_setup::settings().font_size;
-    Theme::global_mut(cx).font_size = gpui::px(font_size_px(&size));
+    set_font_size(
+        &crate::system::config::config_setup::settings().font_size,
+        cx,
+    );
+}
+
+fn set_font_size(size: &str, cx: &mut App) {
+    Theme::global_mut(cx).font_size = gpui::px(font_size_px(size));
 }
 
 /// The modification time of the user's themes folder: a theme created,

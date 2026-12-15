@@ -1,3 +1,6 @@
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
 use crate::ui::app_events::{AppEvent, emit};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -9,12 +12,69 @@ use gpui_component::{
 };
 
 use crate::system::flows::icon_path;
-use crate::system::flows::store::load_flows;
+use crate::system::flows::store::{flows_dir, load_flows};
 use crate::ui::menu::app_menu::{self, SelectFont};
 use crate::ui::omarchy_page::updates::OmarchyUpdates;
 
+/// A flow as the Run submenu lists it.
+#[derive(Debug, Clone)]
+struct MenuFlow {
+    id: String,
+    name: String,
+    icon: String,
+}
+
+/// Each file of the flows folder by name, modification time and length;
+/// `None` when the folder cannot be read.
+type FolderStamp = Option<Vec<(std::ffi::OsString, Option<SystemTime>, u64)>>;
+
+fn folder_stamp() -> FolderStamp {
+    let dir = flows_dir().ok()?;
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let meta = std::fs::metadata(entry.path()).ok()?;
+            Some((entry.file_name(), meta.modified().ok(), meta.len()))
+        })
+        .collect();
+    files.sort();
+    Some(files)
+}
+
+/// The flows the Run submenu offers. Opening the menu costs one listing
+/// of the folder; the files are read and parsed again only when one was
+/// added, removed or changed, so a deleted flow never stays in the menu.
+#[derive(Debug, Default)]
+struct FlowsMenu {
+    /// The folder as it was when `flows` was read; `None` before the first.
+    read_at: Option<FolderStamp>,
+    flows: Vec<MenuFlow>,
+}
+
+impl FlowsMenu {
+    fn current(&mut self) -> Vec<MenuFlow> {
+        // Taken before the read: a change made during it is read next time.
+        let stamp = folder_stamp();
+        if self.read_at.as_ref() != Some(&stamp) {
+            self.flows = load_flows()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|flow| MenuFlow {
+                    id: flow.id,
+                    name: flow.name,
+                    icon: flow.icon,
+                })
+                .collect();
+            self.read_at = Some(stamp);
+        }
+        self.flows.clone()
+    }
+}
+
 pub struct MainTitleBar {
     updates: Entity<OmarchyUpdates>,
+    flows_menu: Arc<Mutex<FlowsMenu>>,
     _updates_observer: Subscription,
 }
 
@@ -25,8 +85,17 @@ impl MainTitleBar {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let updates = cx.new(|_| OmarchyUpdates::new());
         let observer = cx.observe(&updates, |_, _, cx| cx.notify());
+        // Read once off the UI thread, so the first open lists the folder
+        // without parsing it.
+        let flows_menu = Arc::new(Mutex::new(FlowsMenu::default()));
+        let warm = flows_menu.clone();
+        cx.background_spawn(async move {
+            warm.lock().unwrap_or_else(|e| e.into_inner()).current();
+        })
+        .detach();
         Self {
             updates,
+            flows_menu,
             _updates_observer: observer,
         }
     }
@@ -38,6 +107,7 @@ impl MainTitleBar {
 
 impl Render for MainTitleBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let flows_menu = self.flows_menu.clone();
         // A tab group with a later index than the sidebar and page (0), so
         // Tab reaches the title-bar menus last instead of first.
         div().tab_index(1).tab_group().child(
@@ -101,9 +171,9 @@ impl Render for MainTitleBar {
                             .compact()
                             .ghost()
                             .cursor_pointer()
-                            .dropdown_menu(|menu: PopupMenu, window, cx| {
-                                // Read on every open so the list matches the flows folder.
-                                let flows = load_flows().unwrap_or_default();
+                            .dropdown_menu(move |menu: PopupMenu, window, cx| {
+                                // Checked on every open so the list matches the flows folder.
+                                let flows = flows_menu.lock().unwrap_or_else(|e| e.into_inner()).current();
                                 let menu = menu.menu("New flow", Box::new(app_menu::NewFlow))
                                     .menu("New from template", Box::new(app_menu::NewFlowFromTemplate))
                                     .menu("Catalog", Box::new(app_menu::OpenCatalog))
