@@ -301,7 +301,17 @@ pub fn load(id: &str) -> Vec<Run> {
 
 /// The newest run of the flow, if it ever ran.
 pub fn last(id: &str) -> Option<Run> {
-    load(id).into_iter().next()
+    // Only the newest line that parses: the Flows page asks this of every
+    // flow on every load, and a history holds up to 75 runs with steps.
+    newest_run(&fs::read_to_string(history_path(id).ok()?).ok()?)
+}
+
+/// The last line of a history that parses, read from the end.
+fn newest_run(text: &str) -> Option<Run> {
+    text.lines()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+        .find_map(|line| serde_json::from_str(line).ok())
 }
 
 /// Forgets the flow's runs.
@@ -449,6 +459,22 @@ mod tests {
         // The step that was cut short is not listed as a failure.
         assert_eq!(stopped.steps[0].result, StepResult::Cancelled);
         assert_eq!(stopped.steps[0].detail, "");
+    }
+
+    #[test]
+    fn the_newest_run_is_the_last_line_that_parses() {
+        let flow = flow();
+        let mut older = Recorder::new(&flow, "Editor").finish(&flow, &Outcome::default(), false);
+        older.started = 10;
+        let mut newer = older.clone();
+        newer.started = 20;
+        let text = format!(
+            "{}\n{}\n{{torn\n\n",
+            serde_json::to_string(&older).unwrap(),
+            serde_json::to_string(&newer).unwrap()
+        );
+        assert_eq!(newest_run(&text).map(|run| run.started), Some(20));
+        assert!(newest_run("").is_none());
     }
 
     #[test]
