@@ -27,9 +27,10 @@ cargo add <crate_name>
 ## Tech Stack
 
 - **Rust Edition:** 2024
-- **UI Framework:** GPUI via `gpui-pre` 0.3.x (longbridge's weekly snapshot of Zed's gpui; Zed's crates.io `gpui` stopped at 0.2.2). Renamed in `Cargo.toml` so code keeps `use gpui::*`. `gpui-pre-platform` (as `gpui_platform`, features `wayland` + `x11`) owns `application()`.
-- **Components:** GPUI Kit 0.7 — `gpui-component` (styled), `gpui-base` (unstyled behaviour, focus traps), `gpui-kit` (facade; required in the graph because gpui's macros resolve paths through it), `gpui-kit-assets` (Lucide icons, no brand icons)
-- **Pinning:** every `gpui*` crate is pinned exactly (`=`) and bumped together; `gpui-pre` patch releases are not semver-stable.
+- **Toolchain:** Rust 1.100.0 (`rust-toolchain.toml`); GPUI Kit 1.0's macros (`gpui-macros`, `gpui-pre-macros`) call `str::trim_prefix`, which is stable only from 1.100.
+- **UI Framework:** GPUI 0.3 — Zed's standalone `gpui` release on crates.io, which GPUI Kit 1.0 builds on (its `gpui-pre` feature selects it, the name kept for compatibility; gpui-base also pulls in the `gpui-pre-macros` snapshot). `gpui_platform` (features `wayland` + `x11`) owns `application()`. `App::open_window`/`AsyncApp::open_window` are asynchronous: they return a `Task` to `.await`, and the build closure is `'static`. `Keystroke::parse` takes only a `&'static str`; parse a runtime string with `Keystroke::parse_with_os(s, OperatingSystem::Linux)`.
+- **Components:** GPUI Kit 1.0 — `gpui-component` (styled), `gpui-base` (unstyled behaviour, focus traps, text selection), `gpui-kit` (facade with `default-features = false` and the `gpui-pre` feature; required in the graph because gpui's macros resolve paths through it), `gpui-kit-assets` (Lucide icons, no brand icons)
+- **Pinning:** every `gpui*` crate is pinned exactly (`=`) and bumped together; gpui and the Kit's snapshot macros are not semver-stable, so take the exact versions the new `gpui-base` requires (`cargo info gpui-base@<v>`).
 - **Async Runtime:** smol 2.0.2
 - **Serialization:** serde + serde_json (app state), toml (flow files)
 - **Date/Time:** chrono
@@ -478,7 +479,7 @@ To extend: add variants to `ViewOption` enum and handle them in `cli_args_to_act
 ## Dependencies
 
 Always use `cargo add` to add dependencies. Key crates:
-- `gpui` (= `gpui-pre`), `gpui_platform` (= `gpui-pre-platform`), `gpui-component`, `gpui-base`, `gpui-kit`, `gpui-kit-assets` - UI framework (GPUI Kit; keep the pins in step)
+- `gpui`, `gpui_platform`, `gpui-component`, `gpui-base`, `gpui-kit`, `gpui-kit-assets` - UI framework (GPUI Kit; keep the pins in step)
 - `smol` - Async runtime
 - `serde`, `serde_json` - Serialization
 - `dirs` - Cross-platform directories

@@ -1935,10 +1935,21 @@ fn a_flow_becomes_a_template_and_the_template_can_be_deleted(cx: &mut TestAppCon
     settle(cx, handle);
     with(cx, handle, |window, cx| {
         assert!(window.has_active_dialog(cx), "asks before discarding");
-        // Enter alone confirms nothing: no button has focus yet.
+        // Enter alone confirms nothing: the dialog opens on Cancel, the
+        // safe answer, so Enter closes it and the template stays.
+        assert_eq!(window.find("cancel").focused(), Some(true));
+        assert_eq!(window.find("ok").focused(), Some(false));
         window.press("enter", cx);
-        assert!(window.has_active_dialog(cx));
+    });
+    settle(cx, handle);
+    with(cx, handle, |window, cx| {
+        assert!(!window.has_active_dialog(cx), "Enter cancelled");
         assert!(template("user:ui-keeper").is_some());
+        window.click(("template-delete", 0usize), cx);
+    });
+    settle(cx, handle);
+    with(cx, handle, |window, cx| {
+        assert!(window.has_active_dialog(cx), "asks again");
         window.click("ok", cx);
     });
     settle(cx, handle);

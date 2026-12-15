@@ -307,19 +307,21 @@ fn main() -> ExitCode {
                 ),
                 ..Default::default()
             };
-            let window_handle = cx.open_window(window_options, |window, cx| {
-                let title_bar = cx.new(MainTitleBar::new);
-                OmarchyUpdates::start_periodic(title_bar.read(cx).updates().clone(), cx);
-                let main_view =
-                    cx.new(|cx| MainWindowView::new(title_bar, initial_page.clone(), window, cx));
-                // Background loops start here, never in a view, so a
-                // headless test window has none.
-                main_view.update(cx, |view, cx| {
-                    view.watch_runs(cx);
-                    view.watch_settings(window, cx);
-                });
-                cx.new(|cx| Root::new(main_view, window, cx))
-            })?;
+            let window_handle = cx
+                .open_window(window_options, move |window, cx| {
+                    let title_bar = cx.new(MainTitleBar::new);
+                    OmarchyUpdates::start_periodic(title_bar.read(cx).updates().clone(), cx);
+                    let main_view = cx
+                        .new(|cx| MainWindowView::new(title_bar, initial_page.clone(), window, cx));
+                    // Background loops start here, never in a view, so a
+                    // headless test window has none.
+                    main_view.update(cx, |view, cx| {
+                        view.watch_runs(cx);
+                        view.watch_settings(window, cx);
+                    });
+                    cx.new(|cx| Root::new(main_view, window, cx))
+                })
+                .await?;
 
             window_handle.update(cx, |_view, window, _cx| {
                 window.activate_window();
