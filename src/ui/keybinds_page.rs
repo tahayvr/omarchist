@@ -4,5 +4,6 @@ pub mod keybind_dialog;
 pub mod keybinds_table;
 pub mod keybinds_view;
 pub mod keystroke_input;
+pub mod rows;
 
 pub use keybinds_view::KeybindsView;

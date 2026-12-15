@@ -408,8 +408,9 @@ impl MainWindowView {
             },
             ActivePage::Keybinds => match &self.keybinds_view {
                 // The Flows page saves keybinds too, and bindings.lua may
-                // have been edited: every visit rescans.
-                Some(view) => view.update(cx, |view, cx| view.refresh(window, cx)),
+                // have been edited: every visit reads again (a kept scan while
+                // no file changed).
+                Some(view) => view.update(cx, |view, cx| view.visit(window, cx)),
                 None => {
                     let keybinds_view = cx.new(|cx| KeybindsView::new(window, cx));
                     self.keybinds_root = Some(keybinds_view.clone().into());
