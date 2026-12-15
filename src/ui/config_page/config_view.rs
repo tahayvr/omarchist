@@ -1205,11 +1205,20 @@ impl ConfigView {
     }
 
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.polling {
+        // Nobody sees the values while the window is on another workspace;
+        // `poll_now` reads them when it comes back.
+        if self.polling || !crate::ui::visibility::window_shown(cx) {
             return;
         }
         let reads = self.reads_on(&self.shown_pages(cx), |c| c == Changes::Poll);
         self.reread(reads, true, window, cx);
+    }
+
+    /// The window is back on screen: the values the poll skipped.
+    pub fn poll_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.live.is_some() {
+            self.poll(window, cx);
+        }
     }
 
     /// Back in the window: what only changes through a terminal or an

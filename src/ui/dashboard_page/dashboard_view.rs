@@ -141,8 +141,9 @@ impl DashboardView {
     }
 
     /// Tells the page whether it is the one on screen.
-    pub fn set_shown(&mut self, shown: bool) {
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.shown = shown;
+        self.flows.update(cx, |card, _| card.shown = shown);
     }
 
     /// Starts the cards' polls; see `MainWindowView::watch_runs`. The Flows
@@ -160,15 +161,13 @@ impl DashboardView {
                 tick = tick.wrapping_add(1);
                 let alive = this
                     .update(cx, |this, cx| {
-                        if this.shown {
+                        if this.shown && crate::ui::visibility::window_shown(cx) {
                             // Its checks scan the Hyprland config and read
                             // every flow, so they run less often.
                             if tick.is_multiple_of(5) {
                                 this.attention.update(cx, |card, cx| card.refresh(cx));
                             }
-                            this.look.update(cx, |card, cx| card.refresh(cx));
-                            this.quick.update(cx, |card, cx| card.refresh(cx));
-                            this.system.update(cx, |card, cx| card.refresh(cx));
+                            this.poll(cx);
                         }
                     })
                     .is_ok();
@@ -178,6 +177,14 @@ impl DashboardView {
             }
         })
         .detach();
+    }
+
+    /// Reads what the cards show that changes on its own (the look, the
+    /// quick settings, the battery and memory), as the poll does.
+    pub fn poll(&mut self, cx: &mut Context<Self>) {
+        self.look.update(cx, |card, cx| card.poll(cx));
+        self.quick.update(cx, |card, cx| card.refresh(cx));
+        self.system.update(cx, |card, cx| card.poll(cx));
     }
 
     /// A card in the section that scrolls it into view when it takes focus.

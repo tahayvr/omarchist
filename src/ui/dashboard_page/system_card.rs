@@ -117,37 +117,56 @@ pub(crate) fn displays_text(monitors_json: &str) -> Option<String> {
     (!shown.is_empty()).then(|| shown.join(", "))
 }
 
-fn load() -> Vec<Fact> {
-    let mut facts = Vec::new();
-    let mut add = |label: &'static str, value: Option<String>| {
-        if let Some(value) = value {
-            facts.push(Fact { label, value });
-        }
-    };
+/// What does not change while the Dashboard is open, read once a visit:
+/// three of these are scripts or processes that would otherwise run on
+/// every tick of the poll.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Steady {
+    omarchy: Option<String>,
+    hyprland: Option<String>,
+    kernel: Option<String>,
+    disk: Option<String>,
+}
+
+fn load_steady() -> Steady {
     let channel = output_of("omarchy-channel-current", &[]).filter(|c| c != "unknown");
-    add(
-        "Omarchy",
-        installed_version().map(|version| match channel {
+    Steady {
+        omarchy: installed_version().map(|version| match channel {
             Some(channel) => format!("{version} · {channel}"),
             None => version,
         }),
-    );
-    add(
-        "Hyprland",
-        output_of("hyprctl", &["-j", "version"]).and_then(|json| {
+        hyprland: output_of("hyprctl", &["-j", "version"]).and_then(|json| {
             let version: serde_json::Value = serde_json::from_str(&json).ok()?;
             ["version", "tag"]
                 .iter()
                 .find_map(|key| version.get(key)?.as_str().map(str::to_string))
                 .filter(|v| !v.is_empty())
         }),
-    );
-    add(
-        "Kernel",
-        std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        kernel: std::fs::read_to_string("/proc/sys/kernel/osrelease")
             .ok()
             .map(|k| k.trim().to_string()),
-    );
+        disk: dirs::home_dir()
+            .and_then(|home| {
+                output_of(
+                    "df",
+                    &["-B1", "--output=size,used", &home.to_string_lossy()],
+                )
+            })
+            .and_then(|df| disk_text(&df)),
+    }
+}
+
+/// Every fact, the steady ones as last read and the changing ones now.
+fn load(steady: &Steady) -> Vec<Fact> {
+    let mut facts = Vec::new();
+    let mut add = |label: &'static str, value: Option<String>| {
+        if let Some(value) = value {
+            facts.push(Fact { label, value });
+        }
+    };
+    add("Omarchy", steady.omarchy.clone());
+    add("Hyprland", steady.hyprland.clone());
+    add("Kernel", steady.kernel.clone());
     let power = power();
     add(
         "Battery",
@@ -173,17 +192,7 @@ fn load() -> Vec<Fact> {
             .ok()
             .and_then(|meminfo| memory_text(&meminfo)),
     );
-    add(
-        "Disk",
-        dirs::home_dir()
-            .and_then(|home| {
-                output_of(
-                    "df",
-                    &["-B1", "--output=size,used", &home.to_string_lossy()],
-                )
-            })
-            .and_then(|df| disk_text(&df)),
-    );
+    add("Disk", steady.disk.clone());
     add(
         "Up for",
         std::fs::read_to_string("/proc/uptime")
@@ -197,6 +206,9 @@ fn load() -> Vec<Fact> {
 pub struct SystemCard {
     facts: Vec<Fact>,
     loaded: bool,
+    steady: Steady,
+    /// A read is on its way; a slow `hyprctl` never piles reads up.
+    reading: bool,
     /// Over the facts that open a page, in their order.
     list: RowList,
 }
@@ -206,6 +218,8 @@ impl SystemCard {
         let mut card = Self {
             facts: Vec::new(),
             loaded: false,
+            steady: Steady::default(),
+            reading: false,
             list: RowList::new(cx),
         };
         card.refresh(cx);
@@ -229,10 +243,34 @@ impl SystemCard {
         }
     }
 
+    /// Reads every fact again: a visit, or Ctrl+R.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.read(true, cx);
+    }
+
+    /// Reads the facts that change (battery, memory, displays) again, for
+    /// the Dashboard's poll.
+    pub fn poll(&mut self, cx: &mut Context<Self>) {
+        self.read(false, cx);
+    }
+
+    fn read(&mut self, steady_too: bool, cx: &mut Context<Self>) {
+        if self.reading {
+            return;
+        }
+        self.reading = true;
+        let steady = (!steady_too).then(|| self.steady.clone());
         cx.spawn(async move |this, cx| {
-            let facts = cx.background_spawn(async { load() }).await;
+            let (steady, facts) = cx
+                .background_spawn(async move {
+                    let steady = steady.unwrap_or_else(load_steady);
+                    let facts = load(&steady);
+                    (steady, facts)
+                })
+                .await;
             this.update(cx, |this, cx| {
+                this.reading = false;
+                this.steady = steady;
                 if this.facts != facts || !this.loaded {
                     this.facts = facts;
                     this.loaded = true;

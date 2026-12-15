@@ -71,6 +71,16 @@ struct Row {
     writing: bool,
 }
 
+impl Row {
+    /// Whether the two draw the same.
+    fn same_as(&self, other: &Row) -> bool {
+        self.item.id == other.item.id
+            && self.value == other.value
+            && self.choices == other.choices
+            && self.writing == other.writing
+    }
+}
+
 /// What is read off the UI thread for one item.
 struct Loaded {
     id: &'static str,
@@ -116,6 +126,12 @@ fn load(items: Vec<(&'static ItemDef, Backing)>) -> Vec<Loaded> {
 pub struct QuickCard {
     rows: Vec<Row>,
     loaded: bool,
+    /// No setting is chosen for the card (read with the rows, not in
+    /// `render`, which runs on every frame of the window).
+    nothing_chosen: bool,
+    /// A read is on its way; the Dashboard's poll does not start another
+    /// while a slow script is still answering.
+    reading: bool,
 }
 
 impl QuickCard {
@@ -123,6 +139,8 @@ impl QuickCard {
         let mut card = Self {
             rows: Vec::new(),
             loaded: false,
+            nothing_chosen: false,
+            reading: false,
         };
         card.refresh(cx);
         card
@@ -131,15 +149,20 @@ impl QuickCard {
     /// Reads every setting again. A value being written keeps what was
     /// chosen until its own read-back arrives.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.reading {
+            return;
+        }
+        self.reading = true;
         cx.spawn(async move |this, cx| {
-            let ids = chosen_ids();
-            let loaded = cx
-                .background_spawn({
-                    let ids = ids.clone();
-                    async move { load(items_for(&ids)) }
+            let (ids, loaded) = cx
+                .background_spawn(async move {
+                    let ids = chosen_ids();
+                    let loaded = load(items_for(&ids));
+                    (ids, loaded)
                 })
                 .await;
             this.update(cx, |this, cx| {
+                this.reading = false;
                 let writing: Vec<(&'static str, Option<Value>)> = this
                     .rows
                     .iter()
@@ -147,7 +170,7 @@ impl QuickCard {
                     .map(|row| (row.item.id, row.value.clone()))
                     .collect();
                 let items = items_for(&ids);
-                this.rows = loaded
+                let rows: Vec<Row> = loaded
                     .into_iter()
                     .filter_map(|loaded| {
                         let (item, backing) =
@@ -168,8 +191,22 @@ impl QuickCard {
                         })
                     })
                     .collect();
+                // The poll reads every few seconds and mostly finds the
+                // same values; a redraw of the window is only for a change.
+                let unchanged = this.loaded
+                    && this.nothing_chosen == ids.is_empty()
+                    && this.rows.len() == rows.len()
+                    && this
+                        .rows
+                        .iter()
+                        .zip(&rows)
+                        .all(|(old, new)| old.same_as(new));
+                this.nothing_chosen = ids.is_empty();
+                this.rows = rows;
                 this.loaded = true;
-                cx.notify();
+                if !unchanged {
+                    cx.notify();
+                }
             })
             .ok();
         })
@@ -291,7 +328,7 @@ impl Render for QuickCard {
         let body = if self.rows.is_empty() {
             card::empty(
                 if self.loaded {
-                    if chosen_ids().is_empty() {
+                    if self.nothing_chosen {
                         "No settings chosen for this card"
                     } else {
                         "Nothing to switch on this machine"

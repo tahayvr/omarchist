@@ -215,6 +215,19 @@ impl MainWindowView {
             }
         })
         .detach();
+        // The polls pause while the window is on a workspace nobody looks
+        // at; what they show is read again the moment it comes back.
+        cx.observe_window_visibility(window, |this, visibility, window, cx| {
+            let shown = visibility.is_visible();
+            if shown == crate::ui::visibility::window_shown(cx) {
+                return;
+            }
+            crate::ui::visibility::set_window_shown(shown, cx);
+            if shown {
+                this.on_window_shown(window, cx);
+            }
+        })
+        .detach();
         // Anything emitted before this view existed (the instance socket,
         // the theme watcher) would otherwise wait for the next emit; a
         // touch of the global runs the observer above.
@@ -914,11 +927,27 @@ impl MainWindowView {
         self.sync_settings_watch(window, cx);
     }
 
+    /// The window came back on screen: the page shown reads what its poll
+    /// skipped meanwhile.
+    fn on_window_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_page {
+            ActivePage::Dashboard if self.watch_runs => {
+                self.dashboard_view.update(cx, |view, cx| view.poll(cx));
+            }
+            ActivePage::Configuration if self.watch_settings => {
+                if let Some(view) = &self.config_view {
+                    view.update(cx, |view, cx| view.poll_now(window, cx));
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The Configuration page watches only while it is the page shown.
     fn sync_settings_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let on_dashboard = self.active_page == ActivePage::Dashboard;
         self.dashboard_view
-            .update(cx, |view, _| view.set_shown(on_dashboard));
+            .update(cx, |view, cx| view.set_shown(on_dashboard, cx));
         let shown = self.active_page == ActivePage::Configuration;
         let allowed = self.watch_settings;
         if let Some(view) = &self.config_view {

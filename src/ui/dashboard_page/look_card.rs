@@ -118,6 +118,36 @@ fn load() -> Look {
     }
 }
 
+/// What `load` reads, as stats and a link: the theme's name and colours,
+/// the background, the icon set (`omarchy-icons-current` reads its state
+/// file) and the font (`omarchy-font-current` asks fontconfig, which the
+/// user's `fonts.conf` decides). The poll compares this and runs the three
+/// scripts only after something changed.
+fn inputs() -> Vec<Option<(PathBuf, u64, Option<std::time::SystemTime>, u64)>> {
+    use std::os::unix::fs::MetadataExt;
+    let current = omarchy_state_dir().map(|dir| dir.join("current"));
+    let mut files: Vec<Option<PathBuf>> = vec![
+        current_theme_name_file(),
+        current_theme_dir().map(|dir| dir.join("colors.toml")),
+        current.as_ref().map(|dir| dir.join("icons.name")),
+        dirs::home_dir().map(|home| home.join(".config/fontconfig/fonts.conf")),
+    ];
+    // The background is a link that is pointed elsewhere.
+    files.push(
+        current
+            .map(|dir| dir.join("background"))
+            .and_then(|link| std::fs::canonicalize(link).ok()),
+    );
+    files
+        .into_iter()
+        .map(|file| {
+            let file = file?;
+            let meta = std::fs::metadata(&file).ok()?;
+            Some((file, meta.ino(), meta.modified().ok(), meta.len()))
+        })
+        .collect()
+}
+
 fn is_video(path: &std::path::Path) -> bool {
     path.extension()
         .map(|ext| ext.to_string_lossy().to_lowercase())
@@ -147,6 +177,10 @@ pub(crate) fn background_name(path: &std::path::Path) -> String {
 pub struct LookCard {
     look: Look,
     loaded: bool,
+    /// What the shown look was read from (`inputs`).
+    inputs: Vec<Option<(PathBuf, u64, Option<std::time::SystemTime>, u64)>>,
+    /// A read is on its way.
+    reading: bool,
     /// Set while the next background is being switched in.
     switching: bool,
 }
@@ -156,16 +190,54 @@ impl LookCard {
         let mut card = Self {
             look: Look::default(),
             loaded: false,
+            inputs: Vec::new(),
+            reading: false,
             switching: false,
         };
         card.refresh(cx);
         card
     }
 
+    /// Reads the look again: a visit, Ctrl+R, a new background.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.read(None, cx);
+    }
+
+    /// For the Dashboard's poll: reads the look again only when a file it
+    /// comes from changed.
+    pub fn poll(&mut self, cx: &mut Context<Self>) {
+        if self.loaded {
+            self.read(Some(self.inputs.clone()), cx);
+        } else {
+            self.refresh(cx);
+        }
+    }
+
+    fn read(
+        &mut self,
+        known: Option<Vec<Option<(PathBuf, u64, Option<std::time::SystemTime>, u64)>>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.reading {
+            return;
+        }
+        self.reading = true;
         cx.spawn(async move |this, cx| {
-            let look = cx.background_spawn(async { load() }).await;
+            let read = cx
+                .background_spawn(async move {
+                    let inputs = inputs();
+                    if known.as_ref() == Some(&inputs) {
+                        return None;
+                    }
+                    Some((inputs, load()))
+                })
+                .await;
             this.update(cx, |this, cx| {
+                this.reading = false;
+                let Some((inputs, look)) = read else {
+                    return;
+                };
+                this.inputs = inputs;
                 if this.look != look || !this.loaded {
                     this.look = look;
                     this.loaded = true;

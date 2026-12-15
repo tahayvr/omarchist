@@ -221,6 +221,14 @@ impl FlowsView {
     pub fn watch_runs(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
+                let Ok(shown) = this.update(cx, |_, cx| crate::ui::visibility::window_shown(cx))
+                else {
+                    break;
+                };
+                if !shown {
+                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                    continue;
+                }
                 let ids: HashSet<String> = cx
                     .background_spawn(async {
                         running::list().into_iter().map(|run| run.id).collect()

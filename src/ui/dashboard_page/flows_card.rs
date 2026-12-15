@@ -256,6 +256,8 @@ pub struct FlowsCard {
     battery: Option<u8>,
     /// Every flow running anywhere, read from the run registry every second.
     running: Vec<Running>,
+    /// The Dashboard is the page on screen; the registry is read meanwhile.
+    pub(crate) shown: bool,
     /// The flow this card started, until its run ends.
     starting: Option<String>,
     /// Ids of the pinned flows, in the order they were pinned.
@@ -278,6 +280,7 @@ impl FlowsCard {
             service_pending: false,
             battery: None,
             running: Vec::new(),
+            shown: true,
             starting: None,
             pinned: Vec::new(),
             pinned_list: RowList::new(cx),
@@ -322,6 +325,16 @@ impl FlowsCard {
     pub fn watch_runs(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
+                // Only while the Dashboard is on screen (`set_shown`).
+                let Ok(wanted) = this.update(cx, |this, cx| {
+                    this.shown && crate::ui::visibility::window_shown(cx)
+                }) else {
+                    break;
+                };
+                if !wanted {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    continue;
+                }
                 let now = cx.background_spawn(async { running::list() }).await;
                 let alive = this
                     .update(cx, |this, cx| {

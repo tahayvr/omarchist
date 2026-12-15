@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::App;
+use gpui::{App, AppContext};
 use gpui_component::{Theme, ThemeConfig, ThemeMode, ThemeSet};
 use smol::Timer;
 
@@ -444,18 +444,28 @@ fn current_colors_modified() -> Option<std::time::SystemTime> {
 // Check the omarchy current theme every second: a switch (or a re-apply
 // of the same theme) reloads the app's own look and moves the "Applied"
 // marker; a change to the themes folder refreshes the Themes page.
+// The files are read off the UI thread, and not at all while the window is
+// on a workspace nobody looks at: the first tick after it shows catches up.
 pub fn spawn_ui_theme_watcher(cx: &mut App) {
+    let read = || {
+        (
+            get_active_omarchy_theme_name(),
+            user_themes_dir_modified(),
+            current_colors_modified(),
+        )
+    };
     cx.spawn(async move |cx| {
-        let mut last_theme_name: Option<String> = get_active_omarchy_theme_name();
-        let mut last_dir_modified = user_themes_dir_modified();
-        let mut last_colors_modified = current_colors_modified();
+        let (mut last_theme_name, mut last_dir_modified, mut last_colors_modified) =
+            cx.background_spawn(async move { read() }).await;
 
         loop {
             Timer::after(POLL_INTERVAL).await;
+            if !cx.update(|cx| crate::ui::visibility::window_shown(cx)) {
+                continue;
+            }
 
-            let current_theme_name = get_active_omarchy_theme_name();
-            let dir_modified = user_themes_dir_modified();
-            let colors_modified = current_colors_modified();
+            let (current_theme_name, dir_modified, colors_modified) =
+                cx.background_spawn(async move { read() }).await;
 
             if current_theme_name != last_theme_name || colors_modified != last_colors_modified {
                 last_theme_name = current_theme_name;
