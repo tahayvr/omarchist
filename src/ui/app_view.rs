@@ -1299,7 +1299,16 @@ impl Render for MainWindowView {
                             .size_full()
                             .overflow_hidden()
                             .p_4()
-                            .child(self.current_page_view()),
+                            // Cached: a hover in the sidebar, a title bar
+                            // update or a toast redraws the window around
+                            // the page, not the page. The page draws again
+                            // when it or anything it reads notifies, when
+                            // its size changes, and on a refresh (focus,
+                            // theme).
+                            .child(
+                                self.current_page_view()
+                                    .cached(StyleRefinement::default().size_full()),
+                            ),
                     ),
             )
     }
