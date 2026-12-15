@@ -156,14 +156,18 @@ pub fn strip_steps(flow: &Flow, summaries: &SummaryContext) -> Vec<StripStep> {
 /// the shape of the flow at a glance.
 pub fn step_strip(steps: &[StripStep], cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    let mut row = h_flex().gap_1().items_center().flex_wrap();
+    // A definite width: a template card's column hugs its content, and a
+    // wrapping row sized to fit is laid out once more to find that size.
+    let mut row = h_flex().w_full().gap_1().items_center().flex_wrap();
     let count = steps.len();
     for (ix, step) in steps.iter().enumerate() {
-        row = row.child(
-            div()
-                .opacity(if step.enabled { 1. } else { 0.4 })
-                .child(step.summary.tile(px(24.), cx)),
-        );
+        // The tile itself is the row's item: a wrapper around each one made
+        // the Templates page's frame a fifth slower.
+        row = row.child(step.summary.tile_div(px(24.), cx).opacity(if step.enabled {
+            1.
+        } else {
+            0.4
+        }));
         if ix + 1 < count {
             row = row.child(
                 Icon::new(Icon::empty())
