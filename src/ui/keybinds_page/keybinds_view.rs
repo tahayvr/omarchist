@@ -2,10 +2,10 @@
 // the user's bindings.lua, Omarchist's overrides) in a searchable table.
 //
 // Data flow: `refresh` scans the config on a background thread
-// (`scan_keybinds`) and loads `keybinds.json`; `rebuild_rows` combines the
-// two with conflict detection, the active filter, and the search query, and
-// hands the rows to the table delegate.
-use std::collections::HashMap;
+// (`scan_keybinds`) and loads `keybinds.json`; `rebuild_index` combines the
+// two with conflict detection into a `RowIndex` once, and `rebuild_rows`
+// (every keystroke) filters and searches that index and hands the rows to
+// the table delegate.
 use std::rc::Rc;
 
 use crate::ui::notify;
@@ -24,12 +24,10 @@ use gpui_component::{
 use crate::system::config::hypr_setup::HOOK_RESTORED_MESSAGE;
 use crate::system::hyprland_config::manager;
 use crate::system::keybinds::chord::{Chord, ModMask};
-use crate::system::keybinds::conflicts::find_conflicts;
 use crate::system::keybinds::overrides::{KeybindOverrides, Override, restore_specs};
 use crate::system::keybinds::replay::{ScanResult, scan_keybinds};
-use crate::system::keybinds::search::score;
 use crate::system::keybinds::store::{load_overrides, save_overrides};
-use crate::system::keybinds::{BindIdentity, BindStatus, Dispatcher, Keybind, Origin};
+use crate::system::keybinds::{BindIdentity, Keybind, Origin};
 use crate::ui::focus;
 use crate::ui::keybinds_page::keybind_dialog::{
     DialogMode, KeybindDialog, KeybindDialogEvent, open_keybind_dialog,
@@ -38,6 +36,7 @@ use crate::ui::keybinds_page::keybinds_table::{
     EmptyReason, KeybindRow, KeybindsTableDelegate, RowKind,
 };
 use crate::ui::keybinds_page::keystroke_input::{KeystrokeInput, KeystrokeInputEvent};
+use crate::ui::keybinds_page::rows::{KeybindFilter, Query, RowIndex};
 use crate::ui::text::selectable;
 
 const KEY_CONTEXT: &str = "KeybindsPage";
@@ -96,55 +95,6 @@ pub struct ResetRow(pub usize);
 #[action(namespace = keybinds, no_json)]
 pub struct CopyCommand(pub usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeybindFilter {
-    All,
-    Modified,
-    Conflicts,
-    Default,
-    User,
-}
-
-impl KeybindFilter {
-    const ALL: [KeybindFilter; 5] = [
-        KeybindFilter::All,
-        KeybindFilter::Modified,
-        KeybindFilter::Conflicts,
-        KeybindFilter::Default,
-        KeybindFilter::User,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            KeybindFilter::All => "All",
-            KeybindFilter::Modified => "Modified",
-            KeybindFilter::Conflicts => "Conflicts",
-            KeybindFilter::Default => "Omarchy",
-            KeybindFilter::User => "Mine",
-        }
-    }
-
-    fn accepts(self, row: &KeybindRow) -> bool {
-        match self {
-            KeybindFilter::All => true,
-            KeybindFilter::Modified => matches!(
-                row.kind,
-                RowKind::Modified { .. } | RowKind::Custom | RowKind::Disabled | RowKind::Stale
-            ),
-            KeybindFilter::Conflicts => row.conflict,
-            KeybindFilter::Default => row.bind.origin == Origin::Default,
-            KeybindFilter::User => row.bind.origin != Origin::Default,
-        }
-    }
-}
-
-#[derive(Debug, Default, Clone, Copy)]
-struct Counts {
-    total: usize,
-    modified: usize,
-    conflicts: usize,
-}
-
 pub struct KeybindsView {
     pub focus_handle: FocusHandle,
     scan: Option<ScanResult>,
@@ -164,7 +114,8 @@ pub struct KeybindsView {
     overrides_broken: bool,
     /// A refresh asked for while one was running.
     refresh_pending: bool,
-    counts: Counts,
+    /// Every row the scan and the overrides give, built when either changes.
+    index: RowIndex,
     dialog: Option<(Entity<KeybindDialog>, Subscription)>,
     /// Row to select once the rescan after a save completes.
     pending_reselect: Option<BindIdentity>,
@@ -248,7 +199,7 @@ impl KeybindsView {
             error: None,
             overrides_broken: false,
             refresh_pending: false,
-            counts: Counts::default(),
+            index: RowIndex::default(),
             dialog: None,
             pending_reselect: None,
             add_when_loaded: false,
@@ -329,7 +280,7 @@ impl KeybindsView {
             table.delegate_mut().set_error(self.error.clone());
             cx.notify();
         });
-        self.rebuild_rows(cx);
+        self.rebuild_index(cx);
         if std::mem::take(&mut self.add_when_loaded) {
             self.open_add(window, cx);
         }
@@ -358,21 +309,6 @@ impl KeybindsView {
             self.search.update(cx, |input, cx| input.focus(window, cx));
         }
         self.rebuild_rows(cx);
-    }
-
-    /// Keystroke search: an exact chord, or every chord holding the
-    /// modifiers currently pressed.
-    fn matches_chord_query(&self, row: &KeybindRow) -> bool {
-        if !self.chord_search_on {
-            return true;
-        }
-        if let Some(chord) = &self.chord_query {
-            return row.bind.chord.same_as(chord);
-        }
-        match self.mods_query {
-            Some(mods) => row.bind.chord.mods.contains(mods),
-            None => true,
-        }
     }
 
     fn on_row_activated(&mut self, row_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -741,155 +677,27 @@ impl KeybindsView {
         }
     }
 
-    /// Every displayable row, before filtering and search.
-    fn all_rows(&self) -> Vec<KeybindRow> {
-        let Some(scan) = &self.scan else {
-            return Vec::new();
+    /// Builds every row again from the scan and the overrides; `rebuild_rows`
+    /// then only filters and searches them.
+    fn rebuild_index(&mut self, cx: &mut Context<Self>) {
+        self.index = match &self.scan {
+            Some(scan) => RowIndex::build(&scan.binds, &self.overrides),
+            None => RowIndex::default(),
         };
-        let binds = &scan.binds;
-
-        let mut conflicts_of: HashMap<usize, Vec<usize>> = HashMap::new();
-        for conflict in find_conflicts(binds) {
-            for &ix in &conflict.rows {
-                let others = conflict.rows.iter().copied().filter(|&o| o != ix).collect();
-                conflicts_of.insert(ix, others);
-            }
-        }
-
-        let mut rows: Vec<KeybindRow> = binds
-            .iter()
-            .enumerate()
-            .filter_map(|(ix, bind)| {
-                let (kind, override_ix) = self.classify(bind)?;
-                let others = conflicts_of.remove(&ix).unwrap_or_default();
-                Some(KeybindRow {
-                    conflict: !others.is_empty(),
-                    conflicts_with: others
-                        .iter()
-                        .map(|&o| binds[o].label().to_string())
-                        .collect(),
-                    bind: bind.clone(),
-                    kind,
-                    override_ix,
-                })
-            })
-            .collect();
-        rows.extend(self.stale_rows(binds));
-        rows
+        self.rebuild_rows(cx);
     }
 
-    /// Decides how a scanned bind shows up, or `None` to hide it (a default
-    /// that an Omarchist rebind replaced is represented by the new row).
-    fn classify(&self, bind: &Keybind) -> Option<(RowKind, Option<usize>)> {
-        let identity = bind.identity();
-        if bind.origin == Origin::Omarchist {
-            let produced_by = self
-                .overrides
-                .overrides
-                .iter()
-                .position(|o| o.bind().is_some_and(|spec| spec.identity() == identity));
-            let kind = match produced_by.map(|ix| &self.overrides.overrides[ix]) {
-                Some(Override::Rebind { target, .. }) => RowKind::Modified {
-                    original_keys: target.keys.clone(),
-                },
-                Some(Override::Add { .. }) => RowKind::Custom,
-                // A sibling re-registered by an override's `restore` list:
-                // the original row stands in for it.
-                _ if self.overrides.restored_by(&identity).is_some() => return None,
-                _ => RowKind::Custom,
-            };
-            return Some((kind, produced_by));
-        }
-
-        let override_ix = self.overrides.find_for_target(&identity);
-        let override_ = override_ix.map(|ix| &self.overrides.overrides[ix]);
-        let kind = match (bind.status, override_) {
-            (BindStatus::Active, _) => RowKind::Plain,
-            (
-                BindStatus::Unbound {
-                    by_origin: Origin::Omarchist,
-                    ..
-                },
-                Some(Override::Rebind { .. }),
-            ) => return None,
-            (
-                BindStatus::Unbound {
-                    by_origin: Origin::Omarchist,
-                    ..
-                },
-                _,
-            ) => {
-                // Unbound only because it shares a chord with a changed
-                // bind, and re-registered by that override: still in effect.
-                if self.overrides.restored_by(&identity).is_some() {
-                    RowKind::Plain
-                } else {
-                    RowKind::Disabled
-                }
-            }
-            (BindStatus::Unbound { .. }, _) => RowKind::UnboundByUser,
-        };
-        Some((kind, override_ix))
-    }
-
-    /// Rows for overrides whose target Omarchy no longer ships, so they can
-    /// be reset from the page.
-    fn stale_rows(&self, binds: &[Keybind]) -> Vec<KeybindRow> {
-        self.overrides
-            .stale(binds)
-            .into_iter()
-            .filter_map(|ix| {
-                let target = self.overrides.overrides[ix].target()?;
-                let chord = Chord::parse(&target.keys).ok()?;
-                let dispatcher = match target.dispatcher.split_once(':') {
-                    Some(("exec", cmd)) => Dispatcher::Exec(cmd.to_string()),
-                    Some(("lua", expr)) => Dispatcher::Lua(expr.to_string()),
-                    _ => Dispatcher::Function,
-                };
-                Some(KeybindRow {
-                    bind: Keybind {
-                        seq: u32::MAX,
-                        chord,
-                        keys_raw: target.keys.clone(),
-                        description: target.description.clone(),
-                        dispatcher,
-                        options: Default::default(),
-                        origin: Origin::Omarchist,
-                        source: std::path::PathBuf::new(),
-                        status: BindStatus::Active,
-                    },
-                    kind: RowKind::Stale,
-                    override_ix: Some(ix),
-                    conflict: false,
-                    conflicts_with: Vec::new(),
-                })
-            })
-            .collect()
-    }
-
+    /// Shows the rows the filter and the search pick from the index; runs
+    /// on every keystroke in the search box.
     fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
-        let all = self.all_rows();
-        self.counts = Counts {
-            total: all.iter().filter(|r| !r.is_greyed()).count(),
-            modified: all
-                .iter()
-                .filter(|r| KeybindFilter::Modified.accepts(r))
-                .count(),
-            conflicts: all.iter().filter(|r| r.conflict).count(),
-        };
-
         let query = self.search.read(cx).value().to_string();
         let filter = self.filter;
-        let mut rows: Vec<(u32, KeybindRow)> = all
-            .into_iter()
-            .filter(|row| filter.accepts(row))
-            .filter(|row| self.matches_chord_query(row))
-            .filter_map(|row| score(&query, &row.bind).map(|s| (s, row)))
-            .collect();
-        if !query.trim().is_empty() {
-            rows.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-        }
-        let rows: Vec<KeybindRow> = rows.into_iter().map(|(_, row)| row).collect();
+        let rows = self.index.rows(&Query {
+            text: &query,
+            filter,
+            chord: self.chord_query.as_ref().filter(|_| self.chord_search_on),
+            mods: self.mods_query.filter(|_| self.chord_search_on),
+        });
 
         let empty_reason = if self.error.is_some() {
             EmptyReason::Error
@@ -935,8 +743,8 @@ impl KeybindsView {
             .flex_wrap()
             .children(KeybindFilter::ALL.iter().enumerate().map(|(ix, &filter)| {
                 let count = match filter {
-                    KeybindFilter::Modified => Some(self.counts.modified),
-                    KeybindFilter::Conflicts => Some(self.counts.conflicts),
+                    KeybindFilter::Modified => Some(self.index.counts.modified),
+                    KeybindFilter::Conflicts => Some(self.index.counts.conflicts),
                     _ => None,
                 };
                 let label = match count {
@@ -1018,12 +826,12 @@ impl KeybindsView {
         } else if let Some(error) = &self.error {
             error.clone()
         } else {
-            let mut parts = vec![format!("{} keybinds", self.counts.total)];
-            if self.counts.modified > 0 {
-                parts.push(format!("{} modified", self.counts.modified));
+            let mut parts = vec![format!("{} keybinds", self.index.counts.total)];
+            if self.index.counts.modified > 0 {
+                parts.push(format!("{} modified", self.index.counts.modified));
             }
-            if self.counts.conflicts > 0 {
-                parts.push(format!("{} conflicts", self.counts.conflicts));
+            if self.index.counts.conflicts > 0 {
+                parts.push(format!("{} conflicts", self.index.counts.conflicts));
             }
             parts.join(" · ")
         };

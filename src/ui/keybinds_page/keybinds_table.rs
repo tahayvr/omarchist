@@ -1,6 +1,8 @@
 // The keybind table: a `gpui_component::table::DataTable` delegate over the
 // page's filtered rows. The delegate only renders; the page owns the data
 // and pushes new rows with `set_rows`.
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::{
@@ -12,11 +14,12 @@ use gpui_component::{
 };
 
 use crate::system::flows::StepKind;
+use crate::system::keybinds::keymap::chord_display_parts;
 use crate::system::keybinds::{Keybind, Origin};
 use crate::ui::explain::explain;
-use crate::ui::flows_page::step_summary::SummaryContext;
+use crate::ui::flows_page::step_summary::{StepSummary, SummaryContext};
 use crate::ui::flows_page::step_types::StepGroup;
-use crate::ui::keybinds_page::chord_chips::chord_chips;
+use crate::ui::keybinds_page::chord_chips::chips;
 use crate::ui::keybinds_page::keybinds_view::{CopyCommand, DisableRow, EditRow, ResetRow};
 use crate::ui::palette::{self, Area};
 use crate::ui::text::selectable;
@@ -46,11 +49,79 @@ pub struct KeybindRow {
     /// or affects this row.
     pub override_ix: Option<usize>,
     pub conflict: bool,
-    /// Descriptions of the other binds on this chord, for the tooltip.
-    pub conflicts_with: Vec<String>,
+    /// What the cells draw, made once with the row rather than every frame.
+    drawn: Drawn,
+}
+
+/// A row's text and icon as its cells draw them.
+#[derive(Debug, Clone)]
+struct Drawn {
+    label: SharedString,
+    command: SharedString,
+    keys: Vec<SharedString>,
+    /// What the bind does, as the flow editor sums up the same action;
+    /// `None` for a Lua function from the user's own config.
+    summary: Option<StepSummary>,
+    /// The other binds on this chord, for the conflict card.
+    conflict_note: Option<SharedString>,
+    /// Why the row is the way it is, for the Source tags' card.
+    source_note: Option<SharedString>,
 }
 
 impl KeybindRow {
+    /// A row for `bind`; `conflicts_with` names the other binds on its chord.
+    pub fn new(
+        bind: Keybind,
+        kind: RowKind,
+        override_ix: Option<usize>,
+        conflicts_with: &[&str],
+    ) -> Self {
+        let summary = StepKind::from_dispatcher(bind.dispatcher.clone(), false).map(|kind| {
+            SummaryContext {
+                apps: &[],
+                flows: &[],
+            }
+            .summarize(&kind)
+        });
+        let conflict_note = (!conflicts_with.is_empty()).then(|| {
+            SharedString::from(format!(
+                "Also bound to: {}. Hyprland runs all of them.",
+                conflicts_with.join(", ")
+            ))
+        });
+        let source_note = match &kind {
+            RowKind::Modified { original_keys } => {
+                Some(format!("Default keys: {original_keys}").into())
+            }
+            RowKind::Disabled => Some("Disabled on this page. Reset to bring it back.".into()),
+            RowKind::UnboundByUser => {
+                Some("Removed by hl.unbind in your ~/.config/hypr/bindings.lua".into())
+            }
+            RowKind::Stale => Some(
+                "This change targets a keybind Omarchy no longer ships. Reset to remove it.".into(),
+            ),
+            _ => None,
+        };
+        let drawn = Drawn {
+            label: SharedString::from(bind.label().to_string()),
+            command: SharedString::from(bind.dispatcher.text().to_string()),
+            keys: chord_display_parts(&bind.chord)
+                .into_iter()
+                .map(SharedString::from)
+                .collect(),
+            summary,
+            conflict_note,
+            source_note,
+        };
+        Self {
+            conflict: !conflicts_with.is_empty(),
+            bind,
+            kind,
+            override_ix,
+            drawn,
+        }
+    }
+
     pub fn is_greyed(&self) -> bool {
         matches!(
             self.kind,
@@ -75,7 +146,7 @@ pub struct KeybindsTableDelegate {
     narrow: bool,
     /// The width the columns were last sized for.
     fitted: Pixels,
-    rows: Vec<KeybindRow>,
+    rows: Vec<Rc<KeybindRow>>,
     loading: bool,
     empty_reason: EmptyReason,
     error: Option<String>,
@@ -135,15 +206,15 @@ impl KeybindsTableDelegate {
         true
     }
 
-    pub fn rows(&self) -> &[KeybindRow] {
+    pub fn rows(&self) -> &[Rc<KeybindRow>] {
         &self.rows
     }
 
     pub fn row(&self, ix: usize) -> Option<&KeybindRow> {
-        self.rows.get(ix)
+        self.rows.get(ix).map(Rc::as_ref)
     }
 
-    pub fn set_rows(&mut self, rows: Vec<KeybindRow>, empty_reason: EmptyReason) {
+    pub fn set_rows(&mut self, rows: Vec<Rc<KeybindRow>>, empty_reason: EmptyReason) {
         self.rows = rows;
         self.empty_reason = empty_reason;
     }
@@ -199,18 +270,12 @@ impl KeybindsTableDelegate {
 
     fn render_action_cell(&self, row: &KeybindRow, row_ix: usize, cx: &App) -> AnyElement {
         let theme = cx.theme();
-        let label = row.bind.label().to_string();
         let undescribed = row.bind.description.is_empty();
 
         // What the bind does, as the flow editor draws the same action: an
         // app, a window move, a command, a flow, each in its group's colour.
-        let kind_tile = match StepKind::from_dispatcher(row.bind.dispatcher.clone(), false) {
-            Some(kind) => SummaryContext {
-                apps: &[],
-                flows: &[],
-            }
-            .summarize(&kind)
-            .tile(px(20.), cx),
+        let kind_tile = match &row.drawn.summary {
+            Some(summary) => summary.tile(px(20.), cx),
             // A Lua function from the user's own config.
             None => palette::tile(
                 palette::icon("icons/braces.svg"),
@@ -232,10 +297,9 @@ impl KeybindsTableDelegate {
                     .when(undescribed, |this: Div| {
                         this.italic().text_color(theme.muted_foreground)
                     })
-                    .child(selectable(("kb-action", row_ix), label)),
+                    .child(selectable(("kb-action", row_ix), row.drawn.label.clone())),
             )
-            .when(row.conflict, |this| {
-                let others = row.conflicts_with.join(", ");
+            .when_some(row.drawn.conflict_note.clone(), |this, note| {
                 this.child(explain(
                     ("kb-conflict-why", row_ix),
                     div()
@@ -243,7 +307,7 @@ impl KeybindsTableDelegate {
                         .flex_shrink_0()
                         .text_color(theme.warning)
                         .child(Icon::new(IconName::TriangleAlert).size_4()),
-                    format!("Also bound to: {others}. Hyprland runs all of them."),
+                    note,
                 ))
             });
         // Rows have a fixed height, so the folded Source tags sit inline
@@ -262,7 +326,7 @@ impl KeybindsTableDelegate {
 
     fn render_command_cell(&self, row: &KeybindRow, row_ix: usize, cx: &App) -> AnyElement {
         let theme = cx.theme();
-        let text = row.bind.dispatcher.text().to_string();
+        let text = row.drawn.command.clone();
         let tooltip_text = text.clone();
         div()
             .id(("kb-cmd", row_ix))
@@ -302,18 +366,7 @@ impl KeybindsTableDelegate {
             RowKind::Stale => Some(Tag::warning().rounded(px(0.)).child("Stale")),
         };
 
-        let note = match &row.kind {
-            RowKind::Modified { original_keys } => Some(format!("Default keys: {original_keys}")),
-            RowKind::Disabled => Some("Disabled on this page. Reset to bring it back.".to_string()),
-            RowKind::UnboundByUser => {
-                Some("Removed by hl.unbind in your ~/.config/hypr/bindings.lua".to_string())
-            }
-            RowKind::Stale => Some(
-                "This change targets a keybind Omarchy no longer ships. Reset to remove it."
-                    .to_string(),
-            ),
-            _ => None,
-        };
+        let note = row.drawn.source_note.clone();
 
         let tags = h_flex()
             .id(("kb-source", row_ix))
@@ -412,7 +465,7 @@ impl TableDelegate for KeybindsTableDelegate {
         match col_ix {
             0 => self.render_edit_cell(row, row_ix, cx),
             1 => self.render_action_cell(row, row_ix, cx),
-            2 => chord_chips(&row.bind.chord, row.is_greyed(), cx),
+            2 => chips(&row.drawn.keys, row.is_greyed(), cx),
             3 => self.render_command_cell(row, row_ix, cx),
             _ => self.render_source_cell(row, row_ix, cx),
         }

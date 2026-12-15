@@ -9,26 +9,31 @@ use crate::system::keybinds::chord::{Chord, ModMask};
 use crate::system::keybinds::keymap::chord_display_parts;
 
 pub fn chord_chips(chord: &Chord, muted: bool, cx: &App) -> AnyElement {
-    chips(chord_display_parts(chord), muted, cx)
+    let labels: Vec<SharedString> = chord_display_parts(chord)
+        .into_iter()
+        .map(SharedString::from)
+        .collect();
+    chips(&labels, muted, cx)
 }
 
 /// Chips for modifiers only, used while the recorder waits for a key.
 pub fn modifier_chips(mods: ModMask, cx: &App) -> AnyElement {
-    let labels = mods
+    let labels: Vec<SharedString> = mods
         .names()
         .into_iter()
         .map(|name| match name {
-            "SUPER" => "Super".to_string(),
-            "SHIFT" => "Shift".to_string(),
-            "CTRL" => "Ctrl".to_string(),
-            "ALT" => "Alt".to_string(),
-            other => other.to_string(),
+            "SUPER" => "Super".into(),
+            "SHIFT" => "Shift".into(),
+            "CTRL" => "Ctrl".into(),
+            "ALT" => "Alt".into(),
+            other => SharedString::from(other.to_string()),
         })
         .collect();
-    chips(labels, true, cx)
+    chips(&labels, true, cx)
 }
 
-fn chips(labels: Vec<String>, muted: bool, cx: &App) -> AnyElement {
+/// Chips for labels made ahead (the Keybinds table keeps each row's).
+pub fn chips(labels: &[SharedString], muted: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let text_color = if muted {
         theme.muted_foreground
@@ -41,7 +46,7 @@ fn chips(labels: Vec<String>, muted: bool, cx: &App) -> AnyElement {
         .gap_1()
         .items_center()
         .flex_wrap()
-        .children(labels.into_iter().enumerate().flat_map(|(ix, label)| {
+        .children(labels.iter().enumerate().flat_map(|(ix, label)| {
             let chip = div()
                 .px_1p5()
                 .py_0p5()
@@ -54,7 +59,7 @@ fn chips(labels: Vec<String>, muted: bool, cx: &App) -> AnyElement {
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(text_color)
-                .child(label)
+                .child(label.clone())
                 .into_any_element();
             let separator = (ix + 1 < count).then(|| {
                 div()
