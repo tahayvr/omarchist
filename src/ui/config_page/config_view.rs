@@ -133,8 +133,46 @@ struct PageLoad {
     hidden: Vec<&'static str>,
 }
 
-/// Runs every read of one Omarchy page. Blocking; runs off the UI thread.
+/// What one item of an Omarchy page read: hidden by its `when`, or its
+/// value and choices.
+enum ItemLoad {
+    Hidden,
+    Shown {
+        value: Option<Value>,
+        choices: Option<Vec<Choice>>,
+    },
+}
+
+/// Reads one item: its condition, its value and its choices. Blocking.
+fn load_item(item: &ItemDef) -> ItemLoad {
+    if let Some(when) = item.when
+        && !omarchy_settings::condition_holds(when)
+    {
+        return ItemLoad::Hidden;
+    }
+    let value = match (&item.source, &item.field) {
+        (Source::Omarchy(backing), _) => omarchy_settings::read(backing),
+        (Source::None, FieldDef::Feature { status, .. }) => omarchy_settings::read_from(status),
+        _ => None,
+    };
+    let choices = match &item.field {
+        FieldDef::DynamicDropdown { options } => Some(omarchy_settings::choices(options)),
+        _ => None,
+    };
+    ItemLoad::Shown { value, choices }
+}
+
+/// How many of a page's items are read at once: each is a script or two,
+/// and run one after another a page with a dozen of them showed
+/// "Reading…" for the sum of them all.
+const PARALLEL_READS: usize = 8;
+
+/// Runs every read of one Omarchy page, several items at once. Blocking;
+/// runs off the UI thread.
 fn load_omarchy_page(page_ix: usize) -> PageLoad {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     let mut load = PageLoad {
         page: page_ix,
         values: Vec::new(),
@@ -144,29 +182,38 @@ fn load_omarchy_page(page_ix: usize) -> PageLoad {
     let Some(def) = page(page_ix) else {
         return load;
     };
-    for item in def.groups.iter().flat_map(|g| g.items) {
-        if let Some(when) = item.when
-            && !omarchy_settings::condition_holds(when)
-        {
-            load.hidden.push(item.id);
-            continue;
+    let items: Vec<&'static ItemDef> = def.groups.iter().flat_map(|g| g.items).collect();
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<Option<ItemLoad>>> =
+        Mutex::new((0..items.len()).map(|_| None).collect());
+    std::thread::scope(|scope| {
+        for _ in 0..PARALLEL_READS.min(items.len()) {
+            scope.spawn(|| {
+                loop {
+                    let ix = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(ix) else {
+                        break;
+                    };
+                    let read = load_item(item);
+                    results.lock().unwrap_or_else(|e| e.into_inner())[ix] = Some(read);
+                }
+            });
         }
-        match (&item.source, &item.field) {
-            (Source::Omarchy(backing), _) => {
-                if let Some(value) = omarchy_settings::read(backing) {
+    });
+    let results = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    // In the page's order, as one read after another gave them.
+    for (item, read) in items.iter().zip(results) {
+        match read {
+            Some(ItemLoad::Hidden) => load.hidden.push(item.id),
+            Some(ItemLoad::Shown { value, choices }) => {
+                if let Some(value) = value {
                     load.values.push((item.id, value));
                 }
-            }
-            (Source::None, FieldDef::Feature { status, .. }) => {
-                if let Some(value) = omarchy_settings::read_from(status) {
-                    load.values.push((item.id, value));
+                if let Some(choices) = choices {
+                    load.choices.push((item.id, choices));
                 }
             }
-            _ => {}
-        }
-        if let FieldDef::DynamicDropdown { options } = &item.field {
-            load.choices
-                .push((item.id, omarchy_settings::choices(options)));
+            None => {}
         }
     }
     load

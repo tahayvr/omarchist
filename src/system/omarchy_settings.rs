@@ -518,7 +518,10 @@ pub fn choices(options: &Options) -> Vec<Choice> {
                 value: value.to_string(),
                 reads_as: reads_as.to_string(),
                 label: label.to_string(),
-                available: condition_holds(&["omarchy-cmd-present", binary]),
+                // What `omarchy-cmd-present` asks (`command -v` over PATH),
+                // without a shell per option: the browser, terminal and
+                // editor lists name about twenty-five programs.
+                available: crate::system::flows::requirements::is_installed(binary),
             })
             .collect(),
         Options::Columns {
