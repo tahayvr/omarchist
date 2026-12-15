@@ -295,6 +295,9 @@ impl MainWindowView {
         if let Some(editor) = &self.theme_edit_view {
             editor.update(cx, |editor, cx| editor.flush_pending_saves(cx));
         }
+        if let Some(config) = &self.config_view {
+            config.update(cx, |config, _| config.flush_pending_save());
+        }
         let dirty = matches!(
             self.active_page,
             ActivePage::FlowEdit(_)

@@ -224,6 +224,9 @@ const POLL_EVERY: Duration = Duration::from_secs(2);
 const FOCUS_READ_GAP: Duration = Duration::from_secs(10);
 /// A Hyprland reload this long after one the page caused is its own echo.
 const OWN_RELOAD: Duration = Duration::from_secs(3);
+/// How long a change of a Hyprland setting waits for the next one before
+/// the files are written and Hyprland reloaded.
+const PERSIST_DELAY: Duration = Duration::from_millis(150);
 
 /// Watching for changes made outside the page; dropped when it is hidden.
 struct Live {
@@ -320,6 +323,15 @@ pub struct ConfigView {
     /// Until when a Hyprland reload is this page's own doing.
     own_reload_until: Option<Instant>,
     last_focus_read: Option<Instant>,
+    /// Bumped by every change of a Hyprland setting; a save waits until
+    /// changes pause (`PERSIST_DELAY`), so holding a stepper's arrow writes
+    /// the files and reloads Hyprland once rather than once a step.
+    persist_generation: u64,
+    /// A save and reload are running; another change waits for them.
+    persisting: bool,
+    persist_again: bool,
+    /// The change the files hold (or are being written with).
+    persisted_generation: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -425,6 +437,10 @@ impl ConfigView {
             polling: false,
             own_reload_until: None,
             last_focus_read: None,
+            persist_generation: 0,
+            persisting: false,
+            persist_again: false,
+            persisted_generation: 0,
             _subscriptions: subscriptions,
         };
         // Coming back to the window after changing something elsewhere
@@ -806,47 +822,93 @@ impl ConfigView {
         self.content_focus.focus(window, cx);
     }
 
+    /// Writes the overrides and reloads Hyprland once changes pause; the
+    /// page already shows the new value.
     fn persist(&mut self, cx: &mut Context<Self>) {
-        let saved = self.config_manager.borrow().save();
-        if saved.is_ok() {
-            self.expect_own_reload();
-            // Reload, then ask what Hyprland rejected: a value another
-            // Hyprland version does not know must not look applied.
-            cx.spawn(async move |this, cx| {
-                let verdict = cx
-                    .background_spawn(async { manager::reload_hyprland_checked() })
-                    .await;
-                this.update(cx, |this, cx| {
+        self.persist_generation += 1;
+        let generation = self.persist_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PERSIST_DELAY).await;
+            this.update(cx, |this, cx| {
+                if this.persist_generation == generation {
+                    this.persist_now(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Writes a change still waiting for `PERSIST_DELAY`, now: the window
+    /// is closing. Hyprland reads the file on its next reload.
+    pub fn flush_pending_save(&mut self) {
+        if self.persisted_generation == self.persist_generation {
+            return;
+        }
+        self.persisted_generation = self.persist_generation;
+        if let Err(e) = self.config_manager.borrow().save() {
+            log::error!("Could not save the Hyprland settings on quit: {e}");
+        }
+    }
+
+    /// Writes the overrides off the UI thread, then reloads Hyprland and
+    /// asks what it rejected: a value another Hyprland version does not
+    /// know must not look applied. One at a time; a change made meanwhile
+    /// is written when this one is done.
+    fn persist_now(&mut self, cx: &mut Context<Self>) {
+        if self.persisting {
+            self.persist_again = true;
+            return;
+        }
+        self.persisting = true;
+        self.persisted_generation = self.persist_generation;
+        let manager = self.config_manager.borrow().clone();
+        self.expect_own_reload();
+        cx.spawn(async move |this, cx| {
+            let (saved, verdict) = cx
+                .background_spawn(async move {
+                    let saved = manager.save();
+                    let verdict = saved.is_ok().then(manager::reload_hyprland_checked);
+                    (saved, verdict)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.persisting = false;
+                if let Some(verdict) = verdict {
+                    // The reload happened now, not when it was asked for.
+                    this.expect_own_reload();
                     this.config_errors = match verdict {
                         Ok(errors) => errors,
                         Err(e) => Some(e.to_string()),
                     };
-                    cx.notify();
-                })
-                .ok();
+                }
+                match saved {
+                    Ok(hook_restored) => {
+                        if this
+                            .error
+                            .as_deref()
+                            .is_some_and(|e| e.starts_with("Saving"))
+                        {
+                            this.error = None;
+                        }
+                        if hook_restored {
+                            this.hook_restored = true;
+                        }
+                    }
+                    Err(e) => {
+                        if this.error.is_none() {
+                            this.error = Some(format!("Saving the Hyprland settings failed: {e}"));
+                        }
+                    }
+                }
+                if std::mem::take(&mut this.persist_again) {
+                    this.persist_now(cx);
+                }
+                cx.notify();
             })
-            .detach();
-        }
-        match saved {
-            Ok(hook_restored) => {
-                if self
-                    .error
-                    .as_deref()
-                    .is_some_and(|e| e.starts_with("Saving"))
-                {
-                    self.error = None;
-                }
-                if hook_restored {
-                    self.hook_restored = true;
-                }
-            }
-            Err(e) => {
-                if self.error.is_none() {
-                    self.error = Some(format!("Saving the Hyprland settings failed: {e}"));
-                }
-            }
-        }
-        cx.notify();
+            .ok();
+        })
+        .detach();
     }
 
     fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
