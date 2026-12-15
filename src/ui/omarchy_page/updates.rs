@@ -19,6 +19,8 @@ const STALE_AFTER: Duration = Duration::from_secs(5 * 60);
 /// assuming the terminal never started or the user declined.
 const LAUNCH_GRACE: Duration = Duration::from_secs(30);
 const LOCK_POLL: Duration = Duration::from_secs(2);
+/// How long after launch the first scheduled check waits.
+const FIRST_CHECK_AFTER: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateState {
@@ -138,31 +140,33 @@ impl OmarchyUpdates {
         .detach();
     }
 
-    /// Checks now and again on the schedule set in Settings
-    /// (`check_updates`, `update_check_hours`). The wait is taken in short
-    /// slices against the time of the last check, and the schedule is
-    /// re-read on each, so turning the check on or shortening the interval
-    /// takes effect within a minute rather than after the wait already
-    /// under way.
+    /// Checks on the schedule set in Settings (`check_updates`,
+    /// `update_check_hours`), the first time [`FIRST_CHECK_AFTER`] after
+    /// launch so the two Omarchy scripts do not compete with the first
+    /// page's reads (the Omarchy dialog checks at once when it opens). The
+    /// wait is taken in short slices against the time of the last check,
+    /// whatever started it, and the schedule is re-read on each, so turning
+    /// the check on or shortening the interval takes effect within a minute
+    /// rather than after the wait already under way.
     pub fn start_periodic(this: Entity<Self>, cx: &mut App) {
         let this = this.downgrade();
         cx.spawn(async move |cx| {
             let slice = Duration::from_secs(60).min(DISABLED_RECHECK);
-            let mut last_check: Option<std::time::Instant> = None;
+            smol::Timer::after(FIRST_CHECK_AFTER).await;
             loop {
-                let settings = settings();
-                let due = settings.check_updates
-                    && last_check.is_none_or(|at| {
-                        at.elapsed()
-                            >= Duration::from_secs(
-                                u64::from(settings.update_check_hours.clamp(1, 24 * 7)) * 3600,
-                            )
-                    });
-                if due {
-                    if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
-                        break;
+                let settings = cx.background_spawn(async { settings() }).await;
+                let every = Duration::from_secs(
+                    u64::from(settings.update_check_hours.clamp(1, 24 * 7)) * 3600,
+                );
+                let alive = this.update(cx, |this, cx| {
+                    let due = settings.check_updates
+                        && this.last_checked.is_none_or(|at| at.elapsed() >= every);
+                    if due {
+                        this.refresh(cx);
                     }
-                    last_check = Some(std::time::Instant::now());
+                });
+                if alive.is_err() {
+                    break;
                 }
                 smol::Timer::after(slice).await;
             }
