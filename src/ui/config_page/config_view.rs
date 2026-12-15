@@ -291,6 +291,10 @@ struct OmarchyState {
     hidden: HashSet<&'static str>,
     loaded: HashSet<usize>,
     loading: HashSet<usize>,
+    /// Pages read before that are read again on their next showing: a
+    /// visit or Ctrl+R. They keep their values on screen meanwhile rather
+    /// than going back to Reading….
+    stale: HashSet<usize>,
     errors: HashMap<&'static str, String>,
     /// Items whose change runs in Omarchy's terminal; read back once it
     /// is done, not the moment the terminal opens.
@@ -602,7 +606,8 @@ impl ConfigView {
     /// Omarchy's own menu and the terminal actions run from this page, which
     /// this page cannot observe.
     pub fn refresh_omarchy_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.omarchy.loaded.clear();
+        let read: Vec<usize> = self.omarchy.loaded.iter().copied().collect();
+        self.omarchy.stale.extend(read);
         self.load_page(self.active_page, window, cx);
         self.load_matching_pages(window, cx);
     }
@@ -628,7 +633,8 @@ impl ConfigView {
             );
         }
         cx.notify();
-        self.omarchy.loaded.clear();
+        let read: Vec<usize> = self.omarchy.loaded.iter().copied().collect();
+        self.omarchy.stale.extend(read);
         self.load_page(self.active_page, window, cx);
         self.load_matching_pages(window, cx);
     }
@@ -1061,12 +1067,12 @@ impl ConfigView {
         let Some(def) = page(page_ix) else {
             return;
         };
-        if !page_needs_load(def)
-            || self.omarchy.loaded.contains(&page_ix)
-            || self.omarchy.loading.contains(&page_ix)
-        {
+        let fresh =
+            self.omarchy.loaded.contains(&page_ix) && !self.omarchy.stale.contains(&page_ix);
+        if !page_needs_load(def) || fresh || self.omarchy.loading.contains(&page_ix) {
             return;
         }
+        self.omarchy.stale.remove(&page_ix);
         self.omarchy.loading.insert(page_ix);
         for control in shell_controls(def) {
             self.reload_shell(control, window, cx);
@@ -1138,9 +1144,6 @@ impl ConfigView {
             }
             self.omarchy.choices.insert(id, choices);
         }
-        for id in load.hidden {
-            self.omarchy.hidden.insert(id);
-        }
         // Number inputs were created before the values were known.
         let ids: Vec<&'static str> = page(load.page)
             .into_iter()
@@ -1148,6 +1151,13 @@ impl ConfigView {
             .flat_map(|g| g.items)
             .map(|item| item.id)
             .collect();
+        // A page read again shows an item whose condition holds now.
+        for id in &ids {
+            self.omarchy.hidden.remove(id);
+        }
+        for id in load.hidden {
+            self.omarchy.hidden.insert(id);
+        }
         self.sync_controls(&ids, window, cx);
         cx.notify();
     }
