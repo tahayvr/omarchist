@@ -22,16 +22,17 @@ include = [
 ]
 
 [dependencies]
-# gpui-pre is a weekly snapshot of Zed's unstable gpui; every gpui crate is
-# pinned exactly and bumped together.
-gpui = { package = "gpui-pre", version = "=0.3.8" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.8", features = ["wayland", "x11"] }
-gpui-base = "=0.7.1"
-gpui-component = { version = "=0.7.1", features = ["tree-sitter-lua"] }
-gpui-kit-assets = "=0.7.1"
+# GPUI Kit 1.0 builds on Zed's standalone gpui release (gpui-base adds the
+# gpui-pre-macros snapshot); every gpui crate is pinned exactly and bumped
+# together.
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
+gpui-base = "=1.0.0"
+gpui-component = { version = "=1.0.0", features = ["tree-sitter-lua"] }
+gpui-kit-assets = "=1.0.0"
 # gpui's macros resolve their paths through gpui_kit whenever it is in the
 # dependency graph, so it must be a normal dependency.
-gpui-kit = { version = "=0.7.1", default-features = false, features = ["component"] }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component"] }
 anyhow = "1.0.101"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
@@ -59,7 +60,7 @@ log = "0.4"
 
 [dev-dependencies]
 # Headless UI tests under tests/.
-gpui-kit = { version = "=0.7.1", default-features = false, features = ["component", "test-support"] }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "test-support"] }
 
 # Day-to-day runs (`just run`): the app crate is built unoptimized and
 # recompiles in seconds, dependencies are built optimized once so gpui
@@ -89,5 +90,5 @@ strip = true        # Automatically strip symbols from the binary
 [profile.dev.package.taffy]
 opt-level = 3
 
-[profile.dev.package.gpui-pre]
+[profile.dev.package.gpui]
 opt-level = 1

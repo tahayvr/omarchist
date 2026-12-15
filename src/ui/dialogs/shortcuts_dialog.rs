@@ -13,7 +13,7 @@ fn key_caps(keys: &str, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let mut parts: Vec<String> = Vec::new();
     for stroke in keys.split_whitespace() {
-        let Ok(keystroke) = Keystroke::parse(stroke) else {
+        let Ok(keystroke) = Keystroke::parse_with_os(stroke, OperatingSystem::Linux) else {
             parts.push(stroke.to_string());
             continue;
         };
