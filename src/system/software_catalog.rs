@@ -605,13 +605,97 @@ pub fn condition_holds(condition: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// A condition that only asks whether packages are installed:
+/// `omarchy-pkg-present a b`, or its negation `! omarchy-pkg-present a`.
+/// More than half of the menu's conditions are this; each costs bash, the
+/// script's bash and a `pacman -Q`, while `pkg_present_batch` answers all
+/// of them with one `pacman`. Anything else (a version, a glob, a second
+/// command) is left to bash.
+fn pkg_present_query(condition: &str) -> Option<(bool, Vec<&str>)> {
+    let words: Vec<&str> = condition.split_whitespace().collect();
+    let (negated, words) = match words.as_slice() {
+        ["!", rest @ ..] => (true, rest),
+        rest => (false, rest),
+    };
+    let (["omarchy-pkg-present"], names) = words.split_at_checked(1)? else {
+        return None;
+    };
+    let plain = |name: &&str| {
+        !name.is_empty()
+            && !name.starts_with('-')
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "@._+-".contains(c))
+    };
+    (!names.is_empty() && names.iter().all(plain)).then(|| (negated, names.to_vec()))
+}
+
+/// Which of `names` are not installed, from one `pacman -T`: it prints the
+/// names no installed package satisfies, which is exactly when `pacman -Q
+/// <name>` (what `omarchy-pkg-present` runs) fails, providers included
+/// (`pacman -Q sh` answers with bash). `None` when pacman cannot answer,
+/// and bash decides instead.
+fn missing_packages(names: &[&str]) -> Option<HashSet<String>> {
+    if names.is_empty() {
+        return Some(HashSet::new());
+    }
+    let output = Command::new("pacman")
+        .arg("-T")
+        .arg("--")
+        .args(names)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    // 0: every name is satisfied; 127: the ones printed are not.
+    match output.status.code() {
+        Some(0) | Some(127) => Some(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_string)
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
 /// Answers every condition, `PARALLEL_CHECKS` at a time. Blocking: run it
 /// off the UI thread.
 pub fn evaluate<'a>(conditions: impl IntoIterator<Item = &'a str>) -> HashMap<String, bool> {
+    evaluate_with(conditions, missing_packages)
+}
+
+fn evaluate_with<'a>(
+    conditions: impl IntoIterator<Item = &'a str>,
+    missing: impl FnOnce(&[&str]) -> Option<HashSet<String>>,
+) -> HashMap<String, bool> {
     let mut seen = HashSet::new();
     let unique: Vec<&str> = conditions.into_iter().filter(|c| seen.insert(*c)).collect();
+    let mut answers = HashMap::with_capacity(unique.len());
+    let queries: Vec<(&str, (bool, Vec<&str>))> = unique
+        .iter()
+        .filter_map(|c| pkg_present_query(c).map(|q| (*c, q)))
+        .collect();
+    let mut names: Vec<&str> = queries
+        .iter()
+        .flat_map(|(_, (_, names))| names.iter().copied())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    if let Some(missing) = missing(&names) {
+        for (condition, (negated, names)) in &queries {
+            let present = names.iter().all(|name| !missing.contains(*name));
+            answers.insert(condition.to_string(), present != *negated);
+        }
+    }
+    let unique: Vec<&str> = unique
+        .into_iter()
+        .filter(|c| !answers.contains_key(*c))
+        .collect();
     let next = AtomicUsize::new(0);
-    let answers = Mutex::new(HashMap::with_capacity(unique.len()));
+    let answers = Mutex::new(answers);
     std::thread::scope(|scope| {
         for _ in 0..PARALLEL_CHECKS.min(unique.len()) {
             scope.spawn(|| {
@@ -894,6 +978,76 @@ mod tests {
         let mine = groups.iter().find(|g| g.title == "Mine").unwrap();
         assert_eq!(mine.items[0].id, "mine.tool");
         assert_eq!(groups.last().unwrap().title, OTHER_GROUP);
+    }
+
+    #[test]
+    fn package_checks_are_answered_by_one_query() {
+        assert_eq!(
+            pkg_present_query("omarchy-pkg-present a b"),
+            Some((false, vec!["a", "b"]))
+        );
+        assert_eq!(
+            pkg_present_query("! omarchy-pkg-present ladybird-bin"),
+            Some((true, vec!["ladybird-bin"]))
+        );
+        for left_to_bash in [
+            "omarchy-pkg-present",
+            "omarchy-pkg-present a && true",
+            "omarchy-pkg-present 'a'",
+            "omarchy-pkg-present a>=1",
+            "omarchy-pkg-present --help",
+            "omarchy-hw-x86",
+        ] {
+            assert_eq!(pkg_present_query(left_to_bash), None, "{left_to_bash}");
+        }
+        let asked = std::cell::RefCell::new(Vec::new());
+        let answers = evaluate_with(
+            [
+                "omarchy-pkg-present here",
+                "omarchy-pkg-present here gone",
+                "! omarchy-pkg-present gone",
+                "true",
+            ],
+            |names| {
+                asked
+                    .borrow_mut()
+                    .extend(names.iter().map(|n| n.to_string()));
+                Some(HashSet::from(["gone".to_string()]))
+            },
+        );
+        assert_eq!(asked.into_inner(), ["gone", "here"], "each name asked once");
+        assert!(answers["omarchy-pkg-present here"]);
+        assert!(!answers["omarchy-pkg-present here gone"]);
+        assert!(answers["! omarchy-pkg-present gone"]);
+        assert!(answers["true"], "bash answers the rest");
+        // Without pacman, bash answers everything.
+        let answers = evaluate_with(["! omarchy-pkg-present a"], |_| None);
+        assert_eq!(answers.len(), 1);
+    }
+
+    /// The batch says what the script says, on this machine's packages.
+    #[test]
+    fn package_checks_match_the_script() {
+        if !crate::system::flows::requirements::is_installed("pacman")
+            || !crate::system::flows::requirements::is_installed("omarchy-pkg-present")
+        {
+            eprintln!("skipping: no pacman or Omarchy");
+            return;
+        }
+        let conditions = [
+            "omarchy-pkg-present bash",
+            "omarchy-pkg-present sh",
+            "omarchy-pkg-present bash omarchist-no-such-package",
+            "! omarchy-pkg-present omarchist-no-such-package",
+        ];
+        let answers = evaluate(conditions);
+        for condition in conditions {
+            assert_eq!(
+                answers[condition],
+                condition_holds(condition),
+                "{condition}"
+            );
+        }
     }
 
     #[test]
