@@ -134,6 +134,9 @@ pub struct CatalogView {
     sort_focus: FocusHandle,
     /// The GitHub name flows are published under, for **Mine**.
     author: String,
+    /// Indices into the catalog's flows that the search, the filter and the
+    /// sort leave, in order; worked out when one of them changes.
+    listed: Vec<usize>,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -145,6 +148,7 @@ impl CatalogView {
             cx.subscribe(&search, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.query = input.read(cx).value().to_string();
+                    this.relist();
                     cx.notify();
                 }
             }),
@@ -164,6 +168,7 @@ impl CatalogView {
             filter_focus: focus::tab_stop(cx),
             sort_focus: focus::tab_stop(cx),
             author: String::new(),
+            listed: Vec::new(),
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         };
@@ -211,6 +216,7 @@ impl CatalogView {
                 if this.catalog.is_none() {
                     this.catalog = cached;
                 }
+                this.relist();
                 cx.notify();
             })
             .ok();
@@ -227,6 +233,7 @@ impl CatalogView {
                     }
                     Err(e) => this.error = Some(e.to_string()),
                 }
+                this.relist();
                 cx.notify();
             })
             .ok();
@@ -248,6 +255,7 @@ impl CatalogView {
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.query.clear();
+        self.relist();
         cx.notify();
     }
 
@@ -280,6 +288,7 @@ impl CatalogView {
     fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         self.filter = filter;
         self.scroll.set_offset(point(px(0.), px(0.)));
+        self.relist();
         cx.notify();
     }
 
@@ -295,6 +304,7 @@ impl CatalogView {
 
     fn set_sort(&mut self, sort: Sort, cx: &mut Context<Self>) {
         self.sort = sort;
+        self.relist();
         cx.notify();
     }
 
@@ -322,19 +332,35 @@ impl CatalogView {
         let Some(catalog) = &self.catalog else {
             return Vec::new();
         };
+        self.listed
+            .iter()
+            .filter_map(|&ix| catalog.index.flows.get(ix))
+            .collect()
+    }
+
+    /// Works out [`Self::shown`] again, after the catalog, what is
+    /// installed, the search, the filter or the sort changed: never per
+    /// frame, which a blinking cursor in the search box asks for twice a
+    /// second.
+    fn relist(&mut self) {
+        let Some(catalog) = &self.catalog else {
+            self.listed.clear();
+            return;
+        };
         let query = self.query.trim().to_lowercase();
-        let mut entries: Vec<&Entry> = catalog
+        let mut entries: Vec<(usize, &Entry)> = catalog
             .index
             .flows
             .iter()
-            .filter(|entry| entry.yanked.is_none() || self.installed.contains_key(&entry.slug))
-            .filter(|entry| match self.filter {
+            .enumerate()
+            .filter(|(_, entry)| entry.yanked.is_none() || self.installed.contains_key(&entry.slug))
+            .filter(|(_, entry)| match self.filter {
                 Filter::All => true,
                 Filter::Category(category) => entry.category == category,
                 Filter::Installed => self.installed.contains_key(&entry.slug),
                 Filter::Mine => entry.author.eq_ignore_ascii_case(&self.author),
             })
-            .filter(|entry| {
+            .filter(|(_, entry)| {
                 query.is_empty()
                     || entry.name.to_lowercase().contains(&query)
                     || entry.description.to_lowercase().contains(&query)
@@ -343,16 +369,16 @@ impl CatalogView {
             })
             .collect();
         match self.sort {
-            Sort::Popular => entries.sort_by(|a, b| {
+            Sort::Popular => entries.sort_by(|(_, a), (_, b)| {
                 self.installs(&b.slug)
                     .cmp(&self.installs(&a.slug))
                     .then_with(|| a.name.cmp(&b.name))
             }),
-            Sort::Newest => {
-                entries.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.name.cmp(&b.name)))
-            }
+            Sort::Newest => entries.sort_by(|(_, a), (_, b)| {
+                b.updated.cmp(&a.updated).then_with(|| a.name.cmp(&b.name))
+            }),
         }
-        entries
+        self.listed = entries.into_iter().map(|(ix, _)| ix).collect();
     }
 
     fn open_detail(&mut self, slug: &str, window: &mut Window, cx: &mut Context<Self>) {

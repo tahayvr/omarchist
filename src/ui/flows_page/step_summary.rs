@@ -53,6 +53,12 @@ impl StepSummary {
     /// The step's icon on a square tinted with its group's colour; an
     /// installed app's own icon is drawn as it is.
     pub fn tile(&self, size: Pixels, cx: &App) -> AnyElement {
+        self.tile_div(size, cx).into_any_element()
+    }
+
+    /// [`Self::tile`] as a `Div`, for a caller that styles the tile itself
+    /// rather than wrapping it.
+    pub fn tile_div(&self, size: Pixels, cx: &App) -> Div {
         match &self.icon {
             StepIcon::Image(_) => div()
                 .size(size)
@@ -60,11 +66,9 @@ impl StepSummary {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(self.icon.render(size * 0.86))
-                .into_any_element(),
+                .child(self.icon.render(size * 0.86)),
             StepIcon::Path(path) => {
                 palette::tile(palette::icon(path), self.group.accent(cx), size, cx)
-                    .into_any_element()
             }
         }
     }

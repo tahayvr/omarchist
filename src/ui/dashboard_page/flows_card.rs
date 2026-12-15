@@ -236,11 +236,7 @@ fn automations(
         AutoState::Failed => 1,
         _ => 2,
     };
-    shown.sort_by(|a, b| {
-        rank(&a.state)
-            .cmp(&rank(&b.state))
-            .then_with(|| a.flow_name.to_lowercase().cmp(&b.flow_name.to_lowercase()))
-    });
+    shown.sort_by_cached_key(|shown| (rank(&shown.state), shown.flow_name.to_lowercase()));
     shown.truncate(ROWS);
     (shown, total)
 }
@@ -266,6 +262,12 @@ pub struct FlowsCard {
     pinned_list: RowList,
     runs_list: RowList,
     automations_list: RowList,
+    /// The automations listed and how many are on, worked out when what
+    /// they read changes and again when the minute turns (their lines say
+    /// "5 min ago" and "Next: Today 09:00"), never per frame.
+    listed: (Vec<Shown>, usize),
+    /// The minute `listed` was worked out in.
+    listed_minute: i64,
 }
 
 impl FlowsCard {
@@ -286,6 +288,8 @@ impl FlowsCard {
             pinned_list: RowList::new(cx),
             runs_list: RowList::new(cx),
             automations_list: RowList::new(cx),
+            listed: (Vec::new(), 0),
+            listed_minute: i64::MIN,
         };
         card.refresh(cx);
         card
@@ -311,6 +315,7 @@ impl FlowsCard {
                 this.battery = loaded.battery;
                 this.pinned = loaded.pinned;
                 this.loaded = true;
+                this.list_automations();
                 cx.notify();
             })
             .ok();
@@ -344,6 +349,7 @@ impl FlowsCard {
                                 .iter()
                                 .any(|run| !now.iter().any(|n| n.id == run.id));
                             this.running = now;
+                            this.list_automations();
                             if ended {
                                 this.refresh(cx);
                             }
@@ -416,6 +422,7 @@ impl FlowsCard {
         }
         self.service_pending = true;
         self.service_on = on;
+        self.list_automations();
         cx.notify();
         let task = cx.background_spawn(async move {
             if on {
@@ -430,6 +437,7 @@ impl FlowsCard {
             this.update_in(cx, |this, window, cx| {
                 this.service_pending = false;
                 this.service_on = now_on;
+                this.list_automations();
                 match result {
                     Ok(()) if on => notify::success(window, "Automations are on", cx),
                     Ok(()) => notify::success(window, "Automations are off", cx),
@@ -449,20 +457,18 @@ impl FlowsCard {
     }
 
     /// The runs listed: those going on now, then the latest that ended.
-    fn listed_runs(&self) -> (Vec<Running>, Vec<PastRun>) {
-        let live: Vec<Running> = self.running.iter().take(ROWS).cloned().collect();
-        let past = self
-            .runs
-            .iter()
-            .take(ROWS.saturating_sub(live.len()))
-            .cloned()
-            .collect();
+    fn listed_runs(&self) -> (&[Running], &[PastRun]) {
+        let live = &self.running[..self.running.len().min(ROWS)];
+        let past = &self.runs[..self.runs.len().min(ROWS - live.len())];
         (live, past)
     }
 
-    fn listed_automations(&self) -> (Vec<Shown>, usize) {
+    /// Works out the automations listed again, from the flows, the runs,
+    /// the registry, the service and the clock.
+    fn list_automations(&mut self) {
         let now = Local::now();
-        automations(
+        self.listed_minute = now.timestamp().div_euclid(60);
+        self.listed = automations(
             &self.flows,
             &self.runs,
             &self.running,
@@ -470,7 +476,7 @@ impl FlowsCard {
             self.battery,
             now.naive_local(),
             now.timestamp(),
-        )
+        );
     }
 
     /// The pinned flows that exist, in their order.
@@ -489,10 +495,9 @@ impl FlowsCard {
             } else {
                 emit(cx, AppEvent::Navigate(ActivePage::FlowEdit(run.id.clone())));
             }
-        } else if let Some(past) = past.get(ix - live.len()) {
+        } else if let Some(past) = past.get(ix - live.len()).cloned() {
             if second {
-                let id = past.flow_id.clone();
-                self.run(&id, window, cx);
+                self.run(&past.flow_id, window, cx);
             } else {
                 let name = self
                     .flow(&past.flow_id)
@@ -505,7 +510,7 @@ impl FlowsCard {
     /// An automation's row opens the flow it runs.
     fn open_automation(&mut self, ix: usize, _: bool, _: &mut Window, cx: &mut Context<Self>) {
         self.automations_list.select(ix);
-        if let Some(shown) = self.listed_automations().0.get(ix) {
+        if let Some(shown) = self.listed.0.get(ix) {
             emit(
                 cx,
                 AppEvent::Navigate(ActivePage::FlowEdit(shown.flow_id.clone())),
@@ -939,7 +944,7 @@ impl FlowsCard {
     }
 
     fn render_automations(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (shown, total) = self.listed_automations();
+        let (shown, total) = (&self.listed.0, self.listed.1);
         let title = match total {
             0 => "Automations".to_string(),
             n => format!("Automations · {n} on"),
@@ -996,6 +1001,9 @@ impl FlowsCard {
 
 impl Render for FlowsCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if Local::now().timestamp().div_euclid(60) != self.listed_minute {
+            self.list_automations();
+        }
         let theme = cx.theme();
         let accent = Area::Flows.accent(cx);
         let border = theme.border;

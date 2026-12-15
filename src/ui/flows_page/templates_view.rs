@@ -14,12 +14,11 @@ use gpui_component::{
 };
 use gpui_kit::TestSupportExt;
 
-use crate::system::apps::{DesktopApp, installed_apps};
-use crate::system::flows::Flow;
+use crate::system::apps::installed_apps;
 use crate::system::flows::templates::{Template, delete_user_template, templates};
 use crate::ui::app_view::ActivePage;
 use crate::ui::dialogs::confirm_dialog::{ConfirmDialog, open_confirm_dialog};
-use crate::ui::flows_page::flow_card::template_card;
+use crate::ui::flows_page::flow_card::{TemplateCard, template_card};
 use crate::ui::flows_page::step_summary::SummaryContext;
 use crate::ui::focus;
 use crate::ui::menu::app_menu;
@@ -42,9 +41,10 @@ pub struct TemplatesView {
     search: Entity<InputState>,
     query: String,
     templates: Vec<Template>,
-    apps: Vec<DesktopApp>,
-    /// Step summaries can name other flows; templates never do.
-    no_flows: Vec<Flow>,
+    /// What each template's card shows, in the order of `templates`:
+    /// summarizing steps searches the installed apps, so it is done once
+    /// when the templates load, not on every frame.
+    cards: Vec<TemplateCard>,
     loaded: bool,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -66,8 +66,7 @@ impl TemplatesView {
             search,
             query: String::new(),
             templates: Vec::new(),
-            apps: Vec::new(),
-            no_flows: Vec::new(),
+            cards: Vec::new(),
             loaded: false,
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -85,12 +84,25 @@ impl TemplatesView {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let loaded = cx
-                .background_spawn(async { (templates(), installed_apps()) })
+                .background_spawn(async {
+                    let templates = templates();
+                    let apps = installed_apps();
+                    // Step summaries can name other flows; templates never do.
+                    let summaries = SummaryContext {
+                        apps: &apps,
+                        flows: &[],
+                    };
+                    let cards = templates
+                        .iter()
+                        .map(|template| TemplateCard::new(&template.flow, &summaries))
+                        .collect();
+                    (templates, cards)
+                })
                 .await;
             this.update(cx, |this, cx| {
-                let (templates, apps) = loaded;
+                let (templates, cards) = loaded;
                 this.templates = templates;
-                this.apps = apps;
+                this.cards = cards;
                 this.loaded = true;
                 cx.notify();
             })
@@ -149,7 +161,12 @@ impl TemplatesView {
             move |window, cx| {
                 view.update(cx, |this, cx| {
                     match delete_user_template(&key) {
-                        Ok(()) => this.templates.retain(|t| t.key != key),
+                        Ok(()) => {
+                            if let Some(ix) = this.templates.iter().position(|t| t.key == key) {
+                                this.templates.remove(ix);
+                                this.cards.remove(ix);
+                            }
+                        }
                         Err(e) => {
                             notify::error(window, format!("Could not delete the template: {e}"), cx)
                         }
@@ -168,8 +185,7 @@ impl TemplatesView {
     fn render_cards(
         &self,
         group: &'static str,
-        templates: &[&Template],
-        summaries: &SummaryContext,
+        templates: &[(&Template, &TemplateCard)],
         columns: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -179,9 +195,9 @@ impl TemplatesView {
         let mut cards: Vec<AnyElement> = templates
             .iter()
             .enumerate()
-            .map(|(ix, template)| {
+            .map(|(ix, (template, card))| {
                 let key = template.key.clone();
-                let card = template_card((group, ix), &template.flow, summaries, cx)
+                let card = template_card((group, ix), card, cx)
                     .min_w_0()
                     .on_click(cx.listener(move |this, _, _, cx| this.use_template(&key, cx)));
                 // Each cell, padding included, takes an equal share; a card
@@ -237,15 +253,14 @@ impl TemplatesView {
         &self,
         label: &'static str,
         group: &'static str,
-        templates: &[&Template],
-        summaries: &SummaryContext,
+        templates: &[(&Template, &TemplateCard)],
         columns: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         v_flex()
             .gap_3()
             .child(heading::section(label, cx))
-            .child(self.render_cards(group, templates, summaries, columns, cx))
+            .child(self.render_cards(group, templates, columns, cx))
     }
 }
 
@@ -264,14 +279,11 @@ impl Render for TemplatesView {
         } else {
             3
         };
-        let summaries = SummaryContext {
-            apps: &self.apps,
-            flows: &self.no_flows,
-        };
-        let shown = |built_in: bool| -> Vec<&Template> {
+        let shown = |built_in: bool| -> Vec<(&Template, &TemplateCard)> {
             self.templates
                 .iter()
-                .filter(|t| t.is_built_in() == built_in && self.matches(t))
+                .zip(&self.cards)
+                .filter(|(t, _)| t.is_built_in() == built_in && self.matches(t))
                 .collect()
         };
         let (user, built_in) = (shown(false), shown(true));
@@ -357,7 +369,6 @@ impl Render for TemplatesView {
                                                     "YOURS",
                                                     "user-template",
                                                     &user,
-                                                    &summaries,
                                                     columns,
                                                     cx,
                                                 ))
@@ -367,7 +378,6 @@ impl Render for TemplatesView {
                                                     "BUILT IN",
                                                     "built-in-template",
                                                     &built_in,
-                                                    &summaries,
                                                     columns,
                                                     cx,
                                                 ))
