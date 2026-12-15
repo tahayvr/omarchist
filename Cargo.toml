@@ -74,7 +74,10 @@ opt-level = 3
 debug = false
 
 [profile.release]
-opt-level = 'z'     # Optimize for size
+# Speed, not size: measured with tests/frame_cost.rs, `opt-level = 'z'`
+# made every frame about 1.75 times as slow as 3 (the Software page 43 ms
+# against 25), slower even than a dev build with optimized dependencies.
+opt-level = 3
 lto = true          # Enable Link-Time Optimization
 codegen-units = 1   # Reduce parallel code generation units
 panic = 'abort'     # Abort on panic instead of unwinding
