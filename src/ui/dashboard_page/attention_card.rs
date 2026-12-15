@@ -357,6 +357,10 @@ pub struct AttentionCard {
     /// Set once `main.rs` starts the polls: a test window never asks the
     /// compositor.
     live: bool,
+    /// A read was started: `set_live` reads again only after the first,
+    /// which waits for the end of the update that built the card so a
+    /// `set_live` made in it is the one read, not a second.
+    started: bool,
     /// The title bar's model: one check of Omarchy's updates for the app.
     updates: Entity<OmarchyUpdates>,
     list: RowList,
@@ -372,15 +376,24 @@ impl AttentionCard {
                 this.show(cx);
             }
         });
-        let mut card = Self {
+        let card = Self {
             facts: Facts::default(),
             notices: Vec::new(),
             live: false,
+            started: false,
             updates,
             list: RowList::new(cx),
             _observe: observe,
         };
-        card.refresh(cx);
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            this.update(cx, |card, cx| {
+                if !card.started {
+                    card.refresh(cx);
+                }
+            })
+            .ok();
+        });
         card
     }
 
@@ -409,7 +422,9 @@ impl AttentionCard {
 
     pub fn set_live(&mut self, cx: &mut Context<Self>) {
         self.live = true;
-        self.refresh(cx);
+        if self.started {
+            self.refresh(cx);
+        }
     }
 
     /// Nothing needs the person: the card is not drawn.
@@ -418,6 +433,7 @@ impl AttentionCard {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.started = true;
         let live = self.live;
         cx.spawn(async move |this, cx| {
             let mut facts = cx.background_spawn(async move { gather(live) }).await;
