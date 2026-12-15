@@ -51,6 +51,7 @@ fn load_themes() -> Vec<ThemeEntry> {
     for theme in &mut themes {
         theme.applied = applied.as_deref() == Some(theme.dir.as_str());
     }
+    crate::system::themes::thumbnails::apply(&mut themes);
     themes
 }
 

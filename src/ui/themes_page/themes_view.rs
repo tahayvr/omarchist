@@ -34,6 +34,11 @@ pub struct ThemesPage {
     /// How many installed community themes `omarchy-theme-update` would
     /// pull, read with the grid.
     installed: usize,
+    /// The folders are being read; a refresh asked for meanwhile runs once
+    /// this read is done, instead of a second read (and a second round of
+    /// thumbnails) beside it.
+    loading: bool,
+    reload_after: bool,
     pub focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -65,6 +70,8 @@ impl ThemesPage {
             tabs_focus: focus::tab_stop(cx),
             search,
             installed: 0,
+            loading: true,
+            reload_after: false,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -107,6 +114,11 @@ impl ThemesPage {
 
     /// Rescans both theme folders in the background and replaces the grid.
     pub fn refresh_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.loading {
+            self.reload_after = true;
+            return;
+        }
+        self.loading = true;
         Self::spawn_load(window, cx);
     }
 
@@ -126,6 +138,10 @@ impl ThemesPage {
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
+                this.loading = false;
+                if std::mem::take(&mut this.reload_after) {
+                    this.refresh_themes(window, cx);
+                }
                 this.installed = installed;
                 this.theme_grid.update(cx, |grid, cx| {
                     grid.update_themes(themes, cx);
@@ -163,6 +179,7 @@ impl ThemesPage {
         for theme in &mut themes {
             theme.applied = applied.as_deref() == Some(theme.dir.as_str());
         }
+        crate::system::themes::thumbnails::apply(&mut themes);
         (themes, errors)
     }
 }

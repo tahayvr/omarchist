@@ -34,7 +34,7 @@ pub enum Step {
     DataDir(PathBuf),
     /// Delete `~/.local/state/omarchist` (the flows' run history and the logs).
     StateDir(PathBuf),
-    /// Delete `~/.cache/omarchist` (the copy of the catalog).
+    /// Delete `~/.cache/omarchist` (the copy of the catalog, theme preview thumbnails).
     CacheDir(PathBuf),
 }
 

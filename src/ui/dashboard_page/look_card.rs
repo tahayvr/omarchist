@@ -50,6 +50,8 @@ struct Look {
     /// `(key, #rrggbb)` for each swatch the theme resolves.
     palette: Vec<(String, String)>,
     background: Option<PathBuf>,
+    /// What the card draws for a still background: a small copy of it.
+    shown_background: Option<PathBuf>,
     icons: Option<String>,
     font: Option<String>,
     /// Omarchist made the theme, so the Theme Designer can open it.
@@ -107,12 +109,19 @@ fn load() -> Look {
         .map(|dir| dir.join("current").join("background"))
         .and_then(|link| std::fs::canonicalize(link).ok())
         .filter(|path| path.is_file());
+    // The card is a few hundred pixels wide; a 4K wallpaper decoded at its
+    // own size would be kept in memory for the whole session.
+    let shown_background = background
+        .as_deref()
+        .filter(|path| !is_video(path))
+        .map(crate::system::themes::thumbnails::background_thumbnail);
     Look {
         editable: theme.as_deref().is_some_and(is_omarchist_theme),
         theme,
         mode,
         palette,
         background,
+        shown_background,
         icons: line_of("omarchy-icons-current", &[]),
         font: line_of("omarchy-font-current", &[]),
     }
@@ -304,7 +313,11 @@ impl LookCard {
             .bg(theme.muted);
         match &self.look.background {
             Some(path) if !is_video(path) => frame
-                .child(img(path.clone()).size_full().object_fit(ObjectFit::Cover))
+                .child(
+                    img(self.look.shown_background.clone().unwrap_or(path.clone()))
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
                 .into_any_element(),
             other => frame
                 .flex()
