@@ -24,8 +24,12 @@ impl DesktopApp {
     }
 }
 
+/// Icons are drawn 24 to 32 pixels wide, at up to twice that on a scaled
+/// display. gpui decodes a bitmap at its own size and keeps it, so the
+/// sizes nearest that come first: a 512 px PNG for each app in the picker
+/// would hold about a megabyte apiece. An SVG still comes first.
 const ICON_SIZES: &[&str] = &[
-    "scalable", "512x512", "256x256", "192x192", "128x128", "96x96", "64x64", "48x48",
+    "scalable", "64x64", "96x96", "128x128", "48x48", "192x192", "256x256", "512x512",
 ];
 const ICON_THEMES: &[&str] = &["hicolor", "Yaru", "Papirus", "Adwaita", "breeze"];
 
