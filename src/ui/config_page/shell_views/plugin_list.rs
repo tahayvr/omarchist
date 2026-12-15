@@ -188,8 +188,10 @@ impl PluginListView {
         self.in_terminal = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            cx.background_spawn(async { wait_for_terminal_to_close(Duration::from_secs(900)) })
-                .await;
+            crate::system::long_wait::on_own_thread("terminal-wait", || {
+                wait_for_terminal_to_close(Duration::from_secs(900))
+            })
+            .await;
             this.update_in(cx, |this, window, cx| {
                 this.in_terminal = false;
                 reload(this, window, cx);

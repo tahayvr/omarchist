@@ -565,9 +565,12 @@ impl SoftwareView {
         cx.notify();
         let items: Vec<SoftwareItem> = self.items().cloned().collect();
         cx.spawn_in(window, async move |this, cx| {
+            crate::system::long_wait::on_own_thread("terminal-wait", || {
+                wait_for_terminal_to_close(TERMINAL_TIMEOUT)
+            })
+            .await;
             let status = cx
                 .background_spawn(async move {
-                    wait_for_terminal_to_close(TERMINAL_TIMEOUT);
                     let items: Vec<&SoftwareItem> = items.iter().collect();
                     software_catalog::statuses(&items)
                 })

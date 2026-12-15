@@ -736,23 +736,37 @@ impl ConfigView {
                 }
                 cx.spawn(async move |this, cx| {
                     let wanted = value.clone();
-                    let result = cx
-                        .background_spawn(async move {
-                            let result = omarchy_settings::write(&backing, &wanted);
-                            let current = if in_terminal {
-                                // The terminal has only just opened; wait
-                                // for the value to change (or give up).
-                                omarchy_settings::read_until(
-                                    &backing,
-                                    &wanted,
-                                    Duration::from_secs(300),
+                    let write = move || {
+                        let result = omarchy_settings::write(&backing, &wanted);
+                        let current = if in_terminal {
+                            // The terminal has only just opened; wait for
+                            // the value to change (or give up).
+                            omarchy_settings::read_until(
+                                &backing,
+                                &wanted,
+                                Duration::from_secs(300),
+                            )
+                        } else {
+                            omarchy_settings::read(&backing)
+                        };
+                        (result, current)
+                    };
+                    // A terminal's answer can take minutes: not on one of
+                    // the threads every page's reads share.
+                    let result = if in_terminal {
+                        crate::system::long_wait::on_own_thread("terminal-write", write)
+                            .await
+                            .unwrap_or_else(|| {
+                                (
+                                    Err(crate::error::Error::Invalid(
+                                        "the wait for the terminal stopped".into(),
+                                    )),
+                                    None,
                                 )
-                            } else {
-                                omarchy_settings::read(&backing)
-                            };
-                            (result, current)
-                        })
-                        .await;
+                            })
+                    } else {
+                        cx.background_spawn(async move { write() }).await
+                    };
                     this.update(cx, |this, cx| {
                         let (result, current) = result;
                         this.omarchy.pending.remove(item.id);
@@ -1043,11 +1057,11 @@ impl ConfigView {
     /// setting on this page inert. Watch for the change and put it back.
     fn guard_require_line(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let restored = cx
-                .background_spawn(async move {
-                    hypr_setup::restore_require_line_after_change(Duration::from_secs(600))
-                })
-                .await;
+            let restored = crate::system::long_wait::on_own_thread("require-guard", || {
+                hypr_setup::restore_require_line_after_change(Duration::from_secs(600))
+            })
+            .await
+            .unwrap_or(false);
             if restored {
                 this.update(cx, |this, cx| {
                     this.hook_restored = true;
@@ -1119,7 +1133,7 @@ impl ConfigView {
     /// closed: that is when the install, removal or setup is done.
     fn refresh_after_terminal(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            cx.background_spawn(async {
+            crate::system::long_wait::on_own_thread("terminal-wait", || {
                 omarchy_settings::wait_for_terminal_to_close(Duration::from_secs(900))
             })
             .await;

@@ -8,6 +8,7 @@ pub mod hyprland_config;
 pub mod instance;
 pub mod keybinds;
 pub mod logging;
+pub mod long_wait;
 pub mod notify;
 pub mod omarchy;
 pub mod omarchy_paths;
