@@ -23,6 +23,19 @@ const LEGACY_STATE_FILE: &str = "state.json.legacy";
 const LUA_FILE: &str = "omarchist.lua";
 const STATE_VERSION: u32 = 2;
 
+/// Held while `omarchist.lua` is rendered and written. The startup check
+/// runs off the UI thread and reads the saved overrides while it holds
+/// it, so a save from the Configuration or Keybinds page made in the same
+/// instant always lands last instead of being overwritten by a copy
+/// rendered from what was on disk before it.
+static LUA_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Held while `state.json` is read and, for a 1.x file, migrated: the
+/// startup check and the Configuration page may both read it at launch,
+/// and a second migration would move the first one's result over
+/// `state.json.legacy`.
+static STATE_MIGRATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[derive(Debug, Serialize, Deserialize)]
 struct StateFile {
     version: u32,
@@ -203,6 +216,7 @@ fn scan_user_config() -> Scanned {
 /// Reads the overrides, migrating a 1.x state file (the whole
 /// configuration) in place and keeping it as `state.json.legacy`.
 fn load_overrides(state_path: &Path, scanned: &Scanned) -> Result<Value> {
+    let _migrating = STATE_MIGRATE.lock().unwrap_or_else(|e| e.into_inner());
     if !state_path.exists() {
         return Ok(Value::Object(Map::new()));
     }
@@ -289,18 +303,22 @@ pub fn saved_overrides() -> Value {
     let Ok(state_path) = get_state_path() else {
         return Value::Object(Map::new());
     };
+    // The usual case, a current file, is read and parsed once here.
+    match fs::read_to_string(&state_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Value::Object(Map::new());
+        }
+        Ok(content) => {
+            if let Ok(state) = serde_json::from_str::<StateFile>(&content)
+                && state.version >= STATE_VERSION
+            {
+                return baseline::sanitize(&state.overrides, &defaults());
+            }
+        }
+        Err(_) => {}
+    }
     // A 1.x file is migrated here too, so it needs the scan.
-    let scanned = if state_path.exists()
-        && fs::read_to_string(&state_path)
-            .ok()
-            .and_then(|c| serde_json::from_str::<StateFile>(&c).ok())
-            .is_none()
-    {
-        scan_user_config()
-    } else {
-        Scanned::new()
-    };
-    load_overrides(&state_path, &scanned).unwrap_or_else(|e| {
+    load_overrides(&state_path, &scan_user_config()).unwrap_or_else(|e| {
         log::error!("Failed to read Hyprland settings: {e}");
         Value::Object(Map::new())
     })
@@ -316,6 +334,19 @@ pub fn saved_overrides() -> Value {
 /// after which every save here would be inert. `Ok(true)` when the line had
 /// to be put back, so the caller can say so.
 pub fn write_omarchist_lua(overrides: &Value) -> Result<bool> {
+    let _writing = LUA_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    write_omarchist_lua_locked(overrides)
+}
+
+/// Regenerates `omarchist.lua` from the overrides saved on disk, read while
+/// the write lock is held (see [`LUA_WRITE`]): what startup runs, off the
+/// UI thread, so it can never undo a save made while it ran.
+pub fn rewrite_omarchist_lua() -> Result<bool> {
+    let _writing = LUA_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    write_omarchist_lua_locked(&saved_overrides())
+}
+
+fn write_omarchist_lua_locked(overrides: &Value) -> Result<bool> {
     // A keybinds.json that cannot be read must not become "no keybinds":
     // the file (and the user's binds) is still there to be repaired.
     let keybinds = crate::system::keybinds::store::load_overrides()

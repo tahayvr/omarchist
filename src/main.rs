@@ -190,15 +190,28 @@ fn main() -> ExitCode {
         // would only damage a config they do not understand; the window
         // opens and says so instead.
         let quattro = omarchy_paths::is_quattro_installed();
-        if quattro {
-            match hypr_setup::ensure_hypr_source() {
-                Ok(true) => log::info!("Added the omarchist require line to hyprland.lua"),
-                Ok(false) => {}
-                Err(e) => log::error!("Failed to set up Hyprland config: {}", e),
-            }
-        }
 
         cx.set_global(AppEvents::default());
+        // Nothing in the first frame needs the hook, so it is checked off
+        // the UI thread. Every later write of `omarchist.lua` (a page's
+        // save) takes the lock this one holds, so it cannot be undone.
+        if quattro {
+            cx.spawn(async move |cx| {
+                let added = cx
+                    .background_spawn(async { hypr_setup::ensure_hypr_source() })
+                    .await;
+                match added {
+                    Ok(true) => {
+                        log::info!("Added the omarchist require line to hyprland.lua");
+                        // Needs attention may have read the file before.
+                        app_events::emit_async(cx, AppEvent::RefreshDashboard);
+                    }
+                    Ok(false) => {}
+                    Err(e) => log::error!("Failed to set up Hyprland config: {}", e),
+                }
+            })
+            .detach();
+        }
         // Drained with the first frame, once the window's dialog layer exists.
         match cli_args.view {
             Some(ViewOption::Settings) => app_events::emit(cx, AppEvent::OpenSettings),
@@ -209,8 +222,10 @@ fn main() -> ExitCode {
             serve_open_requests(listener, cx);
         }
         // The bar's layout says whether the widget is on, whatever the
-        // setting last recorded (`omarchy bar` changes the layout too).
-        if quattro && omarchist::system::bar_widget::is_enabled() {
+        // setting last recorded (`omarchy bar` changes the layout too);
+        // `ensure_current` reads it off the UI thread and does nothing
+        // when the widget is not in the layout.
+        if quattro {
             cx.spawn(async move |cx| {
                 let refreshed = cx
                     .background_spawn(async { omarchist::system::bar_widget::ensure_current() })
@@ -286,6 +301,7 @@ fn main() -> ExitCode {
         std::thread::spawn(omarchist::system::keybinds::submap::reset_on_startup);
         cx.on_app_quit(|_cx| {
             omarchist::system::keybinds::submap::leave_recording_submap();
+            omarchist::ui::app_view::flush_last_page();
             instance::remove_socket();
             async {}
         })

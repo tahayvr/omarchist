@@ -30,6 +30,12 @@ const REQUIRE_DIRECTIVE: &str = "require(\"hypr.omarchist\")";
 // compositor config broken (confirmed via a live smoke test against a real
 // Quattro install: `hyprctl configerrors` reported exactly this "module not
 // found" error immediately after adding the require line alone).
+//
+// Blocking (it reads `state.json`, `keybinds.json` and `hyprland.lua`, and
+// may write two files): `main.rs` runs it off the UI thread. A page that
+// saves meanwhile is safe: `manager::rewrite_omarchist_lua` reads the
+// overrides under the lock every write of `omarchist.lua` takes, so the
+// page's write lands after it.
 pub fn ensure_hypr_source() -> Result<bool> {
     // Writing the stub also re-checks the require line.
     ensure_omarchist_lua_stub()
@@ -148,7 +154,7 @@ fn ensure_omarchist_lua_stub() -> Result<bool> {
     if !dir.exists() {
         return Err(Error::UnknownDirectory("Hyprland config"));
     }
-    manager::write_omarchist_lua(&manager::saved_overrides())
+    manager::rewrite_omarchist_lua()
 }
 
 /// The user's `~/.config/hypr/hyprland.lua`.
