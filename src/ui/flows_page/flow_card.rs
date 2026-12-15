@@ -8,7 +8,7 @@ use crate::system::flows::catalog::{self, Standing};
 use crate::system::flows::history::{self, RunResult};
 use crate::system::flows::{Flow, icon_path};
 use crate::system::keybinds::chord::Chord;
-use crate::ui::flows_page::step_summary::SummaryContext;
+use crate::ui::flows_page::step_summary::{StepSummary, SummaryContext};
 use crate::ui::keybinds_page::chord_chips::chord_chips;
 use crate::ui::palette;
 use crate::ui::palette::Area;
@@ -132,18 +132,37 @@ pub fn running_mark(ix: usize, cx: &App) -> impl IntoElement {
         .child("Running")
 }
 
+/// A top-level step as a card's strip draws it.
+#[derive(Debug, Clone)]
+pub struct StripStep {
+    pub summary: StepSummary,
+    pub enabled: bool,
+}
+
+/// The flow's top-level steps summarized for [`step_strip`]. A summary
+/// names apps and flows by searching for them, so a page works this out
+/// when its flows load, never per frame.
+pub fn strip_steps(flow: &Flow, summaries: &SummaryContext) -> Vec<StripStep> {
+    flow.steps
+        .iter()
+        .map(|step| StripStep {
+            summary: summaries.summarize(&step.kind),
+            enabled: step.enabled,
+        })
+        .collect()
+}
+
 /// The steps as a row of small icons joined by chevrons, so a card shows
 /// the shape of the flow at a glance.
-pub fn step_strip(flow: &Flow, summaries: &SummaryContext, cx: &App) -> impl IntoElement {
+pub fn step_strip(steps: &[StripStep], cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let mut row = h_flex().gap_1().items_center().flex_wrap();
-    let count = flow.steps.len();
-    for (ix, step) in flow.steps.iter().enumerate() {
-        let summary = summaries.summarize(&step.kind);
+    let count = steps.len();
+    for (ix, step) in steps.iter().enumerate() {
         row = row.child(
             div()
                 .opacity(if step.enabled { 1. } else { 0.4 })
-                .child(summary.tile(px(24.), cx)),
+                .child(step.summary.tile(px(24.), cx)),
         );
         if ix + 1 < count {
             row = row.child(
@@ -175,13 +194,28 @@ pub fn step_count_label(flow: &Flow) -> String {
     label
 }
 
+/// What a template's card shows, worked out once when the templates load.
+#[derive(Debug, Clone)]
+pub struct TemplateCard {
+    pub icon: String,
+    pub title: SharedString,
+    pub description: SharedString,
+    pub steps: Vec<StripStep>,
+}
+
+impl TemplateCard {
+    pub fn new(flow: &Flow, summaries: &SummaryContext) -> Self {
+        Self {
+            icon: flow.icon.clone(),
+            title: title_case(&flow.name).into(),
+            description: flow.description.clone().into(),
+            steps: strip_steps(flow, summaries),
+        }
+    }
+}
+
 /// A template as a card that opens it. The caller attaches `on_click`.
-pub fn template_card(
-    id: impl Into<ElementId>,
-    flow: &Flow,
-    summaries: &SummaryContext,
-    cx: &App,
-) -> Button {
+pub fn template_card(id: impl Into<ElementId>, card: &TemplateCard, cx: &App) -> Button {
     let theme = cx.theme();
     Button::new(id)
         .outline()
@@ -200,11 +234,11 @@ pub fn template_card(
                     h_flex()
                         .gap_3()
                         .items_center()
-                        .child(icon_tile(&flow.icon, px(32.), cx))
+                        .child(icon_tile(&card.icon, px(32.), cx))
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(selectable("template-name", title_case(&flow.name))),
+                                .child(selectable("template-name", card.title.clone())),
                         ),
                 )
                 .child(
@@ -217,8 +251,8 @@ pub fn template_card(
                         .text_sm()
                         .font_weight(FontWeight::NORMAL)
                         .text_color(theme.muted_foreground)
-                        .child(selectable("template-description", flow.description.clone())),
+                        .child(selectable("template-description", card.description.clone())),
                 )
-                .child(step_strip(flow, summaries, cx)),
+                .child(step_strip(&card.steps, cx)),
         )
 }

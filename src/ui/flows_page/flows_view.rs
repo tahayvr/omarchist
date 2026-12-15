@@ -33,8 +33,8 @@ use crate::ui::app_view::ActivePage;
 use crate::ui::dialogs::confirm_dialog::{ConfirmDialog, open_confirm_dialog};
 use crate::ui::flows_page::catalog_detail::{Installed, open_catalog_detail};
 use crate::ui::flows_page::flow_card::{
-    LastRun, icon_tile, last_run, running_mark, step_count_label, step_strip, template_card,
-    trigger_chips,
+    LastRun, StripStep, TemplateCard, icon_tile, last_run, running_mark, step_count_label,
+    step_strip, strip_steps, template_card, trigger_chips,
 };
 use crate::ui::flows_page::history_dialog::open_history_dialog;
 use crate::ui::flows_page::share_ui::{export_flow, import_flow_from_dialog, import_flow_path};
@@ -123,6 +123,54 @@ fn last_runs(flows: &[Flow]) -> HashMap<String, LastRun> {
         .collect()
 }
 
+/// What a flow's card shows that only changes when the flows, the apps or
+/// the catalog are read again. Summarizing steps searches the installed
+/// apps and the other flows, so it is worked out on load, never per frame.
+struct CardModel {
+    title: SharedString,
+    description: SharedString,
+    steps: Vec<StripStep>,
+    from_catalog: bool,
+    standing: Option<Standing>,
+}
+
+impl CardModel {
+    fn new(flow: &Flow, summaries: &SummaryContext, catalog: Option<&Catalog>) -> Self {
+        Self {
+            title: title_case(&flow.name).into(),
+            description: if flow.description.trim().is_empty() {
+                step_count_label(flow).into()
+            } else {
+                flow.description.trim().to_string().into()
+            },
+            steps: strip_steps(flow, summaries),
+            from_catalog: catalog::source_of(flow).is_some(),
+            standing: catalog.and_then(|catalog| catalog::standing(flow, &catalog.index)),
+        }
+    }
+}
+
+/// The cards of the flows and of the templates, in their order.
+fn card_models(
+    flows: &[Flow],
+    templates: &[Template],
+    apps: &[DesktopApp],
+    catalog: Option<&Catalog>,
+) -> (Vec<CardModel>, Vec<TemplateCard>) {
+    let summaries = SummaryContext { apps, flows };
+    let cards = flows
+        .iter()
+        .map(|flow| CardModel::new(flow, &summaries, catalog))
+        .collect();
+    // Templates never name other flows.
+    let summaries = SummaryContext { apps, flows: &[] };
+    let template_cards = templates
+        .iter()
+        .map(|template| TemplateCard::new(&template.flow, &summaries))
+        .collect();
+    (cards, template_cards)
+}
+
 /// The chord of every bind that runs a flow, keyed by flow id.
 pub fn flow_chords(
     scan: crate::error::Result<crate::system::keybinds::replay::ScanResult>,
@@ -145,6 +193,8 @@ pub struct FlowsView {
     search: Entity<InputState>,
     query: String,
     flows: Vec<Flow>,
+    /// What each flow's card shows, in the order of `flows`.
+    cards: Vec<CardModel>,
     /// Indices into `flows` that match the query.
     filtered: Vec<usize>,
     chords: HashMap<String, Chord>,
@@ -153,9 +203,10 @@ pub struct FlowsView {
     /// The copy of the catalog kept from the last look, for the flows
     /// installed from it: an update, or word that one was pulled.
     catalog: Option<Catalog>,
-    apps: Vec<DesktopApp>,
     /// For the empty state's cards; reloaded with the flows.
     templates: Vec<Template>,
+    /// What each template's card shows, in the order of `templates`.
+    template_cards: Vec<TemplateCard>,
     /// Files in the flows folder that could not be read.
     broken: Vec<BrokenFlow>,
     /// The folder itself could not be read.
@@ -192,12 +243,13 @@ impl FlowsView {
             search,
             query: String::new(),
             flows: Vec::new(),
+            cards: Vec::new(),
             filtered: Vec::new(),
             chords: HashMap::new(),
             last_runs: HashMap::new(),
             catalog: None,
-            apps: Vec::new(),
             templates: Vec::new(),
+            template_cards: Vec::new(),
             broken: Vec::new(),
             load_error: None,
             loaded: false,
@@ -291,12 +343,21 @@ impl FlowsView {
                     });
                     let catalog = from_catalog.then(catalog::cached).flatten();
                     let look = from_catalog && catalog::is_stale();
+                    let templates = templates();
+                    let models = card_models(
+                        flows
+                            .as_ref()
+                            .map_or(&[][..], |(flows, _)| flows.as_slice()),
+                        &templates,
+                        &installed_apps(),
+                        catalog.as_ref(),
+                    );
                     (
                         flows,
                         runs,
                         scan_keybinds(),
-                        installed_apps(),
-                        templates(),
+                        models,
+                        templates,
                         catalog,
                         look,
                     )
@@ -304,20 +365,21 @@ impl FlowsView {
                 .await;
             let look = loaded.6;
             this.update(cx, |this, cx| {
-                let (flows, runs, scan, apps, templates, catalog, _) = loaded;
+                let (flows, runs, scan, (cards, template_cards), templates, catalog, _) = loaded;
                 this.templates = templates;
+                this.template_cards = template_cards;
                 this.last_runs = runs;
                 this.catalog = catalog;
                 match flows {
                     Ok((flows, broken)) => {
                         this.flows = flows;
+                        this.cards = cards;
                         this.broken = broken;
                         this.load_error = None;
                     }
                     Err(e) => this.load_error = Some(e.to_string()),
                 }
                 this.chords = flow_chords(scan);
-                this.apps = apps;
                 this.loaded = true;
                 this.apply_filter(cx);
             })
@@ -326,6 +388,9 @@ impl FlowsView {
             // may take its time.
             if look && let Ok(catalog) = cx.background_spawn(async { catalog::load() }).await {
                 this.update(cx, |this, cx| {
+                    for (card, flow) in this.cards.iter_mut().zip(&this.flows) {
+                        card.standing = catalog::standing(flow, &catalog.index);
+                    }
                     this.catalog = Some(catalog);
                     cx.notify();
                 })
@@ -333,11 +398,6 @@ impl FlowsView {
             }
         })
         .detach();
-    }
-
-    /// What the catalog says about a flow installed from it.
-    fn standing(&self, flow: &Flow) -> Option<Standing> {
-        catalog::standing(flow, &self.catalog.as_ref()?.index)
     }
 
     /// Opens the catalog's page of a flow installed from it.
@@ -687,7 +747,7 @@ impl FlowsView {
         &self,
         filtered_ix: usize,
         flow: &Flow,
-        summaries: &SummaryContext,
+        card: &CardModel,
         grid_focused: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -695,13 +755,8 @@ impl FlowsView {
         let focused = grid_focused && self.focused == Some(filtered_ix);
         let running =
             self.running.as_deref() == Some(&flow.id) || self.running_ids.contains(&flow.id);
-        let description = if flow.description.trim().is_empty() {
-            step_count_label(flow)
-        } else {
-            flow.description.trim().to_string()
-        };
         let on_click_ix = filtered_ix;
-        let from_catalog = catalog::source_of(flow).is_some();
+        let from_catalog = card.from_catalog;
         let pinned = self.pinned.contains(&flow.id);
 
         v_flex()
@@ -738,9 +793,11 @@ impl FlowsView {
                             .flex_1()
                             .min_w_0()
                             .gap_0p5()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(
-                                selectable(("flow-name", filtered_ix), title_case(&flow.name)),
-                            ))
+                            .child(
+                                div().font_weight(FontWeight::SEMIBOLD).truncate().child(
+                                    selectable(("flow-name", filtered_ix), card.title.clone()),
+                                ),
+                            )
                             .child(
                                 div()
                                     .text_sm()
@@ -752,7 +809,7 @@ impl FlowsView {
                                     .text_ellipsis()
                                     .child(selectable(
                                         ("flow-description", filtered_ix),
-                                        description,
+                                        card.description.clone(),
                                     )),
                             ),
                     )
@@ -843,7 +900,7 @@ impl FlowsView {
                             ),
                     ),
             )
-            .child(step_strip(flow, summaries, cx))
+            .child(step_strip(&card.steps, cx))
             .child(
                 h_flex()
                     .gap_2()
@@ -852,7 +909,7 @@ impl FlowsView {
                     .child(trigger_chips(
                         flow,
                         self.chords.get(&flow.id),
-                        self.standing(flow).as_ref(),
+                        card.standing.as_ref(),
                         cx,
                     ))
                     .child(if running {
@@ -871,10 +928,6 @@ impl FlowsView {
 
     fn render_grid(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let grid_focused = self.grid_focus.is_focused(window);
-        let summaries = SummaryContext {
-            apps: &self.apps,
-            flows: &self.flows,
-        };
         let columns = self.columns.max(1);
         let rows: Vec<AnyElement> = self
             .filtered
@@ -887,7 +940,7 @@ impl FlowsView {
                     row = row.child(self.render_card(
                         filtered_ix,
                         &self.flows[flow_ix],
-                        &summaries,
+                        &self.cards[flow_ix],
                         grid_focused,
                         cx,
                     ));
@@ -950,11 +1003,6 @@ impl FlowsView {
             return div().into_any_element();
         }
 
-        let templates = &self.templates;
-        let summaries = SummaryContext {
-            apps: &self.apps,
-            flows: &self.flows,
-        };
         v_flex()
             .items_center()
             .py_8()
@@ -1008,15 +1056,20 @@ impl FlowsView {
                     .w_full()
                     .max_w(px(960.))
                     .child(crate::ui::heading::section("Or start from a template", cx))
-                    .child(h_flex().gap_4().flex_wrap().items_stretch().children(
-                        templates.iter().enumerate().map(|(ix, template)| {
-                            let key = template.key.clone();
-                            template_card(("template", ix), &template.flow, &summaries, cx)
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.use_template(&key, cx)),
-                                )
-                        }),
-                    )),
+                    .child(
+                        h_flex().gap_4().flex_wrap().items_stretch().children(
+                            self.templates
+                                .iter()
+                                .zip(&self.template_cards)
+                                .enumerate()
+                                .map(|(ix, (template, card))| {
+                                    let key = template.key.clone();
+                                    template_card(("template", ix), card, cx).on_click(cx.listener(
+                                        move |this, _, _, cx| this.use_template(&key, cx),
+                                    ))
+                                }),
+                        ),
+                    ),
             )
             .into_any_element()
     }
