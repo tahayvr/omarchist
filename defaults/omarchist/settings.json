@@ -15,7 +15,7 @@
 		"log_keep_days": 7,
 		"dashboard_pinned_flows": [],
 		"dashboard_hidden_cards": [],
-		"dashboard_card_order": ["look", "quick", "system", "keybinds", "flows"],
+		"dashboard_card_order": ["look", "quick", "system", "flows", "keybinds"],
 		"dashboard_quick_settings": [
 			"night-light",
 			"do-not-disturb",

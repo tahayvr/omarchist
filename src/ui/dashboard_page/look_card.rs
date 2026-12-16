@@ -21,6 +21,7 @@ use crate::ui::app_events::{AppEvent, emit};
 use crate::ui::app_view::ActivePage;
 use crate::ui::color_utils::hex_to_hsla;
 use crate::ui::dashboard_page::card::{self, Head, Link};
+use crate::ui::dashboard_page::dashboard_view::card_width;
 use crate::ui::dialogs::theme_picker_dialog::open_theme_picker;
 use crate::ui::palette::Area;
 use crate::ui::text::selectable;
@@ -300,11 +301,11 @@ impl LookCard {
         .detach();
     }
 
-    fn picture(&self, cx: &App) -> AnyElement {
+    fn picture(&self, height: Pixels, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let frame = div()
             .w_full()
-            .h(px(150.))
+            .h(height)
             .overflow_hidden()
             .rounded(theme.radius)
             .border_1()
@@ -350,7 +351,12 @@ impl LookCard {
 }
 
 impl Render for LookCard {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Wide enough for the picture beside the theme (two columns of
+        // the page), or the picture above it.
+        let width = card_width(2, window);
+        let side_by_side = width >= px(560.);
+        let picture_width = ((width - px(40.)) * 0.46).max(px(200.));
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let border = theme.border;
@@ -370,7 +376,7 @@ impl Render for LookCard {
                 .map(|(key, color)| {
                     div()
                         .id(SharedString::from(format!("look-swatch-{key}")))
-                        .size_5()
+                        .size_6()
                         .rounded(theme.radius)
                         .border_1()
                         .border_color(border)
@@ -385,16 +391,17 @@ impl Render for LookCard {
         );
 
         let edit_target = look.theme.clone().filter(|_| look.editable);
-        let body = v_flex()
-            .p_4()
+        let details = v_flex()
+            .flex_1()
+            .min_w_0()
             .gap_3()
-            .child(self.picture(cx))
             .child(
                 h_flex().gap_2().items_baseline().flex_wrap().child(
                     div()
                         .id("look-theme")
                         .test_support()
-                        .font_weight(FontWeight::MEDIUM)
+                        .when(side_by_side, |this| this.text_xl())
+                        .font_weight(FontWeight::SEMIBOLD)
                         .child(selectable("look-theme-name", name)),
                 ),
             )
@@ -485,6 +492,27 @@ impl Render for LookCard {
                             })
                     })),
             );
+        let body = if side_by_side {
+            h_flex()
+                .p_4()
+                .gap_5()
+                .items_start()
+                .child(
+                    div()
+                        .w(picture_width)
+                        .flex_none()
+                        .child(self.picture(picture_width * (9. / 16.), cx)),
+                )
+                .child(details)
+                .into_any_element()
+        } else {
+            v_flex()
+                .p_4()
+                .gap_3()
+                .child(self.picture(px(150.), cx))
+                .child(details)
+                .into_any_element()
+        };
 
         card::frame(
             Head {

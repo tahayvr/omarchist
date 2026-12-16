@@ -47,6 +47,7 @@ pub fn frame(head: Head, body: impl IntoElement, cx: &App) -> AnyElement {
         .id(id)
         .test_support()
         .w_full()
+        .flex_1()
         .rounded(cx.theme().radius)
         .border_1()
         .border_color(border)

@@ -2,7 +2,7 @@
 
 The Dashboard is the page Omarchist opens on (<kbd>Ctrl</kbd> + <kbd>0</kbd>). It shows what your desktop is set to right now, puts the switches you flip most within reach, and tells you when something needs you.
 
-The cards arrange themselves in one, two, or three columns as the window gets wider. Each card's heading has a link to the page it belongs to, and most rows open the place where you change what they show.
+The cards sit in rows on a grid of one, two, or three columns, depending on how wide the window is. Look and Flows take two columns, System takes a whole row, and the cards of a row always end on the same line. Each card's heading has a link to the page it belongs to, and most rows open the place where you change what they show. **Customize**, at the top right, opens the Dashboard page of Settings, where you choose and order the cards.
 
 ## Cards
 
@@ -11,7 +11,7 @@ The cards arrange themselves in one, two, or three columns as the window gets wi
 | **Needs attention** | Things that are wrong or waiting. It appears only when there is something to show. | Each line opens the place where you fix it. |
 | **Look** | The wallpaper, theme, mode (light or dark), palette, icon set, and font in use. A video wallpaper shows its name. | **Change theme** picks another theme. **Next background** switches to the theme's next wallpaper. **Edit theme** opens the Theme Designer when the theme is one you made in Omarchist. |
 | **Quick settings** | The settings you chose, such as night light, do not disturb, stay awake, Bluetooth, the bar, and the power profile. | Flip a switch or pick a value. These are the same settings as on the [Configuration](/configuring/omarchy) page. |
-| **System** | Omarchy's version and channel, Hyprland, the kernel, battery, Wi-Fi, displays, memory, disk, and uptime. | The Omarchy row opens the Omarchy dialog. The battery, Wi-Fi, and display rows open the Configuration page that changes them. |
+| **System** | Omarchy's version and channel, Hyprland, the kernel, battery, Wi-Fi, displays, memory, disk, and uptime, as a row of figures. Memory, disk, and battery show a meter. | The Omarchy figure opens the Omarchy dialog. The battery, Wi-Fi, and display figures open the Configuration page that changes them. |
 | **Keybinds** | How many binds are in effect, how many you changed, and your latest changes. | A change opens [Keybinds](/configuring/keybinds) searching for that bind. **Add keybind** opens the dialog that adds one. |
 | **Flows** | Pinned flows, the latest runs, and the automations that are on. | Run a pinned flow, run a flow again, open a run's history, and turn automations on or off. |
 

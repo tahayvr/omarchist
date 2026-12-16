@@ -1014,7 +1014,7 @@ impl Render for FlowsCard {
         };
         // Side by side when there is room for two columns of rows, one
         // above the other otherwise.
-        let stacked = window.viewport_size().width < px(1100.);
+        let stacked = crate::ui::dashboard_page::dashboard_view::card_width(2, window) < px(760.);
         let runs = self.render_runs(window, cx).flex_1();
         let automations = self.render_automations(window, cx).flex_1();
 
@@ -1022,6 +1022,7 @@ impl Render for FlowsCard {
             .id("dashboard-flows")
             .test_support()
             .w_full()
+            .flex_1()
             .rounded(cx.theme().radius)
             .border_1()
             .border_color(border)

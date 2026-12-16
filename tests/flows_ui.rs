@@ -2299,6 +2299,16 @@ fn the_dashboard_lists_runs_and_automations(cx: &mut TestAppContext) {
     };
     history::record("dashboard-flow", &run).expect("a run in the test home");
     let (handle, view) = open(cx, ActivePage::Dashboard);
+    // Flows first, so its card is in the first row, on screen.
+    omarchist::system::config::config_setup::ensure_config().expect("a settings file");
+    omarchist::system::config::config_setup::update_settings(|settings| {
+        settings.dashboard_card_order = vec!["flows".into()];
+    })
+    .expect("settings in the test home");
+    cx.update(|cx| {
+        omarchist::ui::app_events::emit(cx, omarchist::ui::app_events::AppEvent::RefreshDashboard)
+    });
+    settle(cx, handle);
     wait_real(cx, handle, Duration::from_secs(10), |window, _| {
         window.try_find(("dashboard-automation", 0usize)).is_some()
     });
@@ -2318,6 +2328,10 @@ fn the_dashboard_lists_runs_and_automations(cx: &mut TestAppContext) {
         matches!(page, ActivePage::FlowEdit(_)),
         "an automation opens its flow in the editor, not {page:?}"
     );
+    omarchist::system::config::config_setup::update_settings(|settings| {
+        settings.dashboard_card_order.clear();
+    })
+    .expect("settings in the test home");
 }
 
 // MARK: Notification buttons and Omarchy's hooks

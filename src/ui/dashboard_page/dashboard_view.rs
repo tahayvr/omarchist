@@ -1,5 +1,10 @@
+use chrono::Timelike;
 use gpui::*;
-use gpui_component::v_flex;
+use gpui_component::{
+    ActiveTheme, Icon, Sizable,
+    button::{Button, ButtonVariants},
+    h_flex, v_flex,
+};
 
 use crate::system::config::config_setup::settings;
 use crate::ui::dashboard_page::attention_card::AttentionCard;
@@ -8,66 +13,82 @@ use crate::ui::dashboard_page::keybinds_card::KeybindsCard;
 use crate::ui::dashboard_page::look_card::LookCard;
 use crate::ui::dashboard_page::quick_card::QuickCard;
 use crate::ui::dashboard_page::system_card::SystemCard;
+use crate::ui::dialogs::settings_dialog;
 use crate::ui::focus::{self, FocusSection};
 use crate::ui::omarchy_page::updates::OmarchyUpdates;
+use crate::ui::toolbar;
 
 const KEY_CONTEXT: &str = "DashboardView";
 /// How often the cards are read again while the page is shown.
 const POLL_EVERY: std::time::Duration = std::time::Duration::from_secs(4);
 
-/// Roughly how tall a card is, in rows, so the columns come out even: a
-/// card goes into the shortest column so far. `None` takes a full row.
-fn height_of(card: &str) -> Option<u32> {
+/// How many of the page's columns a card takes: the Look card shows its
+/// picture beside the theme, System is a strip of figures across the
+/// page, Flows holds two lists side by side; the rest are one column.
+pub(crate) fn span(card: &str, columns: usize) -> usize {
     match card {
-        "look" => Some(7),
-        "quick" => Some(4),
-        "system" => Some(5),
-        "keybinds" => Some(3),
-        _ => None,
+        "system" => columns,
+        "look" | "flows" => 2.min(columns),
+        _ => 1,
+    }
+    .max(1)
+}
+
+/// The rows of the page: each row is filled in the person's order, and a
+/// card too wide for what is left of a row leaves room for the next card
+/// that fits, so no row ends with a hole. The cards of a row share its
+/// height (`DashboardView::render`), so no card ends above another.
+pub(crate) fn rows<'a>(order: &[&'a str], columns: usize) -> Vec<Vec<(&'a str, usize)>> {
+    let columns = columns.max(1);
+    let mut left: Vec<&'a str> = order.to_vec();
+    let mut out = Vec::new();
+    while !left.is_empty() {
+        let mut row = Vec::new();
+        let mut room = columns;
+        let mut ix = 0;
+        while ix < left.len() && room > 0 {
+            let wide = span(left[ix], columns);
+            if wide <= room {
+                row.push((left.remove(ix), wide));
+                room -= wide;
+            } else {
+                ix += 1;
+            }
+        }
+        out.push(row);
+    }
+    out
+}
+
+/// How many columns the page has at `width`: one on a narrow window, two
+/// from 640 px, three from 1024.
+pub(crate) fn columns_at(width: Pixels) -> usize {
+    if width < px(640.0) {
+        1
+    } else if width < px(1024.0) {
+        2
+    } else {
+        3
     }
 }
 
-/// One stretch of the page: columns of cards side by side.
-type Section<'a> = Vec<Vec<&'a str>>;
+/// Roughly how wide a card of `span` columns is on this window (the
+/// sidebar and the page's padding taken off), for a card that lays its
+/// parts side by side only when they fit.
+pub(crate) fn card_width(span: usize, window: &Window) -> Pixels {
+    let width = window.viewport_size().width;
+    let columns = columns_at(width);
+    let page = (width - px(120.0)).max(px(320.0));
+    page * (span.min(columns) as f32 / columns as f32)
+}
 
-/// How the cards in `order` are laid out in `columns` columns: runs of
-/// small cards dealt into columns (each into the shortest so far), broken
-/// by a card that takes a full row. Each column lists its cards from the
-/// top, so Tab walks a column before the next.
-pub(crate) fn sections<'a>(order: &[&'a str], columns: usize) -> Vec<Section<'a>> {
-    let columns = columns.max(1);
-    let mut out: Vec<Section<'a>> = Vec::new();
-    let mut dealt: Vec<(u32, Vec<&'a str>)> = Vec::new();
-    let flush = |dealt: &mut Vec<(u32, Vec<&'a str>)>, out: &mut Vec<Section<'a>>| {
-        if !dealt.is_empty() {
-            out.push(
-                dealt
-                    .drain(..)
-                    .map(|(_, cards)| cards)
-                    .filter(|cards| !cards.is_empty())
-                    .collect(),
-            );
-        }
-    };
-    for card in order {
-        match height_of(card) {
-            Some(height) => {
-                if dealt.is_empty() {
-                    dealt = (0..columns).map(|_| (0, Vec::new())).collect();
-                }
-                if let Some(column) = dealt.iter_mut().min_by_key(|(filled, _)| *filled) {
-                    column.0 += height;
-                    column.1.push(card);
-                }
-            }
-            None => {
-                flush(&mut dealt, &mut out);
-                out.push(vec![vec![card]]);
-            }
-        }
+/// The words the page opens with, for the hour of the day.
+fn greeting(hour: u32) -> &'static str {
+    match hour {
+        5..=11 => "Good morning",
+        12..=17 => "Good afternoon",
+        _ => "Good evening",
     }
-    flush(&mut dealt, &mut out);
-    out
 }
 
 /// The page the app opens on: cards that each give a glance at one part of
@@ -200,6 +221,7 @@ impl DashboardView {
             SharedString::from(format!("dashboard-section-{id}")),
             &self.scroll,
         )
+        .fill()
         .child(card)
         .into_any_element()
     }
@@ -207,37 +229,62 @@ impl DashboardView {
 
 impl Render for DashboardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // One column on a narrow window, two from 640 px, three from 1024.
-        let width = window.viewport_size().width;
-        let columns: usize = if width < px(640.0) {
-            1
-        } else if width < px(1024.0) {
-            2
-        } else {
-            3
-        };
+        let columns = columns_at(window.viewport_size().width);
         let attention = (!self.attention.read(cx).is_empty()).then(|| {
             FocusSection::new("dashboard-section-attention", &self.scroll)
                 .child(self.attention.clone())
         });
-        let sections: Vec<AnyElement> = sections(&self.order, columns)
+        let rows: Vec<AnyElement> = rows(&self.order, columns)
             .into_iter()
-            .map(|section| {
+            .map(|row| {
+                // A row's cards stretch to its tallest (a flex row's default),
+                // and each takes its share of the width by its span.
                 div()
                     .flex()
                     .flex_row()
-                    .items_start()
+                    .w_full()
                     .gap_4()
-                    .children(section.into_iter().map(|column| {
-                        v_flex()
-                            .flex_1()
+                    .children(row.into_iter().map(|(id, wide)| {
+                        div()
+                            .flex()
+                            .flex_col()
                             .min_w_0()
-                            .gap_4()
-                            .children(column.into_iter().map(|id| self.card(id)))
+                            .flex_basis(px(0.))
+                            .flex_grow(wide as f32)
+                            .child(self.card(id))
                     }))
                     .into_any_element()
             })
             .collect();
+        let now = chrono::Local::now();
+        let muted = cx.theme().muted_foreground;
+        let header = toolbar::bar()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_baseline()
+                    .flex_wrap()
+                    .child(toolbar::title(greeting(now.hour())))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(now.format("%A, %B %-d").to_string()),
+                    ),
+            )
+            .child(toolbar::spacer())
+            .child(
+                Button::new("dashboard-customize")
+                    .label("Customize")
+                    .icon(Icon::new(Icon::empty()).path("icons/settings-2.svg"))
+                    .small()
+                    .ghost()
+                    .cursor_pointer()
+                    .tooltip("Choose and order the cards")
+                    .on_click(|_, window, cx| {
+                        settings_dialog::open_settings_dialog_at(Some("Dashboard"), window, cx)
+                    }),
+            );
         div()
             .id("dashboard-view")
             .key_context(KEY_CONTEXT)
@@ -250,8 +297,9 @@ impl Render for DashboardView {
                     v_flex()
                         .w_full()
                         .gap_4()
+                        .child(header)
                         .children(attention)
-                        .children(sections),
+                        .children(rows),
                 ),
             )
     }
@@ -259,30 +307,53 @@ impl Render for DashboardView {
 
 #[cfg(test)]
 mod tests {
-    use super::sections;
+    use super::{greeting, rows};
 
     #[test]
-    fn small_cards_share_columns_and_the_flows_card_takes_a_row() {
-        let all = ["look", "quick", "system", "keybinds", "flows"];
+    fn rows_are_filled_in_order_and_never_end_with_a_hole() {
+        let all = ["look", "quick", "system", "flows", "keybinds"];
         assert_eq!(
-            sections(&all, 3),
+            rows(&all, 3),
             vec![
-                vec![vec!["look"], vec!["quick", "keybinds"], vec!["system"]],
-                vec![vec!["flows"]],
+                vec![("look", 2), ("quick", 1)],
+                vec![("system", 3)],
+                vec![("flows", 2), ("keybinds", 1)],
             ]
         );
+        // Two columns: the narrow cards pair up instead of each taking a
+        // row of its own beside nothing.
         assert_eq!(
-            sections(&all, 1),
+            rows(&all, 2),
             vec![
-                vec![vec!["look", "quick", "system", "keybinds"]],
-                vec![vec!["flows"]],
+                vec![("look", 2)],
+                vec![("quick", 1), ("keybinds", 1)],
+                vec![("system", 2)],
+                vec![("flows", 2)],
             ]
         );
-        // The order is the person's: Flows first, then the others.
-        assert_eq!(
-            sections(&["flows", "keybinds", "look"], 2),
-            vec![vec![vec!["flows"]], vec![vec!["keybinds"], vec!["look"]]]
+        assert_eq!(rows(&all, 1).len(), 5);
+        assert!(
+            rows(&all, 1)
+                .iter()
+                .all(|row| row.len() == 1 && row[0].1 == 1)
         );
-        assert!(sections(&[], 3).is_empty());
+        // The person's order decides; a card that fits later fills a row.
+        assert_eq!(
+            rows(&["keybinds", "system", "quick"], 3),
+            vec![vec![("keybinds", 1), ("quick", 1)], vec![("system", 3)]]
+        );
+        assert_eq!(
+            rows(&["quick", "look", "keybinds"], 3),
+            vec![vec![("quick", 1), ("look", 2)], vec![("keybinds", 1)]]
+        );
+        assert!(rows(&[], 3).is_empty());
+    }
+
+    #[test]
+    fn the_greeting_follows_the_hour() {
+        assert_eq!(greeting(6), "Good morning");
+        assert_eq!(greeting(13), "Good afternoon");
+        assert_eq!(greeting(21), "Good evening");
+        assert_eq!(greeting(2), "Good evening");
     }
 }

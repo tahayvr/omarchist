@@ -341,7 +341,19 @@ fn row_matches(row: Row, query: &str) -> bool {
 /// Opens the Settings dialog over whatever page is shown, on its list of
 /// pages.
 pub fn open_settings_dialog(window: &mut Window, cx: &mut App) {
-    let panel = cx.new(|cx| SettingsPanel::new(window, cx));
+    open_settings_dialog_at(None, window, cx);
+}
+
+/// Opens the Settings dialog on the page titled `page` (the Dashboard's
+/// Customize opens its own page), or on the first when there is none.
+pub fn open_settings_dialog_at(page: Option<&str>, window: &mut Window, cx: &mut App) {
+    let panel = cx.new(|cx| {
+        let mut panel = SettingsPanel::new(window, cx);
+        if let Some(ix) = page.and_then(|title| PAGES.iter().position(|p| p.title == title)) {
+            panel.page = ix;
+        }
+        panel
+    });
     let trap_focus = cx.focus_handle();
     let nav = panel.read(cx).nav_focus.clone();
     window.open_dialog(cx, move |dialog, window, _| {
@@ -1025,12 +1037,12 @@ mod tests {
         move_card(&mut s, "quick", -1);
         assert_eq!(
             s.dashboard_card_order(),
-            ["quick", "look", "system", "keybinds", "flows"]
+            ["quick", "look", "system", "flows", "keybinds"]
         );
         move_card(&mut s, "quick", -1);
         assert_eq!(s.dashboard_card_order()[0], "quick");
-        move_card(&mut s, "flows", 1);
-        assert_eq!(s.dashboard_card_order()[4], "flows");
+        move_card(&mut s, "keybinds", 1);
+        assert_eq!(s.dashboard_card_order()[4], "keybinds");
         assert_eq!(s.dashboard_card_order().len(), DASHBOARD_CARDS.len());
     }
 

@@ -325,6 +325,7 @@ pub struct FocusSection {
     id: ElementId,
     scroll: ScrollHandle,
     children: Vec<AnyElement>,
+    fill: bool,
 }
 
 impl FocusSection {
@@ -333,7 +334,16 @@ impl FocusSection {
             id: id.into(),
             scroll: scroll.clone(),
             children: Vec::new(),
+            fill: false,
         }
+    }
+
+    /// Makes the section a column that fills the height it is given, so a
+    /// child with `flex_1` stretches to it (the Dashboard's cards in a
+    /// row all end at the same line).
+    pub fn fill(mut self) -> Self {
+        self.fill = true;
+        self
     }
 }
 
@@ -363,9 +373,11 @@ impl RenderOnce for FocusSection {
         }
 
         let record = bounds.clone();
+        let fill = self.fill;
         div()
             .id(self.id)
             .relative()
+            .when(fill, |this| this.flex().flex_col().flex_1().w_full())
             .track_focus(&focus)
             .child(
                 canvas(move |bounds, _, _| record.set(bounds), |_, _, _, _| {})

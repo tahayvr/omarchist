@@ -64,7 +64,7 @@ pub struct SettingsConfig {
 
 /// Every Dashboard card but Needs attention, which shows only when it has
 /// something to say, in the order a new install lays them out.
-pub const DASHBOARD_CARDS: &[&str] = &["look", "quick", "system", "keybinds", "flows"];
+pub const DASHBOARD_CARDS: &[&str] = &["look", "quick", "system", "flows", "keybinds"];
 
 /// The Configuration items the Quick settings card shows until the person
 /// chooses others.
@@ -83,6 +83,18 @@ impl SettingsConfig {
     /// that are cards, once each, then any card it does not name (one a
     /// newer Omarchist added) in its default place.
     pub fn dashboard_card_order(&self) -> Vec<&'static str> {
+        // The default before 2.3 (Keybinds before Flows), saved into every
+        // settings file by the merge: it was never a choice, so it follows
+        // the default as it is now.
+        const OLD_DEFAULT: [&str; 5] = ["look", "quick", "system", "keybinds", "flows"];
+        if self
+            .dashboard_card_order
+            .iter()
+            .map(String::as_str)
+            .eq(OLD_DEFAULT)
+        {
+            return DASHBOARD_CARDS.to_vec();
+        }
         let mut order: Vec<&'static str> = Vec::new();
         for id in &self.dashboard_card_order {
             if let Some(card) = DASHBOARD_CARDS.iter().find(|card| **card == id.as_str())
@@ -747,6 +759,15 @@ mod tests {
         assert_eq!(
             order(&["flows", "gone", "look", "flows"]),
             ["flows", "look", "quick", "system", "keybinds"]
+        );
+        // The old default that every settings file saved is not a choice.
+        assert_eq!(
+            order(&["look", "quick", "system", "keybinds", "flows"]),
+            DASHBOARD_CARDS
+        );
+        assert_eq!(
+            order(&["quick", "look", "system", "keybinds", "flows"]),
+            ["quick", "look", "system", "keybinds", "flows"]
         );
     }
 

@@ -43,11 +43,12 @@ fn the_dashboard_shows_its_cards_pins_and_what_settings_switch_off(cx: &mut Test
         window.try_find("dashboard-pinned").is_some()
     });
     with(cx, handle, |window, _| {
+        // Every card is on the page (the lower rows below the fold).
         for card in CARDS {
-            assert!(window.find(*card).visible(), "{card}");
+            assert!(window.try_find(*card).is_some(), "{card}");
         }
         // One button: the pinned flow that exists, not the one that is gone.
-        assert!(window.find(("dashboard-pinned-flow", 0usize)).visible());
+        assert!(window.try_find(("dashboard-pinned-flow", 0usize)).is_some());
         assert!(window.try_find(("dashboard-pinned-flow", 1usize)).is_none());
     });
 
@@ -77,13 +78,18 @@ fn the_dashboard_shows_its_cards_pins_and_what_settings_switch_off(cx: &mut Test
     });
     with(cx, handle, |window, _| {
         let top = |id: &'static str| window.find(id).bounds().top();
-        assert!(top("dashboard-flows") < top("dashboard-keybinds"));
-        // Two columns side by side: Keybinds and Look share a row.
-        assert_eq!(top("dashboard-keybinds"), top("dashboard-look"));
-        assert!(
-            window.find("dashboard-keybinds").bounds().left()
-                < window.find("dashboard-look").bounds().left()
-        );
+        let left = |id: &'static str| window.find(id).bounds().left();
+        // Rows in that order: Flows (two columns) and Keybinds share the
+        // first, Look and Quick settings the second, every card of a row
+        // starting on one line.
+        assert_eq!(top("dashboard-flows"), top("dashboard-keybinds"));
+        assert!(left("dashboard-flows") < left("dashboard-keybinds"));
+        assert!(top("dashboard-keybinds") < top("dashboard-look"));
+        assert_eq!(top("dashboard-look"), top("dashboard-quick"));
+        assert!(left("dashboard-look") < left("dashboard-quick"));
+        // And ending on one line: no card stops short of its neighbour.
+        let bottom = |id: &'static str| window.find(id).bounds().bottom();
+        assert_eq!(bottom("dashboard-look"), bottom("dashboard-quick"));
     });
 
     // The pinned flows are one tab stop, which the arrows move through.
