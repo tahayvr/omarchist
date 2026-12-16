@@ -1045,18 +1045,8 @@ impl SoftwareView {
                             .into_any_element(),
                     );
                 }
-                if buttons.is_empty() {
-                    buttons.push(
-                        Button::new(("software-remove", ix))
-                            .small()
-                            .ghost()
-                            .tab_stop(false)
-                            .label("Remove")
-                            .disabled(true)
-                            .tooltip("Omarchy's menu has no way to remove this")
-                            .into_any_element(),
-                    );
-                }
+                // Installed, and the menu has no way to remove it (an
+                // editor): the tile says so and offers nothing.
                 buttons
             }
         };
@@ -1184,6 +1174,7 @@ impl SoftwareView {
                     .into_any_element()
             }
             ListRow::Tiles(entries) => {
+                let transparent = cx.theme().transparent;
                 let list_focused = self.list_focus.is_focused(window);
                 let mut cells: Vec<AnyElement> = entries
                     .iter()
@@ -1194,7 +1185,16 @@ impl SoftwareView {
                     })
                     .collect();
                 while cells.len() < self.columns.max(1) {
-                    cells.push(div().flex_1().min_w_0().into_any_element());
+                    // As wide as a tile: the same padding and border.
+                    cells.push(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .p_4()
+                            .border_1()
+                            .border_color(transparent)
+                            .into_any_element(),
+                    );
                 }
                 // Not `h_flex`: its `items_center` would keep the tiles of a
                 // row from taking the row's height.
