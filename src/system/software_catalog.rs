@@ -14,8 +14,16 @@
 //!   (and for menus older than 4.6, whose install rows hid themselves with
 //!   `when: "! omarchy-pkg-present …"`).
 //!
+//! The page lists software only: what the menu offers that is not one app
+//! (a package picker, theme and font installers, security setup) is left
+//! out by `NOT_SOFTWARE`, and the generic installers are offered as
+//! `tools` instead. Entries are filed under `CATEGORIES`, with a line about
+//! each from `descriptions`.
+//!
 //! An action is run exactly as the menu runs it: `bash -lc <action>`,
 //! detached. Nearly every one opens Omarchy's floating terminal itself.
+mod descriptions;
+
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::PathBuf;
@@ -28,6 +36,7 @@ use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
+use crate::system::apps::DesktopApp;
 use crate::system::omarchy_paths::{menu_file, user_menu_extensions_file};
 
 /// Points the page at another menu file instead of Omarchy's: the headless
@@ -39,13 +48,157 @@ pub const MENU_FILE_VAR: &str = "OMARCHIST_MENU_FILE";
 /// settled on eight groups for the same batch.
 const PARALLEL_CHECKS: usize = 8;
 
-/// Rows of the remove section that are not software: a factory reset wipes
-/// the machine and has no place next to Remove Chrome.
-const NOT_SOFTWARE: &[&str] = &["remove.factory-reset"];
+/// Menu paths (without `install.`/`remove.`) that are not one piece of
+/// software, with everything under them. The Software page is a place to
+/// add and remove apps, so it leaves out:
+/// - `style`, `theme`, `icons`: themes, backgrounds, icon sets and fonts,
+///   which the Themes page and Configuration > Fonts own;
+/// - `security`: fingerprint, FIDO2, sshd and sudoless Docker are setup
+///   of the machine, not apps;
+/// - `preinstalls`: the apps Omarchy ships, put back or taken out at once;
+/// - `factory-reset`: wipes the machine;
+/// - `package`, `aur`, `webapp`, `tui`, `windows`: tools that install
+///   whatever the person names rather than one app (the generic ones are
+///   offered as `TOOLS` in the page's toolbar instead).
+pub const NOT_SOFTWARE: &[&str] = &[
+    "style",
+    "theme",
+    "icons",
+    "security",
+    "preinstalls",
+    "factory-reset",
+    "package",
+    "aur",
+    "webapp",
+    "tui",
+    "windows",
+];
 
-/// The title of the group that holds entries sitting directly under
-/// Install or Remove (Package, Web App, TUI, Windows).
-pub const OTHER_GROUP: &str = "Other";
+/// Whether a menu path (`browser.chrome`) names software the page lists.
+pub fn is_software(path: &str) -> bool {
+    !NOT_SOFTWARE.iter().any(|excluded| {
+        path == *excluded
+            || path
+                .strip_prefix(excluded)
+                .is_some_and(|rest| rest.starts_with('.'))
+    })
+}
+
+/// The generic installers the page offers in its toolbar, by menu id, with
+/// the label the page gives them. One whose row the menu no longer has is
+/// left out.
+pub const TOOLS: &[(&str, &str)] = &[
+    ("install.package", "Install a package…"),
+    ("install.aur", "Install from the AUR…"),
+    ("install.webapp", "Install a web app…"),
+    ("install.tui", "Install a TUI app…"),
+    ("remove.package", "Remove a package…"),
+];
+
+/// One of `TOOLS` as this menu has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tool {
+    pub label: &'static str,
+    pub side: Side,
+}
+
+/// The `TOOLS` this menu has, in `TOOLS`' order.
+pub fn tools(menu: &Menu) -> Vec<Tool> {
+    TOOLS
+        .iter()
+        .filter_map(|(key, label)| {
+            Some(Tool {
+                label,
+                side: Side::of(key, menu.get(key)?)?,
+            })
+        })
+        .collect()
+}
+
+/// A shelf of the page: the menu paths it holds, its name, its icon, and
+/// whether what it holds are desktop apps (whose installed icon can be
+/// drawn) rather than command-line tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Category {
+    pub prefix: &'static str,
+    pub title: &'static str,
+    pub icon: &'static str,
+    pub apps: bool,
+}
+
+/// The menu's submenus as the page names them, in the page's order. A
+/// submenu that is not here (one from the user's extensions) is a category
+/// named by its menu label, after these.
+pub const CATEGORIES: &[Category] = &[
+    Category {
+        prefix: "browser",
+        title: "Browsers",
+        icon: "icons/globe.svg",
+        apps: true,
+    },
+    Category {
+        prefix: "editor",
+        title: "Editors",
+        icon: "icons/code.svg",
+        apps: true,
+    },
+    Category {
+        prefix: "terminal",
+        title: "Terminals",
+        icon: "icons/terminal.svg",
+        apps: true,
+    },
+    Category {
+        prefix: "ai.desktop",
+        title: "AI desktop apps",
+        icon: "icons/sparkles.svg",
+        apps: true,
+    },
+    Category {
+        prefix: "ai.cli",
+        title: "AI coding CLIs",
+        icon: "icons/bot.svg",
+        apps: false,
+    },
+    Category {
+        prefix: "cli",
+        title: "CLI tools",
+        icon: "icons/square-terminal.svg",
+        apps: false,
+    },
+    Category {
+        prefix: "service",
+        title: "Services",
+        icon: "icons/briefcase.svg",
+        apps: true,
+    },
+    Category {
+        prefix: "development",
+        title: "Development",
+        icon: "icons/braces.svg",
+        apps: false,
+    },
+    Category {
+        prefix: "gaming",
+        title: "Gaming",
+        icon: "icons/gamepad-2.svg",
+        apps: true,
+    },
+    Category {
+        prefix: "dictation",
+        title: "Dictation",
+        icon: "icons/mic.svg",
+        apps: true,
+    },
+];
+
+/// The icon of a category `CATEGORIES` does not name.
+pub const OTHER_ICON: &str = "icons/package.svg";
+
+/// The id of the group that holds software sitting directly under Install
+/// or Remove (from the user's extensions); it is listed last.
+pub const OTHER_GROUP: &str = "other";
+const OTHER_TITLE: &str = "Other";
 
 /// One entry of the menu, with only the fields this page reads. Every
 /// field is optional so the user's extensions can override one field of an
@@ -58,6 +211,7 @@ pub struct MenuEntry {
     pub action: Option<String>,
     pub when: Option<String>,
     pub disabled: Option<String>,
+    pub description: Option<String>,
 }
 
 impl MenuEntry {
@@ -75,6 +229,7 @@ impl MenuEntry {
             action: text("action"),
             when: text("when"),
             disabled: text("disabled"),
+            description: text("description"),
         }
     }
 
@@ -91,6 +246,7 @@ impl MenuEntry {
         take(&mut self.action, other.action);
         take(&mut self.when, other.when);
         take(&mut self.disabled, other.disabled);
+        take(&mut self.description, other.description);
     }
 }
 
@@ -378,10 +534,8 @@ pub struct SoftwareItem {
     /// The menu path without `install.`/`remove.` (`browser.chrome`).
     pub id: String,
     pub label: String,
-    /// A Nerd Font glyph, from the menu.
-    pub icon: Option<String>,
-    /// The font the glyph is in when it is not the menu's (`omarchy`).
-    pub icon_font: Option<String>,
+    /// One line about it: `descriptions`, else the menu's own.
+    pub description: Option<String>,
     pub install: Option<Side>,
     pub remove: Option<Side>,
 }
@@ -398,10 +552,16 @@ impl SoftwareItem {
     }
 }
 
+/// The software of one category, in the menu's order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SoftwareGroup {
-    /// The menu's labels of the sections above the entries (`AI · CLI`).
+    /// The category's menu path (`ai.cli`), or `OTHER_GROUP`.
+    pub id: String,
     pub title: String,
+    /// A Lucide icon under `assets/icons/`.
+    pub icon: &'static str,
+    /// Whether it holds desktop apps, whose icon can be looked up.
+    pub apps: bool,
     pub items: Vec<SoftwareItem>,
 }
 
@@ -415,54 +575,75 @@ fn leaf(path: &str) -> &str {
     path.rsplit('.').next().unwrap_or(path)
 }
 
-/// The group an entry is listed under: the labels of the submenus above it.
-fn group_title(menu: &Menu, path: &str) -> String {
-    let segments: Vec<&str> = path.split('.').collect();
-    if segments.len() < 2 {
-        return OTHER_GROUP.to_string();
+/// The category an entry is filed under: the longest of `CATEGORIES` whose
+/// path holds it, else its first submenu (named by the menu's label), else
+/// `OTHER_GROUP`. Returns the group's id, title, icon and whether it holds
+/// apps.
+fn category_of(menu: &Menu, path: &str) -> (String, String, &'static str, bool) {
+    let known = CATEGORIES
+        .iter()
+        .filter(|c| {
+            path.strip_prefix(c.prefix)
+                .is_some_and(|rest| rest.starts_with('.'))
+        })
+        .max_by_key(|c| c.prefix.len());
+    if let Some(c) = known {
+        return (c.prefix.to_string(), c.title.to_string(), c.icon, c.apps);
     }
-    (1..segments.len())
-        .map(|n| {
-            let parent = segments[..n].join(".");
+    match path.split_once('.') {
+        Some((first, _)) => {
             // The install section's labels win: the remove section names
             // the same submenus in the plural ("Services").
-            menu.label_of(&format!("install.{parent}"))
-                .or_else(|| menu.label_of(&format!("remove.{parent}")))
-                .unwrap_or_else(|| segments[n - 1].to_string())
-        })
-        .collect::<Vec<_>>()
-        .join(" · ")
+            let title = menu
+                .label_of(&format!("install.{first}"))
+                .or_else(|| menu.label_of(&format!("remove.{first}")))
+                .unwrap_or_else(|| first.to_string());
+            (first.to_string(), title, OTHER_ICON, false)
+        }
+        None => (
+            OTHER_GROUP.to_string(),
+            OTHER_TITLE.to_string(),
+            OTHER_ICON,
+            false,
+        ),
+    }
 }
 
-/// The catalog: every install and remove entry with an action, paired by
-/// menu path (or, when the remove section files it elsewhere, by its last
-/// part, when that names one install entry only), grouped as the menu
-/// nests them, in the menu's order.
+fn describe(key: &str, entry: &MenuEntry) -> Option<String> {
+    descriptions::of(key)
+        .map(str::to_string)
+        .or_else(|| entry.description.clone())
+}
+
+/// The catalog: every install and remove entry with an action that is
+/// software (`is_software`), paired by menu path (or, when the remove
+/// section files it elsewhere, by its last part, when that names one
+/// install entry only), grouped by category: `CATEGORIES` in their order,
+/// then other submenus in the menu's order, then `OTHER_GROUP`.
 pub fn catalog(menu: &Menu) -> Vec<SoftwareGroup> {
-    let mut items: Vec<(String, SoftwareItem)> = Vec::new();
+    let mut items: Vec<SoftwareItem> = Vec::new();
     for (key, entry) in menu.iter() {
         let Some(path) = key.strip_prefix("install.") else {
             continue;
         };
+        if !is_software(path) {
+            continue;
+        }
         let Some(install) = Side::of(key, entry) else {
             continue;
         };
-        items.push((
-            group_title(menu, path),
-            SoftwareItem {
-                id: path.to_string(),
-                label: menu.label_of(key).unwrap_or_default(),
-                icon: entry.icon.clone(),
-                icon_font: entry.icon_font.clone(),
-                install: Some(install),
-                remove: None,
-            },
-        ));
+        items.push(SoftwareItem {
+            id: path.to_string(),
+            label: menu.label_of(key).unwrap_or_default(),
+            description: describe(key, entry),
+            install: Some(install),
+            remove: None,
+        });
     }
 
     let removes: Vec<Side> = menu
         .iter()
-        .filter(|(key, _)| key.starts_with("remove.") && !NOT_SOFTWARE.contains(key))
+        .filter(|(key, _)| path_of(key).is_some_and(is_software) && key.starts_with("remove."))
         .filter_map(|(key, entry)| Side::of(key, entry))
         .collect();
     let mut unpaired = Vec::new();
@@ -472,9 +653,9 @@ pub fn catalog(menu: &Menu) -> Vec<SoftwareGroup> {
         let path = path_of(&side.key).unwrap_or_default().to_string();
         match items
             .iter_mut()
-            .find(|(_, item)| item.id == path && item.remove.is_none())
+            .find(|item| item.id == path && item.remove.is_none())
         {
-            Some((_, item)) => item.remove = Some(side),
+            Some(item) => item.remove = Some(side),
             None => unpaired.push(side),
         }
     }
@@ -483,44 +664,73 @@ pub fn catalog(menu: &Menu) -> Vec<SoftwareGroup> {
         let name = leaf(&path);
         let mut candidates = items
             .iter_mut()
-            .filter(|(_, item)| item.remove.is_none() && leaf(&item.id) == name);
+            .filter(|item| item.remove.is_none() && leaf(&item.id) == name);
         let only = match (candidates.next(), candidates.next()) {
             (Some(one), None) => Some(one),
             _ => None,
         };
         match only {
-            Some((_, item)) => item.remove = Some(side),
+            Some(item) => item.remove = Some(side),
             None => {
                 let entry = menu.get(&side.key).cloned().unwrap_or_default();
-                items.push((
-                    group_title(menu, &path),
-                    SoftwareItem {
-                        id: path.clone(),
-                        label: menu.label_of(&side.key).unwrap_or_default(),
-                        icon: entry.icon,
-                        icon_font: entry.icon_font,
-                        install: None,
-                        remove: Some(side),
-                    },
-                ));
+                items.push(SoftwareItem {
+                    id: path.clone(),
+                    label: menu.label_of(&side.key).unwrap_or_default(),
+                    description: describe(&side.key, &entry),
+                    install: None,
+                    remove: Some(side),
+                });
             }
         }
     }
 
     let mut groups: Vec<SoftwareGroup> = Vec::new();
-    for (title, item) in items {
-        match groups.iter_mut().find(|g| g.title == title) {
+    for item in items {
+        let (id, title, icon, apps) = category_of(menu, &item.id);
+        match groups.iter_mut().find(|g| g.id == id) {
             Some(group) => group.items.push(item),
             None => groups.push(SoftwareGroup {
+                id,
                 title,
+                icon,
+                apps,
                 items: vec![item],
             }),
         }
     }
-    // The entries that sit right under Install or Remove are tools (a
-    // package picker, the web app maker) rather than one program: last.
-    groups.sort_by_key(|g| g.title == OTHER_GROUP);
+    // `CATEGORIES` in their order, the rest in the menu's, `Other` last.
+    groups.sort_by_key(|g| {
+        let known = CATEGORIES.iter().position(|c| c.prefix == g.id);
+        (g.id == OTHER_GROUP, known.is_none(), known)
+    });
     groups
+}
+
+/// The icon of each installed desktop app among `items`, by item id, from
+/// the `.desktop` entries found: an entry named like the item (`Zed`,
+/// `Claude Desktop` for `Claude`, `Google Chrome` for `Chrome`) or whose
+/// file is named after the menu's last part (`zed.desktop` for
+/// `editor.zed`). Only items of groups that hold apps are matched, so a
+/// command-line tool never takes the icon of a web app of the same name.
+pub fn app_icons(groups: &[SoftwareGroup], apps: &[DesktopApp]) -> HashMap<String, PathBuf> {
+    let fold = |s: &str| s.to_lowercase();
+    let mut icons = HashMap::new();
+    for item in groups.iter().filter(|g| g.apps).flat_map(|g| &g.items) {
+        let label = fold(&item.label);
+        let short = label.strip_suffix(" desktop").unwrap_or(&label).to_string();
+        let file = fold(leaf(&item.id));
+        let found = apps.iter().filter(|app| app.icon.is_some()).find(|app| {
+            let name = fold(&app.name);
+            name == label
+                || name == short
+                || fold(&app.id) == file
+                || (!app.is_webapp() && name.ends_with(&format!(" {short}")))
+        });
+        if let Some(icon) = found.and_then(|app| app.icon.clone()) {
+            icons.insert(item.id.clone(), icon);
+        }
+    }
+    icons
 }
 
 /// Whether an entry is on the machine.
@@ -528,8 +738,8 @@ pub fn catalog(menu: &Menu) -> Vec<SoftwareGroup> {
 pub enum Installed {
     Yes,
     No,
-    /// The menu has no condition that says (Web App, Package): the entry
-    /// is a tool that can always run.
+    /// The menu has no condition that says (Docker DB, Game Vibes): the
+    /// entry is an installer that can always run.
     Unknown,
 }
 
@@ -760,8 +970,9 @@ mod tests {
     /// Rows copied from Omarchy 4.6's menu, plus the forms older menus and
     /// extensions use: an install row marked installed by `disabled`, one
     /// hidden by hardware (`when`), a pre-4.6 row that hid itself with
-    /// `when`, install-only and remove-only entries, and a remove row filed
-    /// under another submenu than its install row.
+    /// `when`, install-only and remove-only entries, a remove row filed
+    /// under another submenu than its install row, an installer with no
+    /// condition, and the rows that are not software.
     const FIXTURE: &str = r#"{
   // Omarchy menu definition.
   /* A block comment */
@@ -770,24 +981,41 @@ mod tests {
   "install.package": {"icon":"󰣇","label":"Package","action":"xdg-terminal-exec --app-id=org.omarchy.terminal omarchy-pkg-install"},
   "install.browser": {"icon":"","label":"Browser"},
   "install.service": {"icon":"","label":"Service"},
+  "install.editor": {"icon":"","label":"Editor"},
   "install.style": {"icon":"","label":"Style"},
   "install.ai": {"icon":"󱚤","label":"AI"},
   "install.ai.cli": {"icon":"","label":"CLI"},
+  "install.development": {"label":"Development"},
   "install.style.theme": {"icon":"󰸌","label":"Theme","action":"omarchy-launch-floating-terminal-with-presentation omarchy-theme-install"},
+  "install.style.font": {"label":"Font"},
+  "install.style.font.fira": {"label":"Fira Code","action":"omarchy-install-font 'Fira Code' ttf-firacode-nerd 'FiraCode Nerd Font'"},
   "install.webapp": {"icon":"","label":"Web App","action":"omarchy-launch-floating-terminal-with-presentation omarchy-webapp-install"},
+  "install.tui": {"label":"TUI","action":"omarchy-launch-floating-terminal-with-presentation omarchy-tui-install"},
+  "install.windows": {"label":"Windows","when":"omarchy-hw-x86","action":"omarchy-launch-floating-terminal-with-presentation 'omarchy-windows-vm install'"},
+  "install.aur": {"label":"AUR","action":"xdg-terminal-exec --app-id=org.omarchy.terminal omarchy-pkg-aur-install"},
+  "install.preinstalls": {"label":"Preinstalls","action":"omarchy-launch-floating-terminal-with-presentation omarchy-install-preinstalls"},
   "install.browser.chrome": {"icon":"","label":"Chrome","disabled":"omarchy-pkg-present google-chrome","action":"omarchy-launch-floating-terminal-with-presentation 'omarchy-install-browser chrome'"},
   "install.browser.edge": {"icon":"󰇩","label":"Edge","when":"omarchy-hw-x86","disabled":"omarchy-pkg-present microsoft-edge-stable-bin","action":"omarchy-launch-floating-terminal-with-presentation 'omarchy-install-browser edge'"},
   "install.browser.ladybird": {"icon":"","iconFont":"omarchy","label":"Ladybird","disabled":"omarchy-pkg-present ladybird-bin","action":"omarchy-launch-floating-terminal-with-presentation 'omarchy-install-browser ladybird'"},
   "install.service.dropbox": {"icon":"","label":"Dropbox","when":"! omarchy-pkg-present dropbox","action":"omarchy-launch-floating-terminal-with-presentation omarchy-install-service-dropbox"},
+  "install.editor.helix": {"label":"Helix","disabled":"omarchy-pkg-present helix","action":"omarchy-launch-floating-terminal-with-presentation omarchy-install-editor-helix"},
   "install.ai.cli.claude": {"icon":"","iconFont":"omarchy","label":"Claude Code","disabled":"omarchy-pkg-present claude-code","action":"omarchy-launch-floating-terminal-with-presentation 'omarchy-install-ai-cli claude'"},
+  "install.development.docker-dbs": {"label":"Docker DB","action":"omarchy-launch-floating-terminal-with-presentation omarchy-install-docker-dbs"},
+  "install.gaming.tools": {"label":"Gaming Tools","description":"MangoHud, Gamescope, GameMode","action":"true"},
+  "install.gaming.mine": {"label":"Mine","description":"From the menu","action":"true"},
   "remove.package": {"icon":"󰣇","label":"Package","action":"xdg-terminal-exec --app-id=org.omarchy.terminal omarchy-pkg-remove"},
   "remove.service": {"icon":"","label":"Services","title":"Remove Service"},
   "remove.security": {"icon":"󰒃","label":"Security","title":"Remove Security"},
+  "remove.dictation": {"label":"Dictation"},
   "remove.theme": {"icon":"󰸌","label":"Theme","action":"omarchy-theme-remove"},
+  "remove.icons": {"label":"Icons","action":"omarchy-icons-remove"},
+  "remove.preinstalls": {"label":"Preinstalls","action":"omarchy-launch-floating-terminal-with-presentation omarchy-remove-preinstalls"},
   "remove.factory-reset": {"icon":"󰚰","label":"Factory Reset","when":"[[ $(findmnt -no FSTYPE /) == btrfs ]]","action":"omarchy-launch-floating-terminal-with-presentation omarchy-system-factory-reset"},
   "remove.browser.chrome": {"icon":"","label":"Chrome","when":"omarchy-pkg-present google-chrome","action":"omarchy-launch-floating-terminal-with-presentation 'omarchy-remove-browser chrome'"},
   "remove.service.dropbox": {"icon":"","label":"Dropbox","when":"omarchy-pkg-present dropbox","action":"omarchy-launch-floating-terminal-with-presentation omarchy-remove-service-dropbox"},
+  "remove.helix": {"label":"Helix","when":"omarchy-pkg-present helix","action":"omarchy-launch-floating-terminal-with-presentation omarchy-pkg-remove"},
   "remove.security.sshd": {"icon":"󰣀","label":"SSHD","when":"systemctl is-enabled --quiet sshd","action":"omarchy-launch-floating-terminal-with-presentation omarchy-remove-security-sshd"},
+  "remove.dictation.hex": {"label":"Hex","when":"omarchy-pkg-present hex-bin","action":"omarchy-launch-floating-terminal-with-presentation omarchy-remove-dictation-hex"},
   "remove.ai.cli.claude": {"icon":"","label":"Claude Code","when":"omarchy-pkg-present claude-code","action":"omarchy-launch-floating-terminal-with-presentation 'omarchy-remove-ai-cli claude'"},
   "trigger.share": {"label":"Share","action":"omarchy-menu-share", "url": "https://example.com/a//b",},
 }"#;
@@ -798,6 +1026,14 @@ mod tests {
             .flat_map(|g| &g.items)
             .find(|i| i.id == id)
             .unwrap_or_else(|| panic!("no item {id}"))
+    }
+
+    fn ids(groups: &[SoftwareGroup]) -> Vec<&str> {
+        groups
+            .iter()
+            .flat_map(|g| &g.items)
+            .map(|i| i.id.as_str())
+            .collect()
     }
 
     #[test]
@@ -840,21 +1076,69 @@ mod tests {
     }
 
     #[test]
-    fn catalog_groups_as_the_menu_nests_and_pairs_both_sides() {
+    fn only_software_is_listed() {
+        for left_out in [
+            "style",
+            "style.theme",
+            "style.font.fira",
+            "theme",
+            "icons",
+            "security.sshd",
+            "preinstalls",
+            "factory-reset",
+            "package",
+            "aur",
+            "webapp",
+            "tui",
+            "windows",
+        ] {
+            assert!(!is_software(left_out), "{left_out}");
+        }
+        for listed in ["browser.chrome", "stylepacks.x", "dictation.hex", "mine"] {
+            assert!(is_software(listed), "{listed}");
+        }
+
+        let groups = catalog(&parse_menu(FIXTURE).unwrap());
+        let listed = ids(&groups);
+        for left_out in [
+            "style.theme",
+            "style.font.fira",
+            "theme",
+            "icons",
+            "security.sshd",
+            "preinstalls",
+            "factory-reset",
+            "package",
+            "aur",
+            "webapp",
+            "tui",
+            "windows",
+        ] {
+            assert!(!listed.contains(&left_out), "{left_out} is not software");
+        }
+    }
+
+    #[test]
+    fn catalog_files_entries_by_category_and_pairs_both_sides() {
         let groups = catalog(&parse_menu(FIXTURE).unwrap());
         let titles: Vec<&str> = groups.iter().map(|g| g.title.as_str()).collect();
         assert_eq!(
             titles,
             [
-                "Style",
-                "Browser",
-                "Service",
-                "AI · CLI",
-                "Security",
-                "Other"
+                "Browsers",
+                "Editors",
+                "AI coding CLIs",
+                "Services",
+                "Development",
+                "Gaming",
+                "Dictation",
             ],
-            "in the menu's order, the install section's labels, loose tools last"
+            "in the page's order of categories, named by the page"
         );
+        let cli = groups.iter().find(|g| g.id == "ai.cli").unwrap();
+        assert_eq!(cli.icon, "icons/bot.svg");
+        assert!(!cli.apps, "command-line tools are not desktop apps");
+        assert!(groups.iter().find(|g| g.id == "browser").unwrap().apps);
 
         let chrome = item(&groups, "browser.chrome");
         assert_eq!(chrome.label, "Chrome");
@@ -862,35 +1146,127 @@ mod tests {
             chrome.remove.as_ref().unwrap().action,
             "omarchy-launch-floating-terminal-with-presentation 'omarchy-remove-browser chrome'"
         );
-        assert!(chrome.icon.is_none(), "an empty icon is no icon");
         assert_eq!(
-            item(&groups, "browser.edge").icon.as_deref(),
-            Some("\u{f01e9}")
+            chrome.description.as_deref(),
+            Some("Google's web browser"),
+            "described by the table"
+        );
+        assert_eq!(
+            item(&groups, "gaming.mine").description.as_deref(),
+            Some("From the menu"),
+            "else by the menu"
+        );
+        assert_eq!(
+            item(&groups, "gaming.tools").description.as_deref(),
+            Some("MangoHud, Gamescope and GameMode"),
+            "the table wins over the menu"
         );
 
-        let theme = item(&groups, "style.theme");
+        let helix = item(&groups, "editor.helix");
         assert_eq!(
-            theme.remove.as_ref().unwrap().key,
-            "remove.theme",
+            helix.remove.as_ref().unwrap().key,
+            "remove.helix",
             "a remove row filed elsewhere is matched by its name"
         );
 
         let edge = item(&groups, "browser.edge");
         assert!(edge.remove.is_none(), "install only");
 
-        let sshd = item(&groups, "security.sshd");
-        assert!(sshd.install.is_none(), "remove only");
-        assert_eq!(sshd.label, "SSHD");
+        let hex = item(&groups, "dictation.hex");
+        assert!(hex.install.is_none(), "remove only");
+        assert_eq!(hex.label, "Hex");
+    }
 
-        let package = item(&groups, "package");
-        assert_eq!(package.remove.as_ref().unwrap().key, "remove.package");
+    #[test]
+    fn a_submenu_the_page_does_not_know_keeps_its_menu_label() {
+        let mut menu = parse_menu(FIXTURE).unwrap();
+        menu.extend(
+            parse_menu(
+                r#"{
+                  "install.mine": {"label": "Mine"},
+                  "install.mine.tool": {"label": "My tool", "disabled": "false", "action": "true"},
+                  "install.loose": {"label": "Loose", "action": "true"},
+                }"#,
+            )
+            .unwrap(),
+        );
+        let groups = catalog(&menu);
+        let mine = groups.iter().find(|g| g.id == "mine").unwrap();
+        assert_eq!(mine.title, "Mine");
+        assert_eq!(mine.icon, OTHER_ICON);
+        assert_eq!(mine.items[0].id, "mine.tool");
+        let last = groups.last().unwrap();
+        assert_eq!(last.id, OTHER_GROUP, "loose entries last");
+        assert_eq!(last.items[0].id, "loose");
+        assert_eq!(
+            groups[groups.len() - 2].id,
+            "mine",
+            "after the page's own categories"
+        );
+    }
 
+    #[test]
+    fn the_generic_installers_are_tools() {
+        let tools = tools(&parse_menu(FIXTURE).unwrap());
+        let labels: Vec<&str> = tools.iter().map(|t| t.label).collect();
+        assert_eq!(
+            labels,
+            [
+                "Install a package…",
+                "Install from the AUR…",
+                "Install a web app…",
+                "Install a TUI app…",
+                "Remove a package…",
+            ]
+        );
+        assert_eq!(tools[0].side.key, "install.package");
+        assert!(tools[0].side.action.contains("omarchy-pkg-install"));
+
+        let fewer = tools_of(r#"{"install.package": {"label": "Package", "action": "true"}}"#);
+        assert_eq!(fewer, ["install.package"], "a missing row is left out");
+    }
+
+    fn tools_of(menu: &str) -> Vec<String> {
+        tools(&parse_menu(menu).unwrap())
+            .into_iter()
+            .map(|t| t.side.key)
+            .collect()
+    }
+
+    #[test]
+    fn installed_apps_lend_their_icons() {
+        let groups = catalog(&parse_menu(FIXTURE).unwrap());
+        let app = |id: &str, name: &str, icon: Option<&str>| DesktopApp {
+            id: id.to_string(),
+            name: name.to_string(),
+            exec: String::new(),
+            icon: icon.map(PathBuf::from),
+            wm_class: id.to_string(),
+            terminal: false,
+            webapp_url: None,
+        };
+        let mut claude_web = app("Claude Code", "Claude Code", Some("/web.png"));
+        claude_web.webapp_url = Some("https://claude.ai".into());
+        let apps = [
+            app("google-chrome", "Google Chrome", Some("/chrome.svg")),
+            app("helix", "Helix", Some("/helix.svg")),
+            app("dropbox", "Dropbox", None),
+            claude_web,
+        ];
+        let icons = app_icons(&groups, &apps);
+        assert_eq!(
+            icons.get("browser.chrome"),
+            Some(&PathBuf::from("/chrome.svg")),
+            "a vendor's name in front"
+        );
+        assert_eq!(
+            icons.get("editor.helix"),
+            Some(&PathBuf::from("/helix.svg"))
+        );
+        assert!(!icons.contains_key("service.dropbox"), "no icon file");
         assert!(
-            groups
-                .iter()
-                .flat_map(|g| &g.items)
-                .all(|i| i.id != "factory-reset"),
-            "a factory reset is not software"
+            !icons.contains_key("ai.cli.claude"),
+            "a command-line tool never takes an app's icon"
         );
     }
 
@@ -941,17 +1317,17 @@ mod tests {
     fn one_sided_and_unconditional_entries() {
         let groups = catalog(&parse_menu(FIXTURE).unwrap());
         // Remove only, nothing to remove: the menu hides it, so does the page.
-        let sshd = item(&groups, "security.sshd");
-        assert!(!status(sshd, |_| false).shown);
-        let enabled = status(sshd, |_| true);
-        assert!(enabled.shown && enabled.can_remove && !enabled.can_install);
-        assert_eq!(enabled.installed, Installed::Yes);
+        let hex = item(&groups, "dictation.hex");
+        assert!(!status(hex, |_| false).shown);
+        let present = status(hex, |_| true);
+        assert!(present.shown && present.can_remove && !present.can_install);
+        assert_eq!(present.installed, Installed::Yes);
 
-        // Tools with no condition can always run either way.
-        let package = status(item(&groups, "package"), |_| false);
-        assert_eq!(package.installed, Installed::Unknown);
-        assert!(package.shown && package.can_install && package.can_remove);
-        assert_eq!(package.primary(), Some(Act::Install));
+        // An installer with no condition can always run.
+        let docker = status(item(&groups, "development.docker-dbs"), |_| false);
+        assert_eq!(docker.installed, Installed::Unknown);
+        assert!(docker.shown && docker.can_install && !docker.can_remove);
+        assert_eq!(docker.primary(), Some(Act::Install));
     }
 
     #[test]
@@ -961,8 +1337,7 @@ mod tests {
             parse_menu(
                 r#"{
                   "install.browser.chrome": {"label": "Google Chrome"},
-                  "install.mine": {"label": "Mine"},
-                  "install.mine.tool": {"label": "My tool", "disabled": "false", "action": "true"},
+                  "install.browser.mine": {"label": "Mine", "disabled": "false", "action": "true"},
                 }"#,
             )
             .unwrap(),
@@ -975,9 +1350,9 @@ mod tests {
         );
         let groups = catalog(&menu);
         assert_eq!(item(&groups, "browser.chrome").label, "Google Chrome");
-        let mine = groups.iter().find(|g| g.title == "Mine").unwrap();
-        assert_eq!(mine.items[0].id, "mine.tool");
-        assert_eq!(groups.last().unwrap().title, OTHER_GROUP);
+        let browsers = groups.iter().find(|g| g.id == "browser").unwrap();
+        assert_eq!(browsers.items.last().unwrap().id, "browser.mine");
+        assert!(item(&groups, "browser.mine").description.is_none());
     }
 
     #[test]
@@ -1070,13 +1445,13 @@ mod tests {
         let menu = parse_menu(&content).unwrap();
         let groups = catalog(&menu);
         let items: Vec<&SoftwareItem> = groups.iter().flat_map(|g| &g.items).collect();
-        assert!(groups.iter().any(|g| g.title == "Browser"));
+        assert!(groups.iter().any(|g| g.title == "Browsers"));
         let chrome = items.iter().find(|i| i.id == "browser.chrome").unwrap();
         assert!(chrome.remove.is_some());
         let rows = |section: &str| {
             menu.iter()
                 .filter(|(k, e)| {
-                    k.starts_with(section) && e.action.is_some() && !NOT_SOFTWARE.contains(k)
+                    k.strip_prefix(section).is_some_and(is_software) && e.action.is_some()
                 })
                 .count()
         };
@@ -1086,5 +1461,30 @@ mod tests {
         assert_eq!(sides, rows("remove."));
         let ids: HashSet<&str> = items.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids.len(), items.len(), "every id is listed once");
+        assert!(
+            groups.iter().all(|g| g.id != OTHER_GROUP),
+            "every entry of Omarchy's own menu has a category: {:?}",
+            groups.iter().map(|g| &g.id).collect::<Vec<_>>()
+        );
+        assert!(
+            CATEGORIES
+                .iter()
+                .all(|c| c.prefix == "dictation" || groups.iter().any(|g| g.id == c.prefix)),
+            "every category names a submenu Omarchy has"
+        );
+        let undescribed: Vec<&str> = items
+            .iter()
+            .filter(|i| i.description.is_none())
+            .map(|i| i.id.as_str())
+            .collect();
+        assert!(
+            undescribed.is_empty(),
+            "describe these in descriptions.rs: {undescribed:?}"
+        );
+        assert_eq!(
+            tools(&menu).len(),
+            TOOLS.len(),
+            "every generic installer is still in the menu"
+        );
     }
 }

@@ -12,27 +12,38 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, WindowHandle};
 use omarchist::system::software_catalog::{Installed, MENU_FILE_VAR};
 use omarchist::ui::software_page::SoftwareView;
+use omarchist::ui::software_page::software_view::Pick;
 use omarchist::{ActivePage, MainWindowView};
 
 /// Omarchy's menu as the tests see it: an installed browser with a remover,
-/// one that is not installed, one this machine cannot run, a remove-only
-/// entry with something to remove and one without, and a tool with no
-/// state. Every action is `false`.
+/// one that is not installed, one this machine cannot run, an installer
+/// with no state, a remove-only entry with something to remove and one
+/// without, and rows that are not software (a theme, a font, the package
+/// tool, the web app maker, a security setting). Every action is `false`.
 const MENU: &str = r#"{
   // The menu's own header comments are allowed.
   "install": {"label": "Install"},
   "remove": {"label": "Remove"},
+  "install.package": {"label": "Package", "action": "false"},
   "install.browser": {"label": "Browser"},
   "install.editor": {"label": "Editor"},
+  "install.style": {"label": "Style"},
+  "install.style.theme": {"label": "Theme", "action": "false"},
+  "install.style.font": {"label": "Font"},
+  "install.style.font.fira": {"label": "Fira Code", "action": "false"},
   "install.browser.alpha": {"label": "Alpha", "disabled": "true", "action": "false"},
   "install.browser.beta": {"label": "Beta", "disabled": "false", "action": "false"},
   "install.browser.hidden": {"label": "Hidden", "when": "false", "disabled": "false", "action": "false"},
   "install.editor.gamma": {"label": "Gamma", "disabled": "false", "action": "false"},
+  "install.development.tool": {"label": "Tool", "action": "false"},
   "install.webapp": {"label": "Web App", "action": "false"},
+  "remove.package": {"label": "Package", "action": "false"},
   "remove.browser.alpha": {"label": "Alpha", "when": "true", "action": "false"},
   "remove.security": {"label": "Security"},
-  "remove.security.delta": {"label": "Delta", "when": "true", "action": "false"},
-  "remove.security.omega": {"label": "Omega", "when": "false", "action": "false"},
+  "remove.security.sshd": {"label": "SSHD", "when": "true", "action": "false"},
+  "remove.dictation": {"label": "Dictation"},
+  "remove.dictation.delta": {"label": "Delta", "when": "true", "action": "false"},
+  "remove.dictation.omega": {"label": "Omega", "when": "false", "action": "false"},
 }"#;
 
 /// The user's extensions: a new entry and a new label for an old one.
@@ -47,8 +58,8 @@ const ALL: &[&str] = &[
     "browser.beta",
     "editor.gamma",
     "editor.mine",
-    "security.delta",
-    "webapp",
+    "development.tool",
+    "dictation.delta",
 ];
 
 /// Writes the menu and the extensions into the test home, once, before
@@ -76,6 +87,11 @@ fn shown(cx: &mut TestAppContext, view: &Entity<MainWindowView>) -> Vec<String> 
     cx.update(|cx| page.read(cx).shown_ids())
 }
 
+fn pick(cx: &mut TestAppContext, view: &Entity<MainWindowView>) -> Pick {
+    let page = software(cx, view);
+    cx.update(|cx| page.read(cx).pick().clone())
+}
+
 /// Opens the Software page and waits until every entry has been checked.
 fn open_software(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<MainWindowView>) {
     menu();
@@ -84,6 +100,7 @@ fn open_software(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<MainWin
     wait_real(cx, handle, Duration::from_secs(10), |_, cx| {
         page.read(cx).is_ready()
     });
+    settle(cx, handle);
     (handle, view)
 }
 
@@ -109,9 +126,8 @@ fn the_page_lists_what_the_menu_offers(cx: &mut TestAppContext) {
     assert_eq!(
         shown(cx, &view),
         ALL,
-        "the menu's groups in its order, the extensions merged in, what this \
-         machine cannot run and what there is nothing to remove of left out, \
-         loose tools last"
+        "by category, the extensions merged in, what this machine cannot \
+         run and what there is nothing to remove of left out"
     );
     let page = software(cx, &view);
     cx.update(|cx| {
@@ -119,27 +135,119 @@ fn the_page_lists_what_the_menu_offers(cx: &mut TestAppContext) {
         let state = |id: &str| page.status_of(id).expect("checked").installed;
         assert_eq!(state("browser.alpha"), Installed::Yes);
         assert_eq!(state("browser.beta"), Installed::No);
-        assert_eq!(state("security.delta"), Installed::Yes);
-        assert_eq!(state("webapp"), Installed::Unknown);
+        assert_eq!(state("dictation.delta"), Installed::Yes);
+        assert_eq!(state("development.tool"), Installed::Unknown);
     });
     with(cx, handle, |window, _| {
         assert!(
             window.find(("software-remove", 0usize)).visible(),
             "what is installed offers Remove"
         );
+        assert!(window.find(("software-installed", 0usize)).visible());
         assert!(
             window.try_find(("software-install", 0usize)).is_none(),
             "and nothing else"
         );
         assert!(window.find(("software-install", 1usize)).visible());
-        // A remove-only entry offers Remove; the tool with no state, Install.
-        assert!(window.find(("software-remove", 4usize)).visible());
-        assert!(window.find(("software-install", 5usize)).visible());
+        assert!(window.try_find(("software-installed", 1usize)).is_none());
+    });
+    // The last rows are below the fold: the grid draws only what is on
+    // screen, so the cursor brings them in.
+    with(cx, handle, |window, cx| {
+        window.press("down", cx);
+        window.press("end", cx);
+    });
+    settle(cx, handle);
+    with(cx, handle, |window, _| {
+        // An installer with no state offers Install; a remove-only entry,
+        // Remove.
+        assert!(window.find(("software-install", 4usize)).visible());
+        assert!(window.find(("software-remove", 5usize)).visible());
     });
 }
 
 #[gpui_kit::test]
-fn search_and_filters_narrow_every_group(cx: &mut TestAppContext) {
+fn what_is_not_one_app_is_left_out(cx: &mut TestAppContext) {
+    let (handle, view) = open_software(cx);
+    let listed = shown(cx, &view);
+    for left_out in [
+        "style.theme",
+        "style.font.fira",
+        "package",
+        "webapp",
+        "security.sshd",
+    ] {
+        assert!(
+            !listed.iter().any(|id| id == left_out),
+            "{left_out} is not listed"
+        );
+    }
+    let page = software(cx, &view);
+    assert_eq!(
+        cx.update(|cx| page.read(cx).category_labels()),
+        [
+            "All",
+            "Installed",
+            "Browsers",
+            "Editors",
+            "Development",
+            "Dictation"
+        ],
+        "no Style, Security or Other category"
+    );
+    with(cx, handle, |window, _| {
+        assert!(
+            window.find("software-package").visible(),
+            "the package installer is in the toolbar"
+        );
+        assert!(
+            window.find("software-more").visible(),
+            "with the menu's other installers"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn a_category_shows_only_its_software(cx: &mut TestAppContext) {
+    let (handle, view) = open_software(cx);
+
+    with(cx, handle, |window, cx| {
+        window.click(("software-category", 3usize), cx)
+    });
+    settle(cx, handle);
+    assert_eq!(pick(cx, &view), Pick::Group("editor".into()));
+    assert_eq!(shown(cx, &view), ["editor.gamma", "editor.mine"]);
+
+    // The list is one stop: Down and Home move the choice.
+    with(cx, handle, |window, cx| {
+        assert_eq!(window.find("software-categories").focused(), Some(true));
+        window.press("down", cx);
+    });
+    settle(cx, handle);
+    assert_eq!(shown(cx, &view), ["development.tool"]);
+
+    with(cx, handle, |window, cx| window.press("home", cx));
+    settle(cx, handle);
+    assert_eq!(pick(cx, &view), Pick::All);
+    with(cx, handle, |window, cx| window.press("down", cx));
+    settle(cx, handle);
+    assert_eq!(pick(cx, &view), Pick::Installed);
+    assert_eq!(
+        shown(cx, &view),
+        ["browser.alpha", "dictation.delta"],
+        "what is installed, whatever its category"
+    );
+
+    // Enter goes on to the grid.
+    with(cx, handle, |window, cx| window.press("enter", cx));
+    settle(cx, handle);
+    with(cx, handle, |window, _| {
+        assert_eq!(window.find("software-list").focused(), Some(true));
+    });
+}
+
+#[gpui_kit::test]
+fn search_narrows_every_category(cx: &mut TestAppContext) {
     let (handle, view) = open_software(cx);
 
     with(cx, handle, |window, cx| window.input("beta br", cx));
@@ -158,40 +266,25 @@ fn search_and_filters_narrow_every_group(cx: &mut TestAppContext) {
     assert_eq!(
         shown(cx, &view),
         ["editor.gamma", "editor.mine"],
-        "a group's name matches its entries"
+        "a category's name matches its entries"
     );
 
     with(cx, handle, |window, cx| {
         window.press("escape", cx);
-        window.press("alt-2", cx);
+        window.input("zzz", cx);
     });
-    settle(cx, handle);
-    assert_eq!(shown(cx, &view), ["browser.alpha", "security.delta"]);
-
-    with(cx, handle, |window, cx| window.press("alt-3", cx));
-    settle(cx, handle);
-    assert_eq!(
-        shown(cx, &view),
-        ["browser.beta", "editor.gamma", "editor.mine"],
-        "a tool with no state is neither"
-    );
-
-    with(cx, handle, |window, cx| window.input("zzz", cx));
     settle(cx, handle);
     with(cx, handle, |window, _| {
         assert!(window.find("software-none").visible());
     });
 
-    with(cx, handle, |window, cx| {
-        window.press("escape", cx);
-        window.press("alt-1", cx);
-    });
+    with(cx, handle, |window, cx| window.press("escape", cx));
     settle(cx, handle);
     assert_eq!(shown(cx, &view), ALL);
 }
 
 #[gpui_kit::test]
-fn the_list_is_one_stop_and_removing_asks_first(cx: &mut TestAppContext) {
+fn the_grid_is_one_stop_and_removing_asks_first(cx: &mut TestAppContext) {
     let (handle, view) = open_software(cx);
     let page = software(cx, &view);
     let focused =
@@ -210,10 +303,10 @@ fn the_list_is_one_stop_and_removing_asks_first(cx: &mut TestAppContext) {
     assert_eq!(
         focused(cx).as_deref(),
         Some("editor.mine"),
-        "Down keeps the column, into the next group"
+        "Down keeps the column, into the next category"
     );
     with(cx, handle, |window, cx| window.press("end", cx));
-    assert_eq!(focused(cx).as_deref(), Some("webapp"));
+    assert_eq!(focused(cx).as_deref(), Some("dictation.delta"));
     with(cx, handle, |window, cx| window.press("home", cx));
     assert_eq!(focused(cx).as_deref(), Some("browser.alpha"));
 

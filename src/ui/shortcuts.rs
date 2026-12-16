@@ -346,14 +346,14 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut!(
         "?",
         focus::ShowShortcuts,
-        Some("SoftwareFilters"),
+        Some("SoftwareCategories"),
         GLOBAL,
         "Show keyboard shortcuts"
     ),
     shortcut!(
         "shift-?",
         focus::ShowShortcuts,
-        Some("SoftwareFilters"),
+        Some("SoftwareCategories"),
         GLOBAL,
         "Show keyboard shortcuts"
     ),
@@ -1655,32 +1655,11 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut!(
         "/",
         software_nav::FocusSearch,
-        Some("SoftwareFilters"),
+        Some("SoftwareCategories"),
         SOFTWARE,
         "Search software"
     ),
     shortcut!(
-        "alt-1",
-        software_nav::SetFilter(0),
-        Some("SoftwarePage"),
-        SOFTWARE,
-        "Show all"
-    ),
-    shortcut!(
-        "alt-2",
-        software_nav::SetFilter(1),
-        Some("SoftwarePage"),
-        SOFTWARE,
-        "Show what is installed"
-    ),
-    shortcut!(
-        "alt-3",
-        software_nav::SetFilter(2),
-        Some("SoftwarePage"),
-        SOFTWARE,
-        "Show what is not installed"
-    ),
-    shortcut!(
         "down",
         software_nav::FocusList,
         Some("SoftwareSearch"),
@@ -1709,18 +1688,46 @@ pub const SHORTCUTS: &[Shortcut] = &[
         "Clear the search, then go to the list"
     ),
     shortcut!(
-        "left",
-        software_nav::FilterPrev,
-        Some("SoftwareFilters"),
+        "up",
+        software_nav::PrevCategory,
+        Some("SoftwareCategories"),
         SOFTWARE,
-        "Previous filter"
+        "Previous category"
+    ),
+    shortcut!(
+        "down",
+        software_nav::NextCategory,
+        Some("SoftwareCategories"),
+        SOFTWARE,
+        "Next category"
+    ),
+    shortcut!(
+        "home",
+        software_nav::FirstCategory,
+        Some("SoftwareCategories"),
+        SOFTWARE,
+        "First category"
+    ),
+    shortcut!(
+        "end",
+        software_nav::LastCategory,
+        Some("SoftwareCategories"),
+        SOFTWARE,
+        "Last category"
+    ),
+    shortcut!(
+        "enter",
+        software_nav::FocusList,
+        Some("SoftwareCategories"),
+        SOFTWARE,
+        "Go to the category's software"
     ),
     shortcut!(
         "right",
-        software_nav::FilterNext,
-        Some("SoftwareFilters"),
+        software_nav::FocusList,
+        Some("SoftwareCategories"),
         SOFTWARE,
-        "Next filter"
+        "Go to the category's software"
     ),
     shortcut!(
         "left",

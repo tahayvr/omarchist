@@ -93,12 +93,11 @@ In the step dialog: <kbd>↓</kbd> from the search goes to the step types, arrow
 
 | Keys | Action |
 | --- | --- |
-| <kbd>Ctrl</kbd> + <kbd>F</kbd>, or <kbd>/</kbd> from the list | Search |
-| <kbd>Alt</kbd> + <kbd>1</kbd> … <kbd>3</kbd> | Show all, what is installed, or what is not |
-| <kbd>↓</kbd> from the search box | Go to the list |
-| <kbd>Escape</kbd> in the search box | Clear the search, then go to the list |
+| <kbd>Ctrl</kbd> + <kbd>F</kbd>, or <kbd>/</kbd> from the lists | Search |
+| <kbd>↓</kbd> from the search box | Go to the grid |
+| <kbd>Escape</kbd> in the search box | Clear the search, then go to the grid |
 
-In the list: arrows, <kbd>Home</kbd>, and <kbd>End</kbd> move between entries, and <kbd>Enter</kbd> installs or removes the selected one. See [Software](/software).
+In the category list: <kbd>↑</kbd> / <kbd>↓</kbd>, <kbd>Home</kbd>, and <kbd>End</kbd> choose a category, and <kbd>Enter</kbd> or <kbd>→</kbd> goes to the grid. In the grid: arrows, <kbd>Home</kbd>, and <kbd>End</kbd> move between tiles, and <kbd>Enter</kbd> installs or removes the selected one. See [Software](/software).
 
 ## Dialogs
 
