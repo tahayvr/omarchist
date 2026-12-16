@@ -1,26 +1,37 @@
-//! The Software page: every entry of Omarchy's Install and Remove menus,
-//! grouped as the menu nests them, with whether it is on the machine and
+//! The Software page: the apps Omarchy's Install and Remove menus offer,
+//! as a store. A list of categories on the left (All, Installed, then each
+//! of `software_catalog::CATEGORIES`) and a grid of tiles on the right,
+//! each with its name, a line about it, whether it is on the machine and
 //! one button that runs the menu's own action in Omarchy's floating
-//! terminal. Nothing here is a list of its own: the menu file is read
-//! when the page opens and on every visit, the conditions it gives each
-//! entry are checked off the UI thread, and the state is read again after
-//! an action and when the window comes back into focus.
-use std::collections::{HashMap, HashSet};
+//! terminal. The menu's generic installers (a package, the AUR, a web
+//! app) sit in the toolbar. Nothing here is a list of its own: the menu
+//! file is read when the page opens and on every visit, the conditions it
+//! gives each entry are checked off the UI thread, and the state is read
+//! again after an action and when the window comes back into focus.
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::{
-    ActiveTheme, Disableable, Sizable,
+    ActiveTheme, Disableable, IconName, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
     input::{InputEvent, InputState},
+    menu::{DropdownMenu, PopupMenuItem},
+    sidebar::{SidebarItem, SidebarMenuItem},
     v_flex,
 };
 use gpui_kit::TestSupportExt;
 
+use crate::system::apps::installed_apps;
 use crate::system::omarchy_settings::wait_for_terminal_to_close;
-use crate::system::software_catalog::{self, Act, Installed, SoftwareGroup, SoftwareItem, Status};
+use crate::system::software_catalog::{
+    self, Act, Installed, Side, SoftwareGroup, SoftwareItem, Status, Tool,
+};
 use crate::ui::dialogs::confirm_dialog::{ConfirmDialog, open_confirm_dialog};
 use crate::ui::focus;
 use crate::ui::heading;
@@ -30,12 +41,12 @@ use crate::ui::text::{folds, selectable};
 use crate::ui::toolbar;
 
 pub const KEY_CONTEXT: &str = "SoftwarePage";
-/// Wraps the search box: Down goes to the list, Escape clears it.
+/// Wraps the search box: Down goes to the grid, Escape clears it.
 pub const SEARCH_CONTEXT: &str = "SoftwareSearch";
-/// The list of entries: one tab stop, arrows move, Enter acts.
+/// The grid of tiles: one tab stop, arrows move, Enter acts.
 pub const LIST_CONTEXT: &str = "SoftwareList";
-/// The All / Installed / Not installed strip: one tab stop.
-pub const FILTERS_CONTEXT: &str = "SoftwareFilters";
+/// The list of categories: one tab stop, Up and Down choose.
+pub const CATEGORIES_CONTEXT: &str = "SoftwareCategories";
 
 /// How long a terminal action may take before the page stops waiting
 /// for its window and reads the state anyway.
@@ -44,10 +55,12 @@ const TERMINAL_TIMEOUT: Duration = Duration::from_secs(900);
 const FOCUS_READ_INTERVAL: Duration = Duration::from_secs(10);
 /// The page is centred and never wider than this.
 const PAGE_WIDTH: f32 = 1400.;
+/// The category list's width, as the Configuration page's section list.
+const NAV_WIDTH: f32 = 220.;
+/// A tile's icon.
+const ICON_SIZE: f32 = 40.;
 
 pub mod software_nav {
-    use gpui::Action;
-
     gpui::actions!(
         software,
         [
@@ -61,48 +74,22 @@ pub mod software_nav {
             First,
             Last,
             Activate,
-            FilterPrev,
-            FilterNext,
+            PrevCategory,
+            NextCategory,
+            FirstCategory,
+            LastCategory,
         ]
     );
-
-    /// Shows the entries of one filter (All, Installed, Not installed).
-    #[derive(Clone, PartialEq, Eq, Debug, Action)]
-    #[action(namespace = software, no_json)]
-    pub struct SetFilter(pub usize);
 }
 use software_nav::*;
 
-/// Which entries the list shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SoftwareFilter {
+/// What the grid shows: everything, what is installed, or one category.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pick {
     All,
     Installed,
-    NotInstalled,
-}
-
-impl SoftwareFilter {
-    pub const ALL: [SoftwareFilter; 3] = [
-        SoftwareFilter::All,
-        SoftwareFilter::Installed,
-        SoftwareFilter::NotInstalled,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            SoftwareFilter::All => "All",
-            SoftwareFilter::Installed => "Installed",
-            SoftwareFilter::NotInstalled => "Not installed",
-        }
-    }
-
-    fn admits(self, status: Option<&Status>) -> bool {
-        match self {
-            SoftwareFilter::All => true,
-            SoftwareFilter::Installed => status.is_some_and(|s| s.installed == Installed::Yes),
-            SoftwareFilter::NotInstalled => status.is_some_and(|s| s.installed == Installed::No),
-        }
-    }
+    /// A `SoftwareGroup`'s id.
+    Group(String),
 }
 
 /// Whether the menu could be read.
@@ -112,17 +99,13 @@ enum Load {
     Ready,
 }
 
-/// An entry the list shows: its group and its place in the group.
+/// An entry the grid shows: its group and its place in the group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shown {
     group: usize,
     item: usize,
 }
 
-/// How the shown entries are laid out: rows of `columns` cells under each
-/// group's heading. `rows` hold indices into the shown entries, and
-/// `row_child` is each row's place among the list's children (headings
-/// count), which is what scrolling to a row needs.
 /// A row of the virtual list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ListRow {
@@ -131,21 +114,34 @@ enum ListRow {
         first: bool,
     },
     /// Places in the shown entries (`rows_key.1`).
-    Cards(Vec<usize>),
+    Tiles(Vec<usize>),
 }
 
+/// How the shown entries are laid out: rows of `columns` tiles, under a
+/// heading per group when the grid shows more than one. `rows` hold
+/// indices into the shown entries, and `row_child` is each row's place
+/// among the list's children (headings count), which scrolling needs.
 struct Layout {
     rows: Vec<Vec<usize>>,
     row_child: Vec<usize>,
+}
+
+/// One line of the category list.
+struct NavEntry {
+    pick: Pick,
+    label: String,
+    icon: &'static str,
+    count: usize,
 }
 
 pub struct SoftwareView {
     pub focus_handle: FocusHandle,
     search: Entity<InputState>,
     query: String,
-    filter: SoftwareFilter,
+    pick: Pick,
     load: Load,
     groups: Vec<SoftwareGroup>,
+    tools: Vec<Tool>,
     extensions_error: Option<String>,
     /// By item id; an entry without one is still being checked.
     status: HashMap<String, Status>,
@@ -154,26 +150,35 @@ pub struct SoftwareView {
     status_generation: u64,
     checking: bool,
     last_read: Option<Instant>,
-    /// Entries whose action runs in the terminal now.
-    busy: HashSet<String>,
+    /// Entries whose action runs in the terminal now, and which action.
+    busy: HashMap<String, Act>,
+    /// A toolbar installer runs in the terminal now.
+    tool_busy: bool,
+    /// The icons of installed desktop apps, by item id.
+    icons: HashMap<String, PathBuf>,
+    nav_focus: FocusHandle,
     list_focus: FocusHandle,
-    filters_focus: FocusHandle,
-    /// The id of the entry the list's keyboard cursor is on.
+    /// The id of the entry the grid's keyboard cursor is on.
     focused: Option<String>,
     columns: usize,
-    /// The list draws only the rows on screen: a menu has a hundred and
-    /// more entries, and laying out every card made each frame (a scroll
-    /// step, a hover, the search field's cursor) cost tens of milliseconds.
+    /// The grid pane's width in the last frame, which sets the columns.
+    pane_width: Rc<Cell<Pixels>>,
+    /// The grid draws only the rows on screen: the menu has a hundred
+    /// entries, and laying out every tile made each frame (a scroll step,
+    /// a hover, the search field's cursor) cost tens of milliseconds.
     list: ListState,
     /// The list's rows as the last render laid them out; `render_row`
     /// draws one when the list asks for it.
     rows: Vec<ListRow>,
-    /// What the rows were made from: the entries shown and the columns.
-    /// A change re-lays the list out from the top.
-    rows_key: (usize, Vec<Shown>),
-    /// What the cards say (states, the ones running): a change keeps the
-    /// scroll and measures the rows again.
+    /// What the rows were made from: the columns, the entries shown, and
+    /// whether groups have headings. A change re-lays the list out.
+    rows_key: (usize, Vec<Shown>, bool),
+    /// What the tiles say (states, the ones running, icons): a change keeps
+    /// the scroll and measures the rows again.
     content_key: u64,
+    /// The row the cursor moved to, revealed again on the next frames: the
+    /// list knows a row's height only once it has drawn it.
+    reveal: Option<Reveal>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -185,7 +190,7 @@ impl SoftwareView {
                 cx.subscribe(&search, |this, input, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
                         this.query = input.read(cx).value().to_string();
-                        this.keep_focus_visible(cx);
+                        this.keep_focus_visible();
                         cx.notify();
                     }
                 }),
@@ -197,7 +202,7 @@ impl SoftwareView {
                 let due = this
                     .last_read
                     .is_none_or(|at| at.elapsed() >= FOCUS_READ_INTERVAL);
-                if due && this.busy.is_empty() {
+                if due && this.busy.is_empty() && !this.tool_busy {
                     this.read_status(cx);
                 }
             }
@@ -206,23 +211,28 @@ impl SoftwareView {
             focus_handle: cx.focus_handle(),
             search,
             query: String::new(),
-            filter: SoftwareFilter::All,
+            pick: Pick::All,
             load: Load::Loading,
             groups: Vec::new(),
+            tools: Vec::new(),
             extensions_error: None,
             status: HashMap::new(),
             status_generation: 0,
             checking: false,
             last_read: None,
-            busy: HashSet::new(),
+            busy: HashMap::new(),
+            tool_busy: false,
+            icons: HashMap::new(),
+            nav_focus: focus::tab_stop(cx),
             list_focus: focus::tab_stop(cx),
-            filters_focus: focus::tab_stop(cx),
             focused: None,
-            columns: 1,
+            columns: 2,
+            pane_width: Rc::new(Cell::new(px(0.))),
             list: ListState::new(0, ListAlignment::Top, px(600.)),
             rows: Vec::new(),
-            rows_key: (0, Vec::new()),
+            rows_key: (0, Vec::new(), false),
             content_key: 0,
+            reveal: None,
             _subscriptions: subscriptions,
         };
         view.refresh(cx);
@@ -240,20 +250,30 @@ impl SoftwareView {
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_spawn(async {
-                    software_catalog::load()
-                        .map(|loaded| (software_catalog::catalog(&loaded.menu), loaded))
+                    software_catalog::load().map(|loaded| {
+                        let groups = software_catalog::catalog(&loaded.menu);
+                        let tools = software_catalog::tools(&loaded.menu);
+                        (groups, tools, loaded.extensions_error)
+                    })
                 })
                 .await;
             this.update(cx, |this, cx| {
                 match loaded {
-                    Ok((groups, loaded)) => {
+                    Ok((groups, tools, extensions_error)) => {
                         this.groups = groups;
-                        this.extensions_error = loaded.extensions_error;
+                        this.tools = tools;
+                        this.extensions_error = extensions_error;
                         this.load = Load::Ready;
+                        if let Pick::Group(id) = &this.pick
+                            && !this.groups.iter().any(|g| &g.id == id)
+                        {
+                            this.pick = Pick::All;
+                        }
                         this.read_status(cx);
                     }
                     Err(e) => {
                         this.groups.clear();
+                        this.tools.clear();
                         this.load = Load::Failed(e.to_string());
                     }
                 }
@@ -264,10 +284,11 @@ impl SoftwareView {
         .detach();
     }
 
-    /// Checks every entry's conditions again, off the UI thread.
+    /// Checks every entry's conditions again, and finds the icons of the
+    /// installed apps, off the UI thread.
     fn read_status(&mut self, cx: &mut Context<Self>) {
-        let items: Vec<SoftwareItem> = self.items().cloned().collect();
-        if items.is_empty() {
+        let groups = self.groups.clone();
+        if groups.is_empty() {
             return;
         }
         self.status_generation += 1;
@@ -275,17 +296,15 @@ impl SoftwareView {
         self.checking = true;
         self.last_read = Some(Instant::now());
         cx.spawn(async move |this, cx| {
-            let status = cx
-                .background_spawn(async move {
-                    let items: Vec<&SoftwareItem> = items.iter().collect();
-                    software_catalog::statuses(&items)
-                })
+            let (status, icons) = cx
+                .background_spawn(async move { read_machine(&groups) })
                 .await;
             this.update(cx, |this, cx| {
                 if this.status_generation == generation {
                     this.status = status;
+                    this.icons = icons;
                     this.checking = false;
-                    this.keep_focus_visible(cx);
+                    this.keep_focus_visible();
                     cx.notify();
                 }
             })
@@ -302,7 +321,7 @@ impl SoftwareView {
         self.items().find(|item| item.id == id)
     }
 
-    /// The ids of the entries the list shows, in its order.
+    /// The ids of the entries the grid shows, in its order.
     pub fn shown_ids(&self) -> Vec<String> {
         self.shown()
             .into_iter()
@@ -320,35 +339,108 @@ impl SoftwareView {
         matches!(self.load, Load::Ready) && !self.checking && !self.status.is_empty()
     }
 
-    /// The entry the list's keyboard cursor is on.
+    /// The entry the grid's keyboard cursor is on.
     pub fn focused_id(&self) -> Option<&str> {
         self.focused.as_deref()
     }
 
-    pub fn filter(&self) -> SoftwareFilter {
-        self.filter
+    /// What the grid shows.
+    pub fn pick(&self) -> &Pick {
+        &self.pick
+    }
+
+    /// The labels of the category list, in its order.
+    pub fn category_labels(&self) -> Vec<String> {
+        self.nav().into_iter().map(|entry| entry.label).collect()
+    }
+
+    /// Whether the menu would list an entry on this machine. An entry not
+    /// checked yet is listed until it is.
+    fn offered(&self, item: &SoftwareItem) -> bool {
+        self.status.get(&item.id).is_none_or(|s| s.shown)
+    }
+
+    fn installed(&self, item: &SoftwareItem) -> bool {
+        self.status
+            .get(&item.id)
+            .is_some_and(|s| s.installed == Installed::Yes)
+    }
+
+    fn matches(group: &SoftwareGroup, item: &SoftwareItem, query: &str) -> bool {
+        query.is_empty()
+            || folds(&group.title).contains(query)
+            || folds(&item.label).contains(query)
+            || folds(&item.id).contains(query)
+            || item
+                .description
+                .as_deref()
+                .is_some_and(|d| folds(d).contains(query))
+    }
+
+    /// The category list: All, Installed, then every category that has
+    /// something this machine is offered, each with how many of its
+    /// entries match the search.
+    fn nav(&self) -> Vec<NavEntry> {
+        let query = folds(self.query.trim());
+        let mut all = 0;
+        let mut installed = 0;
+        let mut groups = Vec::new();
+        for group in &self.groups {
+            let offered: Vec<&SoftwareItem> =
+                group.items.iter().filter(|i| self.offered(i)).collect();
+            if offered.is_empty() {
+                continue;
+            }
+            let matching: Vec<&&SoftwareItem> = offered
+                .iter()
+                .filter(|i| Self::matches(group, i, &query))
+                .collect();
+            all += matching.len();
+            installed += matching.iter().filter(|i| self.installed(i)).count();
+            groups.push(NavEntry {
+                pick: Pick::Group(group.id.clone()),
+                label: group.title.clone(),
+                icon: group.icon,
+                count: matching.len(),
+            });
+        }
+        let mut entries = vec![
+            NavEntry {
+                pick: Pick::All,
+                label: "All".into(),
+                icon: "icons/layout-grid.svg",
+                count: all,
+            },
+            NavEntry {
+                pick: Pick::Installed,
+                label: "Installed".into(),
+                icon: "icons/circle-check.svg",
+                count: installed,
+            },
+        ];
+        entries.extend(groups);
+        entries
     }
 
     fn shown(&self) -> Vec<Shown> {
         let query = folds(self.query.trim());
         let mut shown = Vec::new();
         for (group_ix, group) in self.groups.iter().enumerate() {
-            let group_matches = !query.is_empty() && folds(&group.title).contains(&query);
+            if let Pick::Group(id) = &self.pick
+                && *id != group.id
+            {
+                continue;
+            }
             for (item_ix, item) in group.items.iter().enumerate() {
-                let status = self.status.get(&item.id);
                 // Not offered on this machine (hardware, region), or a
                 // removal with nothing to remove: the menu hides it too.
-                if status.is_some_and(|s| !s.shown) {
+                if !self.offered(item) {
                     continue;
                 }
-                if !self.filter.admits(status) {
+                if self.pick == Pick::Installed && !self.installed(item) {
                     continue;
                 }
-                let matches = query.is_empty()
-                    || group_matches
-                    || folds(&item.label).contains(&query)
-                    || folds(&item.id).contains(&query);
-                if matches {
+                if Self::matches(group, item, &query) {
                     shown.push(Shown {
                         group: group_ix,
                         item: item_ix,
@@ -359,15 +451,23 @@ impl SoftwareView {
         shown
     }
 
+    /// Whether groups have a heading of their own in the grid.
+    fn headings(&self) -> bool {
+        !matches!(self.pick, Pick::Group(_))
+    }
+
     fn layout(&self, shown: &[Shown]) -> Layout {
         let columns = self.columns.max(1);
+        let headings = self.headings();
         let mut rows: Vec<Vec<usize>> = Vec::new();
         let mut row_child = Vec::new();
         let mut child = 0;
         let mut ix = 0;
         while ix < shown.len() {
             let group = shown[ix].group;
-            child += 1; // the group's heading
+            if headings {
+                child += 1;
+            }
             let end = shown[ix..]
                 .iter()
                 .position(|s| s.group != group)
@@ -389,8 +489,8 @@ impl SoftwareView {
             .position(|s| self.groups[s.group].items[s.item].id == id)
     }
 
-    /// Keeps the cursor on an entry the list still shows.
-    fn keep_focus_visible(&mut self, _cx: &mut Context<Self>) {
+    /// Keeps the cursor on an entry the grid still shows.
+    fn keep_focus_visible(&mut self) {
         let shown = self.shown();
         if self.focused.is_some() && self.focused_index(&shown).is_none() {
             self.focused = shown
@@ -425,10 +525,26 @@ impl SoftwareView {
             // A group's first row brings its heading along.
             let child = layout.row_child[row];
             let first_of_group = row == 0 || layout.row_child[row - 1] + 1 != child;
-            self.list
-                .scroll_to_reveal_item(if first_of_group { child - 1 } else { child });
+            let heading = self.headings() && first_of_group;
+            self.reveal = Some(Reveal {
+                child,
+                heading,
+                frames: 2,
+            });
+            self.reveal_row();
         }
         cx.notify();
+    }
+
+    /// Scrolls the cursor's row into view, its group's heading with it
+    /// when it is the group's first row.
+    fn reveal_row(&self) {
+        if let Some(reveal) = &self.reveal {
+            self.list.scroll_to_reveal_item(reveal.child);
+            if reveal.heading {
+                self.list.scroll_to_reveal_item(reveal.child - 1);
+            }
+        }
     }
 
     fn move_by(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -468,7 +584,7 @@ impl SoftwareView {
         let Some(id) = self.focused.clone() else {
             return;
         };
-        if self.busy.contains(&id) {
+        if self.busy.contains_key(&id) {
             notify::warning(window, "That one is already running in the terminal", cx);
             return;
         }
@@ -478,21 +594,31 @@ impl SoftwareView {
         }
     }
 
-    fn set_filter(&mut self, filter: SoftwareFilter, cx: &mut Context<Self>) {
-        self.filter = filter;
-        self.keep_focus_visible(cx);
-        cx.notify();
+    fn set_pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
+        if self.pick != pick {
+            self.pick = pick;
+            self.keep_focus_visible();
+            cx.notify();
+        }
     }
 
-    fn cycle_filter(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let all = SoftwareFilter::ALL;
-        let ix = all.iter().position(|f| *f == self.filter).unwrap_or(0) as isize;
-        let next = (ix + delta).rem_euclid(all.len() as isize) as usize;
-        self.set_filter(all[next], cx);
+    /// Moves the category list's choice by `delta`, or to an end.
+    fn move_pick(&mut self, to: PickMove, cx: &mut Context<Self>) {
+        let nav = self.nav();
+        let current = nav.iter().position(|e| e.pick == self.pick).unwrap_or(0) as isize;
+        let last = nav.len() as isize - 1;
+        let target = match to {
+            PickMove::By(delta) => (current + delta).clamp(0, last),
+            PickMove::First => 0,
+            PickMove::Last => last,
+        };
+        if let Some(entry) = nav.into_iter().nth(target as usize) {
+            self.set_pick(entry.pick, cx);
+        }
     }
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Escape in an empty box moves on to the list.
+        // Escape in an empty box moves on to the grid.
         if self.query.is_empty() {
             self.focus_list(window, cx);
             return;
@@ -501,7 +627,7 @@ impl SoftwareView {
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.query.clear();
-        self.keep_focus_visible(cx);
+        self.keep_focus_visible();
         cx.notify();
     }
 
@@ -561,29 +687,59 @@ impl SoftwareView {
             );
             return;
         }
-        self.busy.insert(id.clone());
+        self.busy.insert(id.clone(), act);
         cx.notify();
-        let items: Vec<SoftwareItem> = self.items().cloned().collect();
+        self.after_terminal(window, cx, move |this, now, window, cx| {
+            this.busy.remove(&id);
+            let now = now.get(&id).map(|s| s.installed);
+            report(act, &item.label, now, window, cx);
+        });
+    }
+
+    /// Runs one of the menu's generic installers (a package, the AUR, a
+    /// web app), then reads every entry's state again: what it installed
+    /// may be listed here.
+    fn run_tool(&mut self, side: Side, label: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tool_busy {
+            notify::warning(window, "An installer is already open in the terminal", cx);
+            return;
+        }
+        if let Err(e) = software_catalog::run_action(&side) {
+            let what = label.trim_end_matches('…').to_lowercase();
+            notify::error(window, format!("Could not {what}: {e}"), cx);
+            return;
+        }
+        self.tool_busy = true;
+        cx.notify();
+        self.after_terminal(window, cx, |this, _, _, _| this.tool_busy = false);
+    }
+
+    /// Waits for Omarchy's terminal to close, reads every entry's state
+    /// and the icons again, and hands the new state to `done`.
+    fn after_terminal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, &HashMap<String, Status>, &mut Window, &mut Context<Self>)
+        + 'static,
+    ) {
+        let groups = self.groups.clone();
         cx.spawn_in(window, async move |this, cx| {
             crate::system::long_wait::on_own_thread("terminal-wait", || {
                 wait_for_terminal_to_close(TERMINAL_TIMEOUT)
             })
             .await;
-            let status = cx
-                .background_spawn(async move {
-                    let items: Vec<&SoftwareItem> = items.iter().collect();
-                    software_catalog::statuses(&items)
-                })
+            let (status, icons) = cx
+                .background_spawn(async move { read_machine(&groups) })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                this.busy.remove(&id);
                 this.status_generation += 1;
                 this.last_read = Some(Instant::now());
-                let now = status.get(&id).map(|s| s.installed);
+                done(this, &status, window, cx);
                 this.status = status;
+                this.icons = icons;
                 this.checking = false;
-                report(act, &item.label, now, window, cx);
-                this.keep_focus_visible(cx);
+                this.keep_focus_visible();
                 cx.notify();
             })
             .ok();
@@ -593,52 +749,11 @@ impl SoftwareView {
 
     // MARK: Rendering
 
-    fn render_filters(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.filters_focus.is_focused(window);
-        let ring = focus::focus_border(focused, cx.theme().transparent, cx);
-        let count = |installed: Installed| {
-            self.items()
-                .filter_map(|item| self.status.get(&item.id))
-                .filter(|s| s.shown && s.installed == installed)
-                .count()
-        };
-        h_flex()
-            .id("software-filters")
-            .key_context(FILTERS_CONTEXT)
-            .track_focus(&self.filters_focus)
-            .on_action(cx.listener(|this, _: &FilterPrev, _, cx| this.cycle_filter(-1, cx)))
-            .on_action(cx.listener(|this, _: &FilterNext, _, cx| this.cycle_filter(1, cx)))
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(ring)
-            .p_0p5()
-            .gap_1()
-            .flex_wrap()
-            .children(SoftwareFilter::ALL.iter().enumerate().map(|(ix, &filter)| {
-                let n = match filter {
-                    SoftwareFilter::All => None,
-                    SoftwareFilter::Installed => Some(count(Installed::Yes)),
-                    SoftwareFilter::NotInstalled => Some(count(Installed::No)),
-                };
-                let label = match n {
-                    Some(n) if !self.status.is_empty() => format!("{} ({n})", filter.label()),
-                    _ => filter.label().to_string(),
-                };
-                let button = Button::new(("software-filter", ix))
-                    .label(label)
-                    .small()
-                    .tab_stop(false)
-                    .cursor_pointer();
-                let button = if self.filter == filter {
-                    button.primary()
-                } else {
-                    button.ghost()
-                };
-                button.on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, cx)))
-            }))
-    }
-
-    fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let package = self.tools.first().cloned();
+        let more: Vec<Tool> = self.tools.iter().skip(1).cloned().collect();
+        let busy = self.tool_busy;
+        let view = cx.entity();
         toolbar::bar()
             .child(
                 div()
@@ -647,11 +762,192 @@ impl SoftwareView {
                     .max_w_full()
                     .child(toolbar::search_input(&self.search).id("software-search")),
             )
-            .child(self.render_filters(window, cx))
+            .child(toolbar::spacer())
+            .children(package.map(|tool| {
+                Button::new("software-package")
+                    .small()
+                    .outline()
+                    .icon(palette::icon("icons/package.svg"))
+                    .label(tool.label)
+                    .disabled(busy)
+                    .when(busy, |b| b.tooltip("An installer is open in the terminal"))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run_tool(tool.side.clone(), tool.label, window, cx);
+                    }))
+            }))
+            .when(!more.is_empty(), |bar| {
+                bar.child(
+                    Button::new("software-more")
+                        .small()
+                        .ghost()
+                        .icon(IconName::EllipsisVertical)
+                        .disabled(busy)
+                        .tooltip(if busy {
+                            "An installer is open in the terminal"
+                        } else {
+                            "More installers"
+                        })
+                        .cursor_pointer()
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                            let mut menu = menu;
+                            let mut removing = false;
+                            for tool in &more {
+                                if tool.side.key.starts_with("remove.") && !removing {
+                                    removing = true;
+                                    menu = menu.separator();
+                                }
+                                let view = view.clone();
+                                let tool = tool.clone();
+                                menu = menu.item(PopupMenuItem::new(tool.label).on_click(
+                                    move |_, window, cx| {
+                                        let side = tool.side.clone();
+                                        view.update(cx, |this, cx| {
+                                            this.run_tool(side, tool.label, window, cx)
+                                        });
+                                    },
+                                ));
+                            }
+                            menu
+                        }),
+                )
+            })
     }
 
-    /// One entry: its glyph, its name and state, and its button(s).
-    fn render_entry(
+    /// The category list, as the Configuration page's section list: one
+    /// tab stop, Up and Down choose, Enter goes to the grid.
+    fn render_nav(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let nav_focused = self.nav_focus.is_focused(window);
+        let accent = Area::Software.accent(cx);
+        let (radius, transparent, muted) = {
+            let theme = cx.theme();
+            (theme.radius, theme.transparent, theme.muted_foreground)
+        };
+        let mut children: Vec<AnyElement> = Vec::new();
+        for (ix, entry) in self.nav().into_iter().enumerate() {
+            if ix == 2 {
+                children.push(
+                    h_flex()
+                        .gap_2()
+                        .px_3()
+                        .pt_3()
+                        .pb_1()
+                        .child(palette::dot(accent))
+                        .child(heading::section("Categories", cx))
+                        .into_any_element(),
+                );
+            }
+            let active = entry.pick == self.pick;
+            let count = entry.count;
+            let pick = entry.pick.clone();
+            children.push(
+                div()
+                    .id(("software-category", ix))
+                    .test_support()
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(focus::focus_border(nav_focused && active, transparent, cx))
+                    .child(
+                        SidebarMenuItem::new(entry.label)
+                            .icon(palette::icon(entry.icon).text_color(accent))
+                            .active(active)
+                            .suffix(move |_, _| {
+                                div().text_xs().text_color(muted).child(count.to_string())
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.nav_focus.focus(window, cx);
+                                this.set_pick(pick.clone(), cx);
+                            }))
+                            .render(("software-category-item", ix), window, cx),
+                    )
+                    .into_any_element(),
+            );
+        }
+        v_flex()
+            .id("software-categories")
+            .test_support()
+            .key_context(CATEGORIES_CONTEXT)
+            .track_focus(&self.nav_focus)
+            .on_action(
+                cx.listener(|this, _: &PrevCategory, _, cx| this.move_pick(PickMove::By(-1), cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &NextCategory, _, cx| this.move_pick(PickMove::By(1), cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &FirstCategory, _, cx| this.move_pick(PickMove::First, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &LastCategory, _, cx| this.move_pick(PickMove::Last, cx)),
+            )
+            .w(px(NAV_WIDTH))
+            .flex_none()
+            .h_full()
+            .overflow_y_scroll()
+            .gap_1()
+            .pr_4()
+            .cursor_pointer()
+            .children(children)
+    }
+
+    /// The grid's title: the category, how many it offers and how many of
+    /// those are installed.
+    fn render_pane_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let accent = Area::Software.accent(cx);
+        let muted = cx.theme().muted_foreground;
+        let query = folds(self.query.trim());
+        let (title, icon, group): (String, &'static str, Option<&SoftwareGroup>) = match &self.pick
+        {
+            Pick::All => ("All software".into(), "icons/layout-grid.svg", None),
+            Pick::Installed => ("Installed".into(), "icons/circle-check.svg", None),
+            Pick::Group(id) => match self.groups.iter().find(|g| &g.id == id) {
+                Some(group) => (group.title.clone(), group.icon, Some(group)),
+                None => ("All software".into(), "icons/layout-grid.svg", None),
+            },
+        };
+        let offered: Vec<&SoftwareItem> = self
+            .groups
+            .iter()
+            .filter(|g| group.is_none_or(|only| only.id == g.id))
+            .flat_map(|g| g.items.iter().filter(|i| Self::matches(g, i, &query)))
+            .filter(|i| self.offered(i))
+            .collect();
+        let installed = offered.iter().filter(|i| self.installed(i)).count();
+        let summary = if self.status.is_empty() {
+            "Checking what is installed…".to_string()
+        } else if self.pick == Pick::Installed {
+            format!("{installed} installed")
+        } else {
+            format!("{} available · {installed} installed", offered.len())
+        };
+        h_flex()
+            .id("software-header")
+            .gap_3()
+            .pb_4()
+            .child(palette::tile(palette::icon(icon), accent, px(36.), cx))
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .id("software-summary")
+                            .test_support()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(summary),
+                    ),
+            )
+    }
+
+    /// One entry: its icon, name and description, whether it is installed,
+    /// and its button(s).
+    fn render_tile(
         &self,
         ix: usize,
         item: &SoftwareItem,
@@ -661,43 +957,76 @@ impl SoftwareView {
         let theme = cx.theme();
         let accent = Area::Software.accent(cx);
         let focused = list_focused && self.focused.as_deref() == Some(item.id.as_str());
-        let busy = self.busy.contains(&item.id);
+        let busy = self.busy.get(&item.id).copied();
         let status = self.status.get(&item.id).copied();
-        let (state, state_color) = match (busy, status) {
-            (true, _) => ("Running in the terminal…", theme.muted_foreground),
-            (false, None) => ("Checking…", theme.muted_foreground),
-            (false, Some(s)) => match s.installed {
-                Installed::Yes => ("Installed", theme.success),
-                Installed::No => ("Not installed", theme.muted_foreground),
-                Installed::Unknown => ("", theme.muted_foreground),
-            },
+        let installed = status.is_some_and(|s| s.installed == Installed::Yes);
+        let icon = self.icons.get(&item.id).filter(|_| installed);
+
+        let state: AnyElement = match (busy, status) {
+            (Some(_), _) => div().into_any_element(),
+            (None, None) => div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("Checking…")
+                .into_any_element(),
+            (None, Some(_)) if installed => h_flex()
+                .id(("software-installed", ix))
+                .test_support()
+                .gap_1()
+                .text_xs()
+                .text_color(theme.success)
+                .child(palette::icon("icons/circle-check.svg").size_3p5())
+                .child("Installed")
+                .into_any_element(),
+            (None, Some(_)) => div().into_any_element(),
         };
-        let click_id = item.id.clone();
 
         let buttons: Vec<AnyElement> = match (busy, status) {
-            (true, _) => vec![
+            (Some(act), _) => vec![
                 Button::new(("software-busy", ix))
                     .small()
                     .outline()
                     .tab_stop(false)
                     .loading(true)
-                    .label("Running")
+                    .label(match act {
+                        Act::Install => "Installing…",
+                        Act::Remove => "Removing…",
+                    })
                     .disabled(true)
                     .tooltip("Running in Omarchy's terminal")
                     .into_any_element(),
             ],
-            (false, None) => vec![
+            (None, None) => vec![
                 Button::new(("software-install", ix))
                     .small()
                     .outline()
                     .tab_stop(false)
+                    .icon(palette::icon("icons/download.svg"))
                     .label("Install")
                     .disabled(true)
                     .tooltip("Checking whether it is installed")
                     .into_any_element(),
             ],
-            (false, Some(s)) => {
+            (None, Some(s)) => {
                 let mut buttons = Vec::new();
+                if s.can_remove {
+                    let id = item.id.clone();
+                    buttons.push(
+                        Button::new(("software-remove", ix))
+                            .small()
+                            .ghost()
+                            .tab_stop(false)
+                            .icon(palette::icon("icons/trash.svg"))
+                            .label("Remove")
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.focused = Some(id.clone());
+                                this.act(&id.clone(), Act::Remove, window, cx);
+                            }))
+                            .into_any_element(),
+                    );
+                }
                 if s.can_install {
                     let id = item.id.clone();
                     buttons.push(
@@ -716,29 +1045,11 @@ impl SoftwareView {
                             .into_any_element(),
                     );
                 }
-                if s.can_remove {
-                    let id = item.id.clone();
-                    buttons.push(
-                        Button::new(("software-remove", ix))
-                            .small()
-                            .outline()
-                            .tab_stop(false)
-                            .icon(palette::icon("icons/trash.svg"))
-                            .label("Remove")
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.focused = Some(id.clone());
-                                this.act(&id.clone(), Act::Remove, window, cx);
-                            }))
-                            .into_any_element(),
-                    );
-                }
                 if buttons.is_empty() {
                     buttons.push(
                         Button::new(("software-remove", ix))
                             .small()
-                            .outline()
+                            .ghost()
                             .tab_stop(false)
                             .label("Remove")
                             .disabled(true)
@@ -750,14 +1061,15 @@ impl SoftwareView {
             }
         };
 
-        h_flex()
+        let theme = cx.theme();
+        let click_id = item.id.clone();
+        v_flex()
             .id(("software-row", ix))
             .flex_1()
             .min_w_0()
             .gap_3()
-            .px_3()
-            .py_2()
-            .rounded(theme.radius)
+            .p_4()
+            .rounded(theme.radius_lg)
             .border_1()
             .border_color(if focused { theme.ring } else { theme.border })
             .bg(if focused {
@@ -770,47 +1082,66 @@ impl SoftwareView {
                 this.list_focus.focus(window, cx);
                 cx.notify();
             }))
-            .child(glyph_tile(item, accent, cx))
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
+                h_flex()
+                    .gap_3()
+                    .items_start()
+                    .child(app_icon(&item.label, icon, accent, cx))
                     .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate()
-                            .child(selectable(("software-label", ix), item.label.clone())),
-                    )
-                    .child(
-                        div()
-                            .id(("software-state", ix))
-                            .text_xs()
-                            .text_color(state_color)
-                            .child(state),
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(selectable(("software-label", ix), item.label.clone())),
+                            )
+                            .children(item.description.clone().map(|text| {
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .line_clamp(2)
+                                    .text_ellipsis()
+                                    .child(selectable(("software-description", ix), text))
+                            })),
                     ),
             )
-            .child(h_flex().flex_shrink_0().gap_1().children(buttons))
+            // Tiles of a row are as tall as the tallest: the footer keeps to
+            // the bottom.
+            .child(div().flex_1())
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_between()
+                    .flex_wrap()
+                    .child(state)
+                    .child(h_flex().flex_shrink_0().gap_1().children(buttons)),
+            )
             .into_any_element()
     }
 
-    /// Lays the shown entries out in rows (a heading per group, then its
-    /// cards) and tells the list what changed since the last frame.
+    /// Lays the shown entries out in rows (a heading per group when the
+    /// grid shows more than one category, then its tiles) and tells the
+    /// list what changed since the last frame.
     fn update_rows(&mut self, shown: &[Shown]) {
-        let key = (self.columns.max(1), shown.to_vec());
+        let headings = self.headings();
+        let key = (self.columns.max(1), shown.to_vec(), headings);
         if self.rows_key != key {
             let layout = self.layout(shown);
             let mut rows = Vec::with_capacity(layout.rows.len() * 2);
             let mut last_group = None;
             for row in layout.rows {
                 let group = shown[row[0]].group;
-                if last_group != Some(group) {
+                if headings && last_group != Some(group) {
                     last_group = Some(group);
                     rows.push(ListRow::Heading {
                         group,
                         first: rows.is_empty(),
                     });
                 }
-                rows.push(ListRow::Cards(row));
+                rows.push(ListRow::Tiles(row));
             }
             self.list.reset(rows.len());
             self.rows = rows;
@@ -822,7 +1153,8 @@ impl SoftwareView {
             for entry in shown {
                 let id = &self.groups[entry.group].items[entry.item].id;
                 self.status.get(id).hash(&mut hasher);
-                self.busy.contains(id).hash(&mut hasher);
+                self.busy.get(id).hash(&mut hasher);
+                self.icons.get(id).hash(&mut hasher);
             }
             hasher.finish()
         };
@@ -832,38 +1164,43 @@ impl SoftwareView {
         }
     }
 
-    /// One row of the list: a group's heading or a row of cards.
+    /// One row of the list: a group's heading or a row of tiles.
     fn render_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(ix) else {
             return div().into_any_element();
         };
         let last = ix + 1 == self.rows.len();
         match row {
-            ListRow::Heading { group, first } => h_flex()
-                .id(("software-group", *group))
-                .gap_2()
-                .items_center()
-                .pb_3()
-                .when(*first, |this| this.pt_1())
-                .when(!*first, |this| this.pt_4())
-                .child(palette::dot(Area::Software.accent(cx)))
-                .child(heading::section(self.groups[*group].title.clone(), cx))
-                .into_any_element(),
-            ListRow::Cards(entries) => {
+            ListRow::Heading { group, first } => {
+                let group = &self.groups[*group];
+                h_flex()
+                    .id(("software-group", ix))
+                    .gap_2()
+                    .items_center()
+                    .pb_3()
+                    .when(!*first, |this| this.pt_4())
+                    .child(palette::dot(Area::Software.accent(cx)))
+                    .child(heading::section(group.title.clone(), cx))
+                    .into_any_element()
+            }
+            ListRow::Tiles(entries) => {
                 let list_focused = self.list_focus.is_focused(window);
                 let mut cells: Vec<AnyElement> = entries
                     .iter()
                     .filter_map(|&ix| {
                         let entry = self.rows_key.1.get(ix)?;
                         let item = &self.groups[entry.group].items[entry.item];
-                        Some(self.render_entry(ix, item, list_focused, cx))
+                        Some(self.render_tile(ix, item, list_focused, cx))
                     })
                     .collect();
                 while cells.len() < self.columns.max(1) {
                     cells.push(div().flex_1().min_w_0().into_any_element());
                 }
-                // A list row is laid out at its own width, never stretched.
-                h_flex()
+                // Not `h_flex`: its `items_center` would keep the tiles of a
+                // row from taking the row's height.
+                div()
+                    .flex()
+                    .flex_row()
                     .w_full()
                     .gap_3()
                     .pb_3()
@@ -874,7 +1211,7 @@ impl SoftwareView {
         }
     }
 
-    /// What stands on the page when there is no list to show.
+    /// What stands in the grid's place when there is no grid to show.
     fn render_standing(&self, shown: &[Shown], cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme();
         match &self.load {
@@ -906,17 +1243,65 @@ impl SoftwareView {
                     )
                     .into_any_element(),
             ),
-            Load::Ready if shown.is_empty() => Some(
-                div()
-                    .id("software-none")
-                    .test_support()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(selectable("software-no-match", "Nothing matches"))
-                    .into_any_element(),
-            ),
+            Load::Ready if shown.is_empty() => {
+                let text = if !self.query.trim().is_empty() {
+                    "Nothing matches"
+                } else if self.pick == Pick::Installed {
+                    "Nothing from this list is installed yet"
+                } else {
+                    "Nothing to show here"
+                };
+                Some(
+                    div()
+                        .id("software-none")
+                        .test_support()
+                        .py_8()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(selectable("software-no-match", text))
+                        .into_any_element(),
+                )
+            }
             Load::Ready => None,
         }
+    }
+}
+
+/// A row of the grid to keep scrolled into view for a few frames.
+#[derive(Debug, Clone, Copy)]
+struct Reveal {
+    child: usize,
+    heading: bool,
+    frames: u8,
+}
+
+/// How the category list's choice moves.
+#[derive(Debug, Clone, Copy)]
+enum PickMove {
+    By(isize),
+    First,
+    Last,
+}
+
+/// Every entry's state and the icons of the installed apps. Blocking.
+fn read_machine(groups: &[SoftwareGroup]) -> (HashMap<String, Status>, HashMap<String, PathBuf>) {
+    let items: Vec<&SoftwareItem> = groups.iter().flat_map(|g| &g.items).collect();
+    let status = software_catalog::statuses(&items);
+    let icons = software_catalog::app_icons(groups, &installed_apps());
+    (status, icons)
+}
+
+/// How many tiles a row holds in a grid pane this wide.
+fn columns_for(width: Pixels) -> usize {
+    if width < px(640.) {
+        1
+    } else if width < px(1024.) {
+        2
+    } else {
+        3
     }
 }
 
@@ -936,8 +1321,8 @@ fn report(act: Act, label: &str, now: Option<Installed>, window: &mut Window, cx
         (Act::Remove, Some(Installed::Yes)) => {
             notify::warning(window, format!("'{label}' is still installed"), cx)
         }
-        // A tool whose result the menu cannot check (a package picker, the
-        // web app maker), or one no longer offered.
+        // An installer whose result the menu cannot check (Docker DB), or
+        // one no longer offered.
         (Act::Install, _) => {
             notify::info(window, format!("The installer for '{label}' closed"), cx)
         }
@@ -945,43 +1330,129 @@ fn report(act: Act, label: &str, now: Option<Installed>, window: &mut Window, cx
     }
 }
 
-/// The entry's glyph from the menu (a Nerd Font glyph, or one in the font
-/// the menu names) on a square in the page's colour; a package when the
-/// menu gives none.
-fn glyph_tile(item: &SoftwareItem, accent: Hsla, cx: &App) -> Div {
-    let size = px(32.);
+/// The first letter or digit of a name, for a tile without an icon.
+fn monogram(label: &str) -> Option<String> {
+    label
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().collect())
+}
+
+/// An entry's icon: the installed app's own, on a neutral square, or its
+/// initial on a square in the page's colour.
+fn app_icon(label: &str, icon: Option<&PathBuf>, accent: Hsla, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let size = px(ICON_SIZE);
     let tile = div()
         .size(size)
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(cx.theme().radius)
-        .bg(accent.opacity(0.16))
-        .text_color(accent);
-    match &item.icon {
-        Some(glyph) => tile
-            .text_base()
-            .when_some(item.icon_font.clone(), |tile, font| tile.font_family(font))
-            .child(glyph.clone()),
-        None => tile.child(palette::icon("icons/package.svg").size(size * 0.58)),
+        .rounded(theme.radius_lg);
+    match (icon, monogram(label)) {
+        (Some(path), _) => tile
+            .bg(theme.secondary)
+            .child(img(path.clone()).size(size * 0.7))
+            .into_any_element(),
+        (None, Some(letter)) => tile
+            .bg(accent.opacity(0.16))
+            .text_color(accent)
+            .text_lg()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(letter)
+            .into_any_element(),
+        (None, None) => {
+            palette::tile(palette::icon("icons/package.svg"), accent, size, cx).into_any_element()
+        }
     }
 }
 
 impl Render for SoftwareView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = window.viewport_size().width.min(px(PAGE_WIDTH));
-        self.columns = if width < px(768.) {
-            1
-        } else if width < px(1200.) {
-            2
+        // The pane's width in the last frame; before the first, a guess
+        // from the window's.
+        let measured = self.pane_width.get();
+        let width = if measured > px(0.) {
+            measured
         } else {
-            3
+            window.viewport_size().width.min(px(PAGE_WIDTH)) - px(NAV_WIDTH * 2.)
         };
+        self.columns = columns_for(width);
         let shown = self.shown();
         self.update_rows(&shown);
+        if let Some(reveal) = self.reveal.as_mut() {
+            reveal.frames = reveal.frames.saturating_sub(1);
+            if reveal.frames == 0 {
+                self.reveal = None;
+            } else {
+                self.reveal_row();
+                window.request_animation_frame();
+            }
+        }
         let standing = self.render_standing(&shown, cx);
         let warning = cx.theme().warning;
+        let ready = matches!(self.load, Load::Ready);
+
+        let record = self.pane_width.clone();
+        let columns = self.columns;
+        let measure = canvas(
+            move |bounds, window, _| {
+                let width = bounds.size.width;
+                if record.get() != width {
+                    record.set(width);
+                    if columns_for(width) != columns {
+                        window.request_animation_frame();
+                    }
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+
+        let grid = div()
+            .id("software-list")
+            .test_support()
+            .key_context(LIST_CONTEXT)
+            .track_focus(&self.list_focus)
+            .on_action(cx.listener(|this, _: &Left, _, cx| this.move_by(-1, cx)))
+            .on_action(cx.listener(|this, _: &Right, _, cx| this.move_by(1, cx)))
+            .on_action(cx.listener(|this, _: &Up, _, cx| this.move_row(false, cx)))
+            .on_action(cx.listener(|this, _: &Down, _, cx| this.move_row(true, cx)))
+            .on_action(cx.listener(|this, _: &First, _, cx| {
+                let shown = this.shown();
+                this.set_focused(0, &shown, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Last, _, cx| {
+                let shown = this.shown();
+                this.set_focused(usize::MAX, &shown, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Activate, window, cx| {
+                this.activate_focused(window, cx);
+            }))
+            .flex_1()
+            .min_h_0()
+            .child(
+                list(
+                    self.list.clone(),
+                    cx.processor(|this, ix, window, cx| this.render_row(ix, window, cx)),
+                )
+                .size_full(),
+            );
+
+        let pane = v_flex()
+            .id("software-pane")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(measure)
+            .when(ready, |pane| pane.child(self.render_pane_header(cx)))
+            .children(standing)
+            .when(!shown.is_empty(), |pane| pane.child(grid));
 
         v_flex()
             .id("software-page")
@@ -998,11 +1469,6 @@ impl Render for SoftwareView {
             .on_action(cx.listener(|this, _: &FocusList, window, cx| {
                 this.focus_list(window, cx);
             }))
-            .on_action(cx.listener(|this, action: &SetFilter, _, cx| {
-                if let Some(&filter) = SoftwareFilter::ALL.get(action.0) {
-                    this.set_filter(filter, cx);
-                }
-            }))
             .child(
                 v_flex()
                     .w_full()
@@ -1010,57 +1476,46 @@ impl Render for SoftwareView {
                     .flex_1()
                     .min_h_0()
                     .gap_4()
-                    .child(self.render_toolbar(window, cx))
+                    .child(self.render_toolbar(cx))
                     .children(self.extensions_error.as_ref().map(|e| {
                         div().text_sm().text_color(warning).child(selectable(
                             "software-extensions-error",
                             format!("Your menu extensions could not be read: {e}"),
                         ))
                     }))
-                    .children(standing)
-                    .when(!shown.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .id("software-list")
-                                .test_support()
-                                .key_context(LIST_CONTEXT)
-                                .track_focus(&self.list_focus)
-                                .on_action(
-                                    cx.listener(|this, _: &Left, _, cx| this.move_by(-1, cx)),
-                                )
-                                .on_action(
-                                    cx.listener(|this, _: &Right, _, cx| this.move_by(1, cx)),
-                                )
-                                .on_action(
-                                    cx.listener(|this, _: &Up, _, cx| this.move_row(false, cx)),
-                                )
-                                .on_action(
-                                    cx.listener(|this, _: &Down, _, cx| this.move_row(true, cx)),
-                                )
-                                .on_action(cx.listener(|this, _: &First, _, cx| {
-                                    let shown = this.shown();
-                                    this.set_focused(0, &shown, cx);
-                                }))
-                                .on_action(cx.listener(|this, _: &Last, _, cx| {
-                                    let shown = this.shown();
-                                    this.set_focused(usize::MAX, &shown, cx);
-                                }))
-                                .on_action(cx.listener(|this, _: &Activate, window, cx| {
-                                    this.activate_focused(window, cx);
-                                }))
-                                .flex_1()
-                                .min_h_0()
-                                .child(
-                                    list(
-                                        self.list.clone(),
-                                        cx.processor(|this, ix, window, cx| {
-                                            this.render_row(ix, window, cx)
-                                        }),
-                                    )
-                                    .size_full(),
-                                ),
-                        )
-                    }),
+                    .child(
+                        // Not `h_flex`: its `items_center` would stop the
+                        // panes from filling the row's height, which the
+                        // grid needs to scroll.
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_1()
+                            .min_h_0()
+                            .when(ready, |row| row.child(self.render_nav(window, cx)))
+                            .child(pane),
+                    ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{columns_for, monogram};
+    use gpui::px;
+
+    #[test]
+    fn a_tile_without_an_icon_shows_an_initial() {
+        assert_eq!(monogram("Zed").as_deref(), Some("Z"));
+        assert_eq!(monogram(".NET").as_deref(), Some("N"));
+        assert_eq!(monogram("1Password").as_deref(), Some("1"));
+        assert_eq!(monogram("…"), None);
+    }
+
+    #[test]
+    fn the_grid_has_three_columns_at_most() {
+        assert_eq!(columns_for(px(500.)), 1);
+        assert_eq!(columns_for(px(800.)), 2);
+        assert_eq!(columns_for(px(1180.)), 3);
     }
 }
