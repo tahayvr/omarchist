@@ -1013,7 +1013,7 @@ mod tests {
   "remove.factory-reset": {"icon":"󰚰","label":"Factory Reset","when":"[[ $(findmnt -no FSTYPE /) == btrfs ]]","action":"omarchy-launch-floating-terminal-with-presentation omarchy-system-factory-reset"},
   "remove.browser.chrome": {"icon":"","label":"Chrome","when":"omarchy-pkg-present google-chrome","action":"omarchy-launch-floating-terminal-with-presentation 'omarchy-remove-browser chrome'"},
   "remove.service.dropbox": {"icon":"","label":"Dropbox","when":"omarchy-pkg-present dropbox","action":"omarchy-launch-floating-terminal-with-presentation omarchy-remove-service-dropbox"},
-  "remove.helix": {"label":"Helix","when":"omarchy-pkg-present helix","action":"omarchy-remove-helix"},
+  "remove.helix": {"label":"Helix","when":"omarchy-pkg-present helix","action":"omarchy-launch-floating-terminal-with-presentation omarchy-pkg-remove"},
   "remove.security.sshd": {"icon":"󰣀","label":"SSHD","when":"systemctl is-enabled --quiet sshd","action":"omarchy-launch-floating-terminal-with-presentation omarchy-remove-security-sshd"},
   "remove.dictation.hex": {"label":"Hex","when":"omarchy-pkg-present hex-bin","action":"omarchy-launch-floating-terminal-with-presentation omarchy-remove-dictation-hex"},
   "remove.ai.cli.claude": {"icon":"","label":"Claude Code","when":"omarchy-pkg-present claude-code","action":"omarchy-launch-floating-terminal-with-presentation 'omarchy-remove-ai-cli claude'"},
