@@ -3,13 +3,15 @@
 //! of `software_catalog::CATEGORIES`) and a grid of tiles on the right,
 //! each with its name, a line about it, whether it is on the machine and
 //! one button that runs the menu's own action, in Omarchy's floating
-//! terminal or behind its notification. The menu's generic installers (a package, the AUR, a web
-//! app) sit in the toolbar. Nothing here is a list of its own: the menu
-//! file is read when the page opens and on every visit, the conditions it
-//! gives each entry are checked off the UI thread, and the state is read
-//! again after an action and when the window comes back into focus.
+//! terminal or behind its notification. The menu's generic installers (a
+//! package, the AUR, a web app) sit in the toolbar. The menu file is read
+//! when the page opens and on every visit, the conditions it gives each
+//! entry are checked off the UI thread, and the state is read again after
+//! an action and when the window comes back into focus. Last comes "More
+//! apps" (`software_catalog::more_apps`): what Omarchy packages without a
+//! menu row.
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -30,7 +32,7 @@ use gpui_kit::TestSupportExt;
 use crate::system::apps::installed_apps;
 use crate::system::omarchy_settings::wait_for_menu_action;
 use crate::system::software_catalog::{
-    self, Act, Installed, Side, SoftwareGroup, SoftwareItem, Status, Tool,
+    self, Act, Installed, ItemIcon, Side, SoftwareGroup, SoftwareItem, Status, Tool,
 };
 use crate::ui::dialogs::confirm_dialog::{ConfirmDialog, open_confirm_dialog};
 use crate::ui::focus;
@@ -59,6 +61,8 @@ const PAGE_WIDTH: f32 = 1400.;
 const NAV_WIDTH: f32 = 220.;
 /// A tile's icon.
 const ICON_SIZE: f32 = 40.;
+/// Draws the menu's glyphs that name no font; `main` loads it.
+const GLYPH_FONT: &str = "JetBrainsMono Nerd Font Mono";
 
 pub mod software_nav {
     gpui::actions!(
@@ -156,6 +160,9 @@ pub struct SoftwareView {
     tool_busy: bool,
     /// The icons of installed desktop apps, by item id.
     icons: HashMap<String, PathBuf>,
+    /// The fonts on this machine: a glyph in one that is missing (Omarchy's
+    /// own icon font) would show as an empty box.
+    fonts: HashSet<String>,
     nav_focus: FocusHandle,
     list_focus: FocusHandle,
     /// The id of the entry the grid's keyboard cursor is on.
@@ -223,6 +230,7 @@ impl SoftwareView {
             busy: HashMap::new(),
             tool_busy: false,
             icons: HashMap::new(),
+            fonts: cx.text_system().all_font_names().into_iter().collect(),
             nav_focus: focus::tab_stop(cx),
             list_focus: focus::tab_stop(cx),
             focused: None,
@@ -251,7 +259,9 @@ impl SoftwareView {
             let loaded = cx
                 .background_spawn(async {
                     software_catalog::load().map(|loaded| {
-                        let groups = software_catalog::catalog(&loaded.menu);
+                        let mut groups = software_catalog::catalog(&loaded.menu);
+                        let available = software_catalog::available_packages();
+                        groups.extend(software_catalog::more_apps(&loaded.menu, &available));
                         let tools = software_catalog::tools(&loaded.menu);
                         (groups, tools, loaded.extensions_error)
                     })
@@ -1084,7 +1094,7 @@ impl SoftwareView {
                 h_flex()
                     .gap_3()
                     .items_start()
-                    .child(app_icon(&item.label, icon, accent, cx))
+                    .child(app_icon(item, icon, &self.fonts, accent, cx))
                     .child(
                         v_flex()
                             .flex_1()
@@ -1346,9 +1356,48 @@ fn monogram(label: &str) -> Option<String> {
         .map(|c| c.to_uppercase().collect())
 }
 
-/// An entry's icon: the installed app's own, on a neutral square, or its
-/// initial on a square in the page's colour.
-fn app_icon(label: &str, icon: Option<&PathBuf>, accent: Hsla, cx: &App) -> AnyElement {
+/// What a tile draws for its entry.
+#[derive(Debug, PartialEq)]
+enum TileIcon<'a> {
+    File(&'a PathBuf),
+    Asset(&'a str),
+    Glyph { text: &'a str, font: &'a str },
+    Initial(String),
+    Package,
+}
+
+/// The installed app's own icon, else the entry's (`ItemIcon`), else its
+/// initial.
+fn tile_icon<'a>(
+    item: &'a SoftwareItem,
+    installed: Option<&'a PathBuf>,
+    fonts: &HashSet<String>,
+) -> TileIcon<'a> {
+    if let Some(path) = installed {
+        return TileIcon::File(path);
+    }
+    match &item.icon {
+        Some(ItemIcon::Asset(path)) => return TileIcon::Asset(path),
+        Some(ItemIcon::Glyph { text, font }) => {
+            let font = font.as_deref().unwrap_or(GLYPH_FONT);
+            if fonts.contains(font) {
+                return TileIcon::Glyph { text, font };
+            }
+        }
+        None => {}
+    }
+    monogram(&item.label).map_or(TileIcon::Package, TileIcon::Initial)
+}
+
+/// An entry's icon: a picture on a neutral square, a glyph or a letter on a
+/// square in the page's colour.
+fn app_icon(
+    item: &SoftwareItem,
+    installed: Option<&PathBuf>,
+    fonts: &HashSet<String>,
+    accent: Hsla,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let size = px(ICON_SIZE);
     let tile = div()
@@ -1358,19 +1407,29 @@ fn app_icon(label: &str, icon: Option<&PathBuf>, accent: Hsla, cx: &App) -> AnyE
         .items_center()
         .justify_center()
         .rounded(theme.radius_lg);
-    match (icon, monogram(label)) {
-        (Some(path), _) => tile
+    let picture = |image: Img| image.size(size * 0.7);
+    let tinted = |tile: Div| tile.bg(accent.opacity(0.16)).text_color(accent);
+    match tile_icon(item, installed, fonts) {
+        TileIcon::File(path) => tile
             .bg(theme.secondary)
-            .child(img(path.clone()).size(size * 0.7))
+            .child(picture(img(path.clone())))
             .into_any_element(),
-        (None, Some(letter)) => tile
-            .bg(accent.opacity(0.16))
-            .text_color(accent)
+        TileIcon::Asset(path) => tile
+            .bg(theme.secondary)
+            .child(picture(img(path.to_string())))
+            .into_any_element(),
+        TileIcon::Glyph { text, font } => tinted(tile)
+            .font_family(font.to_string())
+            .text_size(size * 0.7)
+            .line_height(size)
+            .child(text.to_string())
+            .into_any_element(),
+        TileIcon::Initial(letter) => tinted(tile)
             .text_lg()
             .font_weight(FontWeight::SEMIBOLD)
             .child(letter)
             .into_any_element(),
-        (None, None) => {
+        TileIcon::Package => {
             palette::tile(palette::icon("icons/package.svg"), accent, size, cx).into_any_element()
         }
     }
@@ -1509,8 +1568,59 @@ impl Render for SoftwareView {
 
 #[cfg(test)]
 mod tests {
-    use super::{columns_for, monogram};
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+
+    use super::{GLYPH_FONT, ItemIcon, SoftwareItem, TileIcon, columns_for, monogram, tile_icon};
     use gpui::px;
+
+    #[test]
+    fn a_tile_shows_the_best_icon_there_is() {
+        let item = |icon| SoftwareItem {
+            id: "browser.zen".into(),
+            label: "Zen".into(),
+            description: None,
+            icon,
+            install: None,
+            remove: None,
+        };
+        let glyph = |font: Option<&str>| {
+            item(Some(ItemIcon::Glyph {
+                text: "z".into(),
+                font: font.map(Into::into),
+            }))
+        };
+        let initial = || TileIcon::Initial("Z".into());
+        let fonts = HashSet::from([GLYPH_FONT.to_string()]);
+        let own = PathBuf::from("/zen.png");
+
+        assert_eq!(
+            tile_icon(&glyph(None), Some(&own), &fonts),
+            TileIcon::File(&own),
+            "an installed app shows its own"
+        );
+        assert_eq!(
+            tile_icon(&glyph(None), None, &fonts),
+            TileIcon::Glyph {
+                text: "z",
+                font: GLYPH_FONT
+            }
+        );
+        assert_eq!(
+            tile_icon(&glyph(Some("omarchy")), None, &fonts),
+            initial(),
+            "a glyph in a font this machine lacks is an empty box"
+        );
+        assert_eq!(
+            tile_icon(
+                &item(Some(ItemIcon::Asset("apps/x.png".into()))),
+                None,
+                &fonts
+            ),
+            TileIcon::Asset("apps/x.png")
+        );
+        assert_eq!(tile_icon(&item(None), None, &fonts), initial());
+    }
 
     #[test]
     fn a_tile_without_an_icon_shows_an_initial() {

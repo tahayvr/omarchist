@@ -2,7 +2,8 @@
 //! menu definition (`default/omarchy/omarchy-menu.jsonc`, with the user's
 //! extensions laid over it): every `install.*` and `remove.*` entry that
 //! has an action, paired by menu path, so the Software page can never
-//! drift from what the menu offers and never holds a list of its own.
+//! drift from what the menu offers and never holds a list of its own. The
+//! one exception is `more_apps`: apps Omarchy packages without a menu row.
 //!
 //! The menu marks its rows with shell conditions, and this module reads
 //! them the way Omarchy 4.6's menu does:
@@ -23,6 +24,7 @@
 //! An action is run exactly as the menu runs it: `bash -lc <action>`,
 //! detached. Nearly every one opens Omarchy's floating terminal itself.
 mod descriptions;
+mod more_apps;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -38,6 +40,8 @@ use serde_json::Value;
 use crate::error::{Error, Result};
 use crate::system::apps::DesktopApp;
 use crate::system::omarchy_paths::{menu_file, user_menu_extensions_file};
+
+pub use more_apps::{MORE_GROUP, PACKAGES_FILE_VAR, available_packages, more_apps};
 
 /// Points the page at another menu file instead of Omarchy's: the headless
 /// tests set it to a fixture whose conditions are `true` and `false`.
@@ -83,6 +87,18 @@ pub fn is_software(path: &str) -> bool {
                 .is_some_and(|rest| rest.starts_with('.'))
     })
 }
+
+/// Images (under `assets/apps/`) for the menu's apps whose row has no glyph,
+/// a generic one or another app's, by menu path. A path the menu no longer
+/// has does nothing.
+const MENU_IMAGES: &[(&str, &str)] = &[
+    ("browser.chromium", "chromium.png"),
+    ("browser.brave", "brave.png"),
+    ("browser.brave-origin", "brave.png"),
+    ("browser.zen", "zen.png"),
+    ("editor.zed", "zed.png"),
+    ("editor.helix", "helix.png"),
+];
 
 /// The generic installers the page offers in its toolbar, by menu id, with
 /// the label the page gives them. One whose row the menu no longer has is
@@ -528,6 +544,38 @@ impl Side {
     }
 }
 
+/// What an entry looks like before it is installed (an installed app shows
+/// the icon of its `.desktop` entry).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemIcon {
+    /// The menu's own glyph, in the font it names or else a Nerd Font.
+    Glyph { text: String, font: Option<String> },
+    /// An embedded image (`apps/cards.png`).
+    Asset(String),
+}
+
+impl ItemIcon {
+    /// The image an app of the menu has here, else its row's glyph.
+    fn of_menu(path: &str, entry: &MenuEntry) -> Option<Self> {
+        MENU_IMAGES
+            .iter()
+            .find(|(id, _)| *id == path)
+            .map(|(_, file)| Self::Asset(format!("apps/{file}")))
+            .or_else(|| Self::of(entry))
+    }
+
+    /// The glyph of a menu row. One in the range Nerd Fonts gave up in
+    /// version 3 has no shape in a current font and counts as none.
+    fn of(entry: &MenuEntry) -> Option<Self> {
+        let text = entry.icon.clone()?;
+        let font = entry.icon_font.clone();
+        if font.is_none() && text.chars().any(|c| ('\u{f534}'..='\u{f8ff}').contains(&c)) {
+            return None;
+        }
+        Some(Self::Glyph { text, font })
+    }
+}
+
 /// One thing that can be installed, removed, or both.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SoftwareItem {
@@ -536,6 +584,7 @@ pub struct SoftwareItem {
     pub label: String,
     /// One line about it: `descriptions`, else the menu's own.
     pub description: Option<String>,
+    pub icon: Option<ItemIcon>,
     pub install: Option<Side>,
     pub remove: Option<Side>,
 }
@@ -636,6 +685,7 @@ pub fn catalog(menu: &Menu) -> Vec<SoftwareGroup> {
             id: path.to_string(),
             label: menu.label_of(key).unwrap_or_default(),
             description: describe(key, entry),
+            icon: ItemIcon::of_menu(path, entry),
             install: Some(install),
             remove: None,
         });
@@ -677,6 +727,7 @@ pub fn catalog(menu: &Menu) -> Vec<SoftwareGroup> {
                     id: path.clone(),
                     label: menu.label_of(&side.key).unwrap_or_default(),
                     description: describe(&side.key, &entry),
+                    icon: ItemIcon::of_menu(&path, &entry),
                     install: None,
                     remove: Some(side),
                 });
@@ -704,6 +755,17 @@ pub fn catalog(menu: &Menu) -> Vec<SoftwareGroup> {
         (g.id == OTHER_GROUP, known.is_none(), known)
     });
     groups
+}
+
+/// Every word of the conditions and actions of the menu's software, which
+/// is where a row names the packages it installs.
+fn menu_words(menu: &Menu) -> HashSet<&str> {
+    menu.iter()
+        .filter(|(key, _)| path_of(key).is_some_and(is_software))
+        .flat_map(|(_, entry)| [&entry.action, &entry.when, &entry.disabled])
+        .flatten()
+        .flat_map(|text| text.split(|c: char| !(c.is_ascii_alphanumeric() || "@._+-".contains(c))))
+        .collect()
 }
 
 /// The icon of each installed desktop app among `items`, by item id, from
@@ -996,7 +1058,7 @@ mod tests {
   "install.preinstalls": {"label":"Preinstalls","action":"omarchy-launch-floating-terminal-with-presentation omarchy-install-preinstalls"},
   "install.browser.chrome": {"icon":"","label":"Chrome","disabled":"omarchy-pkg-present google-chrome","action":"omarchy-launch-floating-terminal-with-presentation 'omarchy-install-browser chrome'"},
   "install.browser.edge": {"icon":"󰇩","label":"Edge","when":"omarchy-hw-x86","disabled":"omarchy-pkg-present microsoft-edge-stable-bin","action":"omarchy-launch-floating-terminal-with-presentation 'omarchy-install-browser edge'"},
-  "install.browser.ladybird": {"icon":"","iconFont":"omarchy","label":"Ladybird","disabled":"omarchy-pkg-present ladybird-bin","action":"omarchy-launch-floating-terminal-with-presentation 'omarchy-install-browser ladybird'"},
+  "install.browser.ladybird": {"icon":"L","iconFont":"omarchy","label":"Ladybird","disabled":"omarchy-pkg-present ladybird-bin","action":"omarchy-launch-floating-terminal-with-presentation 'omarchy-install-browser ladybird'"},
   "install.service.dropbox": {"icon":"","label":"Dropbox","when":"! omarchy-pkg-present dropbox","action":"omarchy-launch-floating-terminal-with-presentation omarchy-install-service-dropbox"},
   "install.editor.helix": {"label":"Helix","disabled":"omarchy-pkg-present helix","action":"omarchy-launch-floating-terminal-with-presentation omarchy-install-editor-helix"},
   "install.ai.cli.claude": {"icon":"","iconFont":"omarchy","label":"Claude Code","disabled":"omarchy-pkg-present claude-code","action":"omarchy-launch-floating-terminal-with-presentation 'omarchy-install-ai-cli claude'"},
@@ -1059,6 +1121,30 @@ mod tests {
                 .as_deref(),
             Some("omarchy")
         );
+    }
+
+    #[test]
+    fn entries_take_the_menus_glyph() {
+        let groups = catalog(&parse_menu(FIXTURE).unwrap());
+        let Some(ItemIcon::Glyph { text, font }) = &item(&groups, "browser.ladybird").icon else {
+            panic!("a glyph");
+        };
+        assert!(!text.is_empty());
+        assert_eq!(font.as_deref(), Some("omarchy"));
+        assert_eq!(
+            item(&groups, "editor.helix").icon,
+            Some(ItemIcon::Asset("apps/helix.png".into())),
+            "or the image it has here"
+        );
+        // Battle.net's: Nerd Fonts 3 moved it, and Omarchy's menu did not.
+        let row = |icon: &str, font: Option<&str>| MenuEntry {
+            icon: Some(icon.into()),
+            icon_font: font.map(Into::into),
+            ..Default::default()
+        };
+        assert_eq!(ItemIcon::of(&row("\u{f835}", None)), None);
+        assert!(ItemIcon::of(&row("\u{f835}", Some("omarchy"))).is_some());
+        assert_eq!(ItemIcon::of(&MenuEntry::default()), None);
     }
 
     #[test]

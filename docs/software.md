@@ -6,16 +6,16 @@ outline: deep
 
 The **Software** page (<kbd>Ctrl</kbd> + <kbd>5</kbd>) is a small app store for what Omarchy's **Install** and **Remove** menus offer: browsers, editors, terminals, AI apps and coding agents, command-line tools, services, development languages, and games. You see what is on your machine, what each app is, and install or remove it with one button.
 
-The page reads Omarchy's own menu every time you open it, so it always offers exactly what your Omarchy version offers. Nothing is kept in a list of Omarchist's own.
+The page reads Omarchy's own menu every time you open it, so it always offers exactly what your Omarchy version offers. After the menu's entries come [more apps](#more-apps) from Omarchy's package repository.
 
 ## Find something
 
-- The list on the left holds **All**, **Installed**, and one entry per category: **Browsers**, **Editors**, **Terminals**, **AI desktop apps**, **AI coding CLIs**, **CLI tools**, **Services**, **Development**, **Gaming**, and **Dictation**. Each shows how many entries it holds.
+- The list on the left holds **All**, **Installed**, and one entry per category: **Browsers**, **Editors**, **Terminals**, **AI desktop apps**, **AI coding CLIs**, **CLI tools**, **Services**, **Development**, **Gaming**, **Dictation**, and **More apps**. Each shows how many entries it holds.
 - **All** and **Installed** show every category, each under its own heading. A category shows only its own software.
 - Type in the search box to filter. Names, descriptions, and category names all match, so `password` finds the password managers and `browser` shows every browser. The counts on the left follow the search, so you see where the matches are.
 - Above the grid you see how many entries the choice holds and how many of them are installed.
 
-Each tile shows the app's icon when it is installed (otherwise its initial), its name, a line about what it is, and **Installed** when it is on your machine. Entries your machine cannot run (for example an x86-only app on an ARM machine) and removals with nothing to remove are hidden, as they are in the menu.
+Each tile shows the app's icon (before it is installed, the one from Omarchy's menu or the app's own project, or else its initial), its name, a line about what it is, and **Installed** when it is on your machine. Entries your machine cannot run (for example an x86-only app on an ARM machine) and removals with nothing to remove are hidden, as they are in the menu.
 
 ## Install or remove
 
@@ -32,6 +32,12 @@ Some installed apps have no **Remove**, because Omarchy's menu has no remover fo
 - **'Chrome' is still not installed** or **'Chrome' is still installed** when it did not, for example because you closed the terminal early.
 
 A few entries install something you pick rather than one app, such as **Docker DB** and **Game Vibes**. Omarchy cannot tell whether they are "installed", so they show no state. When they end, Omarchist only says that they finished.
+
+## More apps
+
+Omarchy packages many apps that its menu does not mention, such as Helium, Omareel, and Typora. **More apps** lists them. They install and remove as packages in Omarchy's floating terminal, and update with the rest of your system.
+
+Only apps that your machine can install are listed: Omarchist looks them up in the package database that Omarchy already keeps on your machine, so the list fits your release channel and processor. An app that Omarchy adds to its menu later moves to the menu's category.
 
 ## Install anything else
 
