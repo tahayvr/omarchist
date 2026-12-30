@@ -10,7 +10,7 @@ use common::{home, open, settle, wait_real, with};
 use gpui_kit::component::{Root, WindowExt};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, WindowHandle};
-use omarchist::system::software_catalog::{Installed, MENU_FILE_VAR};
+use omarchist::system::software_catalog::{Installed, MENU_FILE_VAR, PACKAGES_FILE_VAR};
 use omarchist::ui::software_page::SoftwareView;
 use omarchist::ui::software_page::software_view::Pick;
 use omarchist::{ActivePage, MainWindowView};
@@ -73,8 +73,15 @@ fn menu() {
         let extensions = home.join(".config/omarchy/extensions");
         std::fs::create_dir_all(&extensions).expect("the extensions folder");
         std::fs::write(extensions.join("omarchy-menu.jsonc"), EXTENSIONS).expect("extensions");
+        // No "More apps" here (tests/software_more_ui.rs), whatever this
+        // machine's pacman knows.
+        let packages = home.join("packages.txt");
+        std::fs::write(&packages, "").expect("the package list");
         // Set once, by the first test, before its window opens.
-        unsafe { std::env::set_var(MENU_FILE_VAR, &path) };
+        unsafe {
+            std::env::set_var(MENU_FILE_VAR, &path);
+            std::env::set_var(PACKAGES_FILE_VAR, &packages);
+        }
     });
 }
 
