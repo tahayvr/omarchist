@@ -124,6 +124,9 @@ mod command_audit {
         "omarchy-update.lock",
         "omarchy-shell.lua",
         "omarchy-crash-watch.service",
+        // Commands of the release after 4.6, looked for but never run.
+        "omarchy-install-progress",
+        "omarchy-remove-app",
         // Element ids in the UI.
         "omarchy-btn",
         "omarchy-dialog",

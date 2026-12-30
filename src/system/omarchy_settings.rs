@@ -193,27 +193,79 @@ pub fn read(backing: &Backing) -> Option<Value> {
 /// launcher hands the terminal to systemd, so its window is the only thing to
 /// watch. Blocking: run it off the UI thread. Gives up after `timeout`.
 pub fn wait_for_terminal_to_close(timeout: std::time::Duration) {
+    wait_until_over(timeout, WAIT_POLL, || terminal_open().then_some(false));
+}
+
+/// Waits for a menu action to end, whichever way Omarchy runs it: in its
+/// floating terminal, or in the background behind a notification (what the
+/// release after 4.6 does for most installs and removals). A background
+/// action is also over once `done` holds, so one that worked is reported
+/// while Omarchy still runs another. Blocking: run it off the UI thread.
+/// Gives up after `timeout`.
+pub fn wait_for_menu_action(timeout: std::time::Duration, done: impl Fn() -> bool) {
+    wait_until_over(timeout, WAIT_POLL, || {
+        if terminal_open() {
+            Some(false)
+        } else {
+            background_action_runs(Path::new("/proc")).then(&done)
+        }
+    });
+}
+
+const WAIT_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+/// Checks an action gets to show up in before it counts as over.
+const CHECKS_TO_APPEAR: usize = 5;
+
+/// Polls `running` until the action is over: it was running and no longer
+/// is, never showed up, or says it is done. `running` answers `None` when
+/// nothing runs, else whether what runs has already done its work.
+fn wait_until_over(
+    timeout: std::time::Duration,
+    poll: std::time::Duration,
+    mut running: impl FnMut() -> Option<bool>,
+) {
     let deadline = std::time::Instant::now() + timeout;
-    let terminal_open = || {
-        Command::new("hyprctl")
-            .args(["-j", "clients"])
-            .stdin(Stdio::null())
-            .output()
-            .ok()
-            .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("org.omarchy.terminal"))
-    };
-    // Give the terminal a moment to appear, then wait for it to go.
     let mut seen = false;
     let mut checks = 0;
     while std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_secs(2));
+        std::thread::sleep(poll);
         checks += 1;
-        if terminal_open() {
-            seen = true;
-        } else if seen || checks >= 5 {
-            return;
+        match running() {
+            Some(true) => return,
+            Some(false) => seen = true,
+            None if seen || checks >= CHECKS_TO_APPEAR => return,
+            None => {}
         }
     }
+}
+
+fn terminal_open() -> bool {
+    Command::new("hyprctl")
+        .args(["-j", "clients"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("org.omarchy.terminal"))
+}
+
+/// The scripts Omarchy runs an install or a removal with when it opens no
+/// terminal. An install waiting for another one is one of these too.
+const BACKGROUND_RUNNERS: [&str; 2] = ["omarchy-install-progress", "omarchy-remove-app"];
+
+/// Whether one of `BACKGROUND_RUNNERS` runs, from the processes under
+/// `proc`: the script is what runs, or the interpreter's first argument.
+fn background_action_runs(proc: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(proc) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        std::fs::read(entry.path().join("cmdline")).is_ok_and(|cmdline| {
+            cmdline.split(|b| *b == 0).take(2).any(|arg| {
+                let name = arg.rsplit(|b| *b == b'/').next().unwrap_or(arg);
+                BACKGROUND_RUNNERS.iter().any(|r| r.as_bytes() == name)
+            })
+        })
+    })
 }
 
 /// Reads every few seconds until the value equals `wanted` or `timeout`
@@ -683,6 +735,50 @@ fn set_path(root: &mut Value, path: &str, value: Value) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    /// How many checks `wait_until_over` made of `states`; `None` stands
+    /// for every check after the last.
+    fn checks_made(states: &[Option<bool>]) -> usize {
+        let mut made = 0;
+        super::wait_until_over(Duration::from_secs(5), Duration::ZERO, || {
+            made += 1;
+            states.get(made - 1).copied().flatten()
+        });
+        made
+    }
+
+    #[test]
+    fn an_action_is_over_when_it_ends_or_has_done_its_work() {
+        let (runs, done) = (Some(false), Some(true));
+        assert_eq!(checks_made(&[]), 5, "nothing ever showed up");
+        assert_eq!(checks_made(&[None, runs, runs]), 4, "it ended");
+        let long = [runs; 30];
+        assert_eq!(checks_made(&long), 31, "a long install is waited for");
+        assert_eq!(checks_made(&[runs, done, runs]), 2, "it did its work");
+    }
+
+    #[test]
+    fn background_installs_are_found_among_the_processes() {
+        let proc = std::env::temp_dir().join(format!("omarchist-proc-{}", std::process::id()));
+        let process = |pid: &str, cmdline: &str| {
+            let dir = proc.join(pid);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("cmdline"), cmdline).unwrap();
+        };
+        process("1", "/sbin/init\0");
+        // Named by another program, not run.
+        process("2", "less\0+G\0/usr/bin/omarchy-install-progress\0");
+        assert!(!super::background_action_runs(&proc));
+        process(
+            "3",
+            "/usr/bin/python3\0/usr/bin/omarchy-install-progress\0--foreground\0--\0Zed\0",
+        );
+        assert!(super::background_action_runs(&proc));
+        process("3", "/bin/bash\0/usr/bin/omarchy-remove-app\0Zed\0");
+        assert!(super::background_action_runs(&proc));
+        std::fs::remove_dir_all(&proc).unwrap();
+    }
 
     #[test]
     fn an_unparseable_shell_json_is_never_replaced() {

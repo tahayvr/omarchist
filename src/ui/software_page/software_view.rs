@@ -2,8 +2,8 @@
 //! as a store. A list of categories on the left (All, Installed, then each
 //! of `software_catalog::CATEGORIES`) and a grid of tiles on the right,
 //! each with its name, a line about it, whether it is on the machine and
-//! one button that runs the menu's own action in Omarchy's floating
-//! terminal. The menu's generic installers (a package, the AUR, a web
+//! one button that runs the menu's own action, in Omarchy's floating
+//! terminal or behind its notification. The menu's generic installers (a package, the AUR, a web
 //! app) sit in the toolbar. Nothing here is a list of its own: the menu
 //! file is read when the page opens and on every visit, the conditions it
 //! gives each entry are checked off the UI thread, and the state is read
@@ -28,7 +28,7 @@ use gpui_component::{
 use gpui_kit::TestSupportExt;
 
 use crate::system::apps::installed_apps;
-use crate::system::omarchy_settings::wait_for_terminal_to_close;
+use crate::system::omarchy_settings::wait_for_menu_action;
 use crate::system::software_catalog::{
     self, Act, Installed, Side, SoftwareGroup, SoftwareItem, Status, Tool,
 };
@@ -48,9 +48,9 @@ pub const LIST_CONTEXT: &str = "SoftwareList";
 /// The list of categories: one tab stop, Up and Down choose.
 pub const CATEGORIES_CONTEXT: &str = "SoftwareCategories";
 
-/// How long a terminal action may take before the page stops waiting
-/// for its window and reads the state anyway.
-const TERMINAL_TIMEOUT: Duration = Duration::from_secs(900);
+/// How long an action may take before the page stops waiting for it and
+/// reads the state anyway.
+const ACTION_TIMEOUT: Duration = Duration::from_secs(900);
 /// Coming back to the window reads the state again at most this often.
 const FOCUS_READ_INTERVAL: Duration = Duration::from_secs(10);
 /// The page is centred and never wider than this.
@@ -150,9 +150,9 @@ pub struct SoftwareView {
     status_generation: u64,
     checking: bool,
     last_read: Option<Instant>,
-    /// Entries whose action runs in the terminal now, and which action.
+    /// Entries whose action runs now, and which action.
     busy: HashMap<String, Act>,
-    /// A toolbar installer runs in the terminal now.
+    /// A toolbar installer runs now.
     tool_busy: bool,
     /// The icons of installed desktop apps, by item id.
     icons: HashMap<String, PathBuf>,
@@ -585,7 +585,7 @@ impl SoftwareView {
             return;
         };
         if self.busy.contains_key(&id) {
-            notify::warning(window, "That one is already running in the terminal", cx);
+            notify::warning(window, "That one is already running", cx);
             return;
         }
         match self.status.get(&id).and_then(Status::primary) {
@@ -646,10 +646,7 @@ impl SoftwareView {
         open_confirm_dialog(
             ConfirmDialog {
                 title: "Remove this software?",
-                message: format!(
-                    "Omarchy's remover for '{}' opens in a terminal.",
-                    item.label
-                ),
+                message: format!("This runs Omarchy's remover for '{}'.", item.label),
                 confirm_label: "Remove",
                 danger: true,
             },
@@ -662,8 +659,7 @@ impl SoftwareView {
         );
     }
 
-    /// Runs the menu's action, waits for the terminal it opens to close,
-    /// then reads every entry's state again and says how it ended.
+    /// Runs the menu's action, waits for it to end, then reads every entry's state again and says how it ended.
     fn start(&mut self, id: String, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.item(&id).cloned() else {
             return;
@@ -689,7 +685,17 @@ impl SoftwareView {
         }
         self.busy.insert(id.clone(), act);
         cx.notify();
-        self.after_terminal(window, cx, move |this, now, window, cx| {
+        let wanted = match act {
+            Act::Install => Installed::Yes,
+            Act::Remove => Installed::No,
+        };
+        let watched = item.clone();
+        let done = move || {
+            software_catalog::statuses(&[&watched])
+                .get(&watched.id)
+                .is_some_and(|s| s.installed == wanted)
+        };
+        self.after_action(done, window, cx, move |this, now, window, cx| {
             this.busy.remove(&id);
             let now = now.get(&id).map(|s| s.installed);
             report(act, &item.label, now, window, cx);
@@ -701,7 +707,7 @@ impl SoftwareView {
     /// may be listed here.
     fn run_tool(&mut self, side: Side, label: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.tool_busy {
-            notify::warning(window, "An installer is already open in the terminal", cx);
+            notify::warning(window, "An installer is already running", cx);
             return;
         }
         if let Err(e) = software_catalog::run_action(&side) {
@@ -711,13 +717,15 @@ impl SoftwareView {
         }
         self.tool_busy = true;
         cx.notify();
-        self.after_terminal(window, cx, |this, _, _, _| this.tool_busy = false);
+        self.after_action(|| false, window, cx, |this, _, _, _| this.tool_busy = false);
     }
 
-    /// Waits for Omarchy's terminal to close, reads every entry's state
-    /// and the icons again, and hands the new state to `done`.
-    fn after_terminal(
+    /// Waits for the action just started to end (`over` says whether it has
+    /// done its work), reads every entry's state and the icons again, and
+    /// hands the new state to `done`.
+    fn after_action(
         &mut self,
+        over: impl Fn() -> bool + Send + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, &HashMap<String, Status>, &mut Window, &mut Context<Self>)
@@ -725,8 +733,8 @@ impl SoftwareView {
     ) {
         let groups = self.groups.clone();
         cx.spawn_in(window, async move |this, cx| {
-            crate::system::long_wait::on_own_thread("terminal-wait", || {
-                wait_for_terminal_to_close(TERMINAL_TIMEOUT)
+            crate::system::long_wait::on_own_thread("action-wait", move || {
+                wait_for_menu_action(ACTION_TIMEOUT, over)
             })
             .await;
             let (status, icons) = cx
@@ -770,7 +778,7 @@ impl SoftwareView {
                     .icon(palette::icon("icons/package.svg"))
                     .label(tool.label)
                     .disabled(busy)
-                    .when(busy, |b| b.tooltip("An installer is open in the terminal"))
+                    .when(busy, |b| b.tooltip("An installer is running"))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.run_tool(tool.side.clone(), tool.label, window, cx);
@@ -784,7 +792,7 @@ impl SoftwareView {
                         .icon(IconName::EllipsisVertical)
                         .disabled(busy)
                         .tooltip(if busy {
-                            "An installer is open in the terminal"
+                            "An installer is running"
                         } else {
                             "More installers"
                         })
@@ -993,7 +1001,7 @@ impl SoftwareView {
                         Act::Remove => "Removing…",
                     })
                     .disabled(true)
-                    .tooltip("Running in Omarchy's terminal")
+                    .tooltip("Omarchy is running it")
                     .into_any_element(),
             ],
             (None, None) => vec![
@@ -1306,7 +1314,7 @@ fn columns_for(width: Pixels) -> usize {
 }
 
 /// Says how an action ended, as far as the entry's state can tell: the
-/// terminal's own Done or Failed prompt is not visible from here.
+/// terminal's or notification's own words are not visible from here.
 fn report(act: Act, label: &str, now: Option<Installed>, window: &mut Window, cx: &mut App) {
     match (act, now) {
         (Act::Install, Some(Installed::Yes)) => {
@@ -1324,9 +1332,9 @@ fn report(act: Act, label: &str, now: Option<Installed>, window: &mut Window, cx
         // An installer whose result the menu cannot check (Docker DB), or
         // one no longer offered.
         (Act::Install, _) => {
-            notify::info(window, format!("The installer for '{label}' closed"), cx)
+            notify::info(window, format!("The installer for '{label}' finished"), cx)
         }
-        (Act::Remove, _) => notify::info(window, format!("The remover for '{label}' closed"), cx),
+        (Act::Remove, _) => notify::info(window, format!("The remover for '{label}' finished"), cx),
     }
 }
 

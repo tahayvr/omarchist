@@ -23,15 +23,15 @@ A tile has the button that fits its state:
 
 | Button | What happens |
 | --- | --- |
-| **Install** | Omarchy's installer runs in its floating terminal, exactly as the menu runs it. |
-| **Remove** | Omarchist asks first. Then Omarchy's remover runs in its floating terminal. |
+| **Install** | Omarchy's installer runs exactly as the menu runs it: in a floating terminal or, on newer versions of Omarchy, behind a notification that shows its progress. |
+| **Remove** | Omarchist asks first. Then Omarchy's remover runs the same way. |
 
-Some installed apps have no **Remove**, because Omarchy's menu has no remover for them (most editors). While the terminal is open, the button says **Installing…** or **Removing…**. When you close the terminal, Omarchist checks the entry again and tells you how it ended:
+Some installed apps have no **Remove**, because Omarchy's menu has no remover for them (most editors). While it runs, the button says **Installing…** or **Removing…**. When it ends or you close the terminal, Omarchist checks the entry again and tells you how it ended:
 
 - **Installed 'Chrome'** or **Removed 'Chrome'** when the state changed.
 - **'Chrome' is still not installed** or **'Chrome' is still installed** when it did not, for example because you closed the terminal early.
 
-A few entries install something you pick rather than one app, such as **Docker DB** and **Game Vibes**. Omarchy cannot tell whether they are "installed", so they show no state. When their terminal closes, Omarchist only says that it closed.
+A few entries install something you pick rather than one app, such as **Docker DB** and **Game Vibes**. Omarchy cannot tell whether they are "installed", so they show no state. When they end, Omarchist only says that they finished.
 
 ## Install anything else
 
@@ -92,7 +92,7 @@ If Omarchy's menu file (`/usr/share/omarchy/default/omarchy/omarchy-menu.jsonc`)
 
 ## How it works
 
-The page reads the `install.*` and `remove.*` entries of Omarchy's menu, merges your extensions over them, and pairs each install entry with the remove entry at the same path. It checks each entry's conditions with `bash`, a few at a time, in the background. They are the same checks the menu runs, such as `omarchy-pkg-present` and `omarchy-hw-x86`. Install and Remove run the entry's `action` with `bash -lc`, the way the menu does. Omarchist then waits for Omarchy's floating terminal to close before it checks again.
+The page reads the `install.*` and `remove.*` entries of Omarchy's menu, merges your extensions over them, and pairs each install entry with the remove entry at the same path. It checks each entry's conditions with `bash`, a few at a time, in the background. They are the same checks the menu runs, such as `omarchy-pkg-present` and `omarchy-hw-x86`. Install and Remove run the entry's `action` with `bash -lc`, the way the menu does. Omarchist then waits for Omarchy's floating terminal to close, or for its background install or removal to end, before it checks again.
 
 The page lists software only. It leaves out what the menu offers that is not one app:
 
