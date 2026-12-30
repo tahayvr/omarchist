@@ -19,6 +19,18 @@ pub fn get_theme_path(theme_name: &str, is_system: bool) -> Option<PathBuf> {
     }
 }
 
+/// Opens a folder in whichever file manager is the default: Omarchy moved
+/// from Nautilus to Folio, and people pick their own.
+fn open_folder(path: &Path) -> Result<()> {
+    let mut opener = Command::new("xdg-open")
+        .arg(path)
+        .spawn()
+        .map_err(|e| Error::io("Failed to run xdg-open", e))?;
+    // Reaped off the caller's thread; some openers last as long as the window.
+    std::thread::spawn(move || opener.wait());
+    Ok(())
+}
+
 pub fn open_theme_folder(theme_name: &str, is_system: bool) -> Result<()> {
     let path = get_theme_path(theme_name, is_system).ok_or(Error::UnknownDirectory("theme"))?;
 
@@ -29,13 +41,7 @@ pub fn open_theme_folder(theme_name: &str, is_system: bool) -> Result<()> {
         )));
     }
 
-    // Open in Nautilus
-    Command::new("nautilus")
-        .arg(&path)
-        .spawn()
-        .map_err(|e| Error::io("Failed to open Nautilus", e))?;
-
-    Ok(())
+    open_folder(&path)
 }
 
 pub fn delete_theme(theme_name: &str, is_system: bool) -> Result<()> {
@@ -403,13 +409,7 @@ pub fn clear_background_images(theme_name: &str, is_system: bool) -> Result<()> 
 pub fn open_backgrounds_folder(theme_name: &str, is_system: bool) -> Result<()> {
     let backgrounds_dir = ensure_backgrounds_dir(theme_name, is_system)?;
 
-    // Open in Nautilus
-    Command::new("nautilus")
-        .arg(&backgrounds_dir)
-        .spawn()
-        .map_err(|e| Error::io("Failed to open Nautilus", e))?;
-
-    Ok(())
+    open_folder(&backgrounds_dir)
 }
 
 pub fn is_system_theme(theme_name: &str) -> bool {

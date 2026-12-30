@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
+use crate::system::omarchy_commands;
 
 use std::collections::BTreeMap;
 
@@ -487,7 +488,9 @@ impl<'a> Runner<'a> {
         let vars = &mut run.vars;
         let output = match &step.kind {
             StepKind::Exec { command, wait } => {
-                let (command, env) = vars.shell(command)?;
+                // A flow saved or shared before Omarchy renamed a command.
+                let command = omarchy_commands::current(command);
+                let (command, env) = vars.shell(&command)?;
                 self.exec(&command, &env, *wait)?
             }
             StepKind::Lua { expr } => {

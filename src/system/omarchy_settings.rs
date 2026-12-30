@@ -190,7 +190,7 @@ pub fn read(backing: &Backing) -> Option<Value> {
 
 /// Waits for Omarchy's floating terminal (the window every terminal
 /// action opens) to close, so what it changed can be read back. The
-/// launcher hands the terminal to uwsm, so its window is the only thing to
+/// launcher hands the terminal to systemd, so its window is the only thing to
 /// watch. Blocking: run it off the UI thread. Gives up after `timeout`.
 pub fn wait_for_terminal_to_close(timeout: std::time::Duration) {
     let deadline = std::time::Instant::now() + timeout;
@@ -450,6 +450,7 @@ pub fn launch_in_terminal(argv: &[String]) -> Result<()> {
         .map(|a| shell_quote(a))
         .collect::<Vec<_>>()
         .join(" ");
+    let line = crate::system::omarchy_commands::current(&line);
     Command::new("omarchy-launch-floating-terminal-with-presentation")
         .arg(line)
         .stdin(Stdio::null())

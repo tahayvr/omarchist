@@ -115,6 +115,7 @@ mod command_audit {
     use std::path::{Path, PathBuf};
 
     use super::omarchy_install_dir;
+    use crate::system::omarchy_commands;
 
     /// `omarchy-…` words in the sources that are not commands: packages,
     /// files, plugin ids, and names used only in test fixtures.
@@ -190,13 +191,20 @@ mod command_audit {
         files_under(&root.join("src"), &mut files);
         files_under(&root.join("defaults"), &mut files);
 
+        // The table of renames, which names commands of several releases.
+        files.retain(|file| !file.ends_with("src/system/omarchy_commands.rs"));
+
         let mut missing: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for file in files {
             let Ok(text) = std::fs::read_to_string(&file) else {
                 continue;
             };
             for word in omarchy_words(&text) {
-                if NOT_COMMANDS.contains(&word.as_str()) || bin.join(&word).is_file() {
+                // A renamed command is there under one of its names, or was
+                // never Omarchy's own (uwsm-app).
+                let renamed = omarchy_commands::other_names(&word)
+                    .any(|name| !name.starts_with("omarchy-") || bin.join(name).is_file());
+                if NOT_COMMANDS.contains(&word.as_str()) || bin.join(&word).is_file() || renamed {
                     continue;
                 }
                 let shown = file

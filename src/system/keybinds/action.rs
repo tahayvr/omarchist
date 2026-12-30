@@ -3,6 +3,7 @@
 //! dispatcher string maps back to an action when it has the shape the
 //! builder would have produced.
 use crate::system::keybinds::Dispatcher;
+use crate::system::omarchy_commands::{APP_LAUNCHERS, app_launcher};
 
 // MARK: Shell words
 
@@ -840,7 +841,7 @@ impl Action {
                 let launch = if app.terminal {
                     format!("omarchy-launch-tui {}", app.exec)
                 } else {
-                    format!("uwsm-app -- {}", app.exec)
+                    format!("{} -- {}", app_launcher(), app.exec)
                 };
                 Dispatcher::Exec(if *focus {
                     format!(
@@ -938,7 +939,9 @@ impl Action {
                 },
                 _ => Action::Command(command.to_string()),
             },
-            ("uwsm-app", [dashes, exec @ ..]) if dashes == "--" && !exec.is_empty() => {
+            (launcher, [dashes, exec @ ..])
+                if APP_LAUNCHERS.contains(&launcher) && dashes == "--" && !exec.is_empty() =>
+            {
                 Action::App {
                     app: AppLaunch {
                         exec: join_words(exec),
@@ -1054,15 +1057,23 @@ mod tests {
         };
         assert_eq!(
             plain.dispatcher(),
-            Dispatcher::Exec("uwsm-app -- obsidian".into())
+            Dispatcher::Exec(format!("{} -- obsidian", app_launcher()))
         );
         let focus = Action::App { app, focus: true };
         assert_eq!(
             focus.dispatcher(),
-            Dispatcher::Exec("omarchy-launch-or-focus 'obsidian' 'uwsm-app -- obsidian'".into())
+            Dispatcher::Exec(format!(
+                "omarchy-launch-or-focus 'obsidian' '{} -- obsidian'",
+                app_launcher()
+            ))
         );
         assert_eq!(Action::from_dispatcher(&focus.dispatcher()), Some(focus));
-        assert_eq!(Action::from_dispatcher(&plain.dispatcher()), Some(plain));
+        for launcher in APP_LAUNCHERS {
+            assert_eq!(
+                Action::from_dispatcher(&Dispatcher::Exec(format!("{launcher} -- obsidian"))),
+                Some(plain.clone())
+            );
+        }
     }
 
     #[test]

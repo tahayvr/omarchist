@@ -73,10 +73,13 @@ impl Dispatcher {
         }
     }
 
-    /// Stable identity string used in `BindIdentity`.
+    /// Stable identity string used in `BindIdentity`: the same one before and
+    /// after Omarchy renames the command.
     pub fn identity(&self) -> String {
         match self {
-            Dispatcher::Exec(cmd) => format!("exec:{cmd}"),
+            Dispatcher::Exec(cmd) => {
+                format!("exec:{}", crate::system::omarchy_commands::current(cmd))
+            }
             Dispatcher::Lua(expr) => format!("lua:{expr}"),
             Dispatcher::Function => "function".to_string(),
         }

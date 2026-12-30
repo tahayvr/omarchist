@@ -1,4 +1,4 @@
-use super::parse_colors::{parse_alacritty_toml, parse_colors_toml};
+use super::parse_colors::theme_colors;
 use super::preview_img::find_preview_image;
 use super::utils::dir_to_title;
 use crate::error::{Error, Result};
@@ -14,16 +14,7 @@ fn get_system_themes_dir() -> Option<PathBuf> {
 fn load_theme_from_dir(theme_dir: &Path) -> Option<ThemeEntry> {
     let dir_name = theme_dir.file_name()?.to_str()?;
 
-    let colors_path = theme_dir.join("colors.toml");
-    let alacritty_path = theme_dir.join("alacritty.toml");
-    let colors = if colors_path.exists() {
-        parse_colors_toml(&colors_path)
-    } else if alacritty_path.exists() {
-        parse_alacritty_toml(&alacritty_path)
-    } else {
-        None
-    };
-
+    let colors = theme_colors(theme_dir);
     let image = find_preview_image(theme_dir).unwrap_or_default();
 
     Some(ThemeEntry {

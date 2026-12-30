@@ -2486,6 +2486,8 @@ mod tests {
         };
         let mut missing = Vec::new();
         let mut check = |program: &str, id: &str| {
+            let command = crate::system::omarchy_commands::current(program);
+            let program = command.split(' ').next().unwrap_or(program);
             if !exists(program) {
                 missing.push(format!("{id}: {program}"));
             }

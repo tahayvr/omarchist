@@ -122,7 +122,6 @@ fn spawn_fire_and_forget(cmd: &str) -> Result<()> {
 
     Ok(())
 }
-// `uwsm app -- <app-name>` for launching apps
 
 #[cfg(test)]
 mod tests {

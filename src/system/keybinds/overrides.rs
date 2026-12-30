@@ -119,6 +119,28 @@ impl Default for KeybindOverrides {
 }
 
 impl KeybindOverrides {
+    /// Puts every command, and every target's, through `rewrite`.
+    pub fn rewrite_commands(&mut self, rewrite: impl Fn(&str) -> String) {
+        let spec = |spec: &mut BindSpec| {
+            if let Dispatcher::Exec(command) = &mut spec.dispatcher {
+                *command = rewrite(command);
+            }
+        };
+        for override_ in &mut self.overrides {
+            match override_ {
+                Override::Rebind { target, bind, .. } => {
+                    target.dispatcher = rewrite(&target.dispatcher);
+                    spec(bind);
+                }
+                Override::Disable { target, .. } => {
+                    target.dispatcher = rewrite(&target.dispatcher);
+                }
+                Override::Add { bind } => spec(bind),
+            }
+            override_.restore_mut().into_iter().flatten().for_each(spec);
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.overrides.is_empty()
     }
@@ -628,6 +650,28 @@ mod tests {
 
         let minimal: KeybindOverrides = serde_json::from_str(r#"{"version":1}"#).unwrap();
         assert!(minimal.is_empty());
+    }
+
+    #[test]
+    fn rewriting_commands_reaches_targets_binds_and_restores() {
+        let old = "uwsm-app -- signal";
+        let mut overrides = KeybindOverrides {
+            overrides: vec![
+                Override::Rebind {
+                    target: identity("SUPER + G", "Signal", &format!("exec:{old}")),
+                    bind: exec("SUPER + H", "Signal", old),
+                    restore: vec![exec("SUPER + G", "Other", old)],
+                },
+                Override::Add {
+                    bind: exec("SUPER + J", "Signal", old),
+                },
+            ],
+            ..KeybindOverrides::default()
+        };
+        overrides.rewrite_commands(|c| c.replace("uwsm-app", "omarchy-launch-app"));
+        let json = serde_json::to_string(&overrides).unwrap();
+        assert!(!json.contains("uwsm-app"), "{json}");
+        assert_eq!(json.matches("omarchy-launch-app -- signal").count(), 4);
     }
 
     #[test]

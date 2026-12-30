@@ -54,8 +54,9 @@ pub(super) const PAGES: &[PageDef] = &[
                                 inverted: true,
                             },
                             write: Write::Bool {
-                                on: &[&["omarchy-toggle-bar", "on"]],
-                                off: &[&["omarchy-toggle-bar", "off"]],
+                                // The script sets the "bar off" flag: its `on` hides.
+                                on: &[&["omarchy-toggle-bar", "off"]],
+                                off: &[&["omarchy-toggle-bar", "on"]],
                             },
                         },
                         "Show Bar",

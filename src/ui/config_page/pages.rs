@@ -3350,8 +3350,8 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                             parse: Parse::Succeeds,
                             changes: Changes::Rarely,
                         },
-                        &["omarchy-setup-security-fingerprint"],
-                        Some(&["omarchy-remove-security-fingerprint"]),
+                        &["omarchy-security-fingerprint"],
+                        Some(&["omarchy-security-fingerprint", "--disable"]),
                         Some(&["omarchy-hw-fingerprint"])
                     ),
                     feature!(
@@ -3363,8 +3363,8 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                             parse: Parse::Succeeds,
                             changes: Changes::Rarely,
                         },
-                        &["omarchy-setup-security-fido2"],
-                        Some(&["omarchy-remove-security-fido2"])
+                        &["omarchy-security-fido2"],
+                        Some(&["omarchy-security-fido2", "--disable"])
                     ),
                     // `--active` asks sudo's policy without a prompt.
                     feature!(
@@ -3415,8 +3415,8 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                             parse: Parse::LineIs("1"),
                             changes: Changes::Rarely,
                         },
-                        &["omarchy-setup-security-secure-boot"],
-                        Some(&["omarchy-setup-security-secure-boot"]),
+                        &["omarchy-security-secure-boot"],
+                        Some(&["omarchy-security-secure-boot"]),
                         // Omarchy's menu offers it under the same condition.
                         Some(&[
                             "sh",
@@ -3440,8 +3440,8 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                             parse: Parse::Succeeds,
                             changes: Changes::Rarely,
                         },
-                        &["omarchy-setup-security-sshd"],
-                        Some(&["omarchy-remove-security-sshd"])
+                        &["omarchy-security-sshd"],
+                        Some(&["omarchy-security-sshd", "--disable"])
                     ),
                     feature!(
                         "ssh-agent",
@@ -3458,8 +3458,8 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                             parse: Parse::Succeeds,
                             changes: Changes::Rarely,
                         },
-                        &["omarchy-setup-security-ssh-agent"],
-                        Some(&["omarchy-remove-service-ssh-agent"])
+                        &["omarchy-security-ssh-agent", "--gcr"],
+                        Some(&["omarchy-security-ssh-agent", "--disable-gcr"])
                     ),
                     feature!(
                         "sudoless-docker",
@@ -3470,8 +3470,8 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                             parse: Parse::Fails,
                             changes: Changes::Rarely,
                         },
-                        &["omarchy-setup-security-sudoless-docker"],
-                        Some(&["omarchy-remove-security-sudoless-docker"])
+                        &["omarchy-security-sudoless-docker"],
+                        Some(&["omarchy-security-sudoless-docker", "--disable"])
                     ),
                 ],
             },

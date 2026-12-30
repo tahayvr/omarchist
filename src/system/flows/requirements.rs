@@ -22,6 +22,8 @@ pub fn program_of(kind: &StepKind) -> Option<String> {
     let StepKind::Exec { command, .. } = kind else {
         return None;
     };
+    // What the runner will start, which may be a renamed command.
+    let command = crate::system::omarchy_commands::current(command);
     let word = command.split_whitespace().next()?;
     let plain = !word.contains('=')
         && !word.starts_with(['$', '(', '{', '|', '&', ';', '!', '"', '\''])
