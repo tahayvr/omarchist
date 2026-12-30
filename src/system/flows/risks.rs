@@ -1,6 +1,6 @@
 //! What a flow does that a person should know about before running one
 //! somebody else wrote: commands that run as administrator, delete files,
-//! run downloaded code, or run a variable as a command. These are
+//! run downloaded or encoded code, or run a variable as a command. These are
 //! heuristics over the text of the steps that run commands. They point a
 //! reader at the steps to read closely; they never replace reading them.
 use serde::Serialize;
@@ -29,6 +29,7 @@ pub const ADMIN: &str = "Runs a command as administrator";
 pub const DELETES: &str = "Deletes files or folders";
 pub const ERASES: &str = "Can erase a disk";
 pub const DOWNLOADED_CODE: &str = "Downloads a script and runs it";
+pub const ENCODED_CODE: &str = "Decodes hidden text and runs it";
 pub const VARIABLE_PROGRAM: &str = "Runs a program named by a variable";
 pub const VARIABLE_CODE: &str = "Runs a variable as a shell command";
 pub const SECRETS: &str = "Reads private keys or passwords";
@@ -192,6 +193,9 @@ fn command_risks(command: &str) -> Vec<(Level, &'static str)> {
     if has(DOWNLOADERS) && runs_what_it_downloads(&lower) {
         found.push((Level::Danger, DOWNLOADED_CODE));
     }
+    if runs_what_it_decodes(&lower) {
+        found.push((Level::Danger, ENCODED_CODE));
+    }
     let has_reference = command.contains("{{");
     if command.trim_start().starts_with("{{") {
         found.push((Level::Danger, VARIABLE_PROGRAM));
@@ -230,6 +234,122 @@ fn runs_what_it_downloads(lower: &str) -> bool {
         .iter()
         .any(|pattern| lower.contains(pattern));
     piped || substituted
+}
+
+/// Whether a piece of a command turns encoded text back into plain text.
+fn decodes(lower: &str) -> bool {
+    let words = words(lower);
+    let has = |names: &[&str]| words.iter().any(|word| names.contains(&word.as_str()));
+    // A short flag, alone or bundled: the `d` of `-d` and `-di`.
+    let flag = |letter: char| {
+        words
+            .iter()
+            .any(|word| word.starts_with('-') && !word.starts_with("--") && word.contains(letter))
+    };
+    (has(&["base64", "base32", "basenc", "gzip"])
+        && (flag('d') || words.iter().any(|word| word.starts_with("--d"))))
+        || (has(&["openssl"]) && has(&["-d"]))
+        || (has(&["xxd"]) && flag('r'))
+        || has(&["uudecode", "gunzip", "zcat", "rev", "tr"])
+        || (has(&["printf", "echo"]) && lower.contains("\\x"))
+}
+
+/// `… | base64 -d | sh`, `eval "$(… | base64 -d)"`, `bash <(base64 -d …)`,
+/// `python3 -c 'exec(b64decode(…))'`. Decoding alone is fine, and so is
+/// handing the decoded text to a program as data.
+fn runs_what_it_decodes(lower: &str) -> bool {
+    let piped = lower
+        .replace("||", ";")
+        .replace("&&", ";")
+        .split([';', '\n'])
+        .any(|statement| {
+            let mut decoded = false;
+            statement.split('|').any(|part| {
+                let runs = decoded && runs_its_input(part);
+                decoded |= decodes(part);
+                runs
+            })
+        });
+    let decoders = ["b64decode", "decode_base64", "decode64", "atob", "fromhex"];
+    let runners = ["exec", "eval", "system", "os.system"];
+    let in_code = decoders.iter().any(|name| lower.contains(name))
+        && (lower.contains("subprocess")
+            || words(lower)
+                .iter()
+                .any(|word| runners.contains(&word.as_str())));
+    piped || in_code || runs_decoded_substitution(lower)
+}
+
+/// Whether this part of a pipeline runs what is piped into it: `sh`,
+/// `sudo bash -s`, `xargs sh -c`. A shell or interpreter that is given its
+/// code or a script reads the pipe as data.
+fn runs_its_input(part: &str) -> bool {
+    let end = part.find(['>', ')']).unwrap_or(part.len());
+    let mut words = words(&part[..end]);
+    // The `2` of `2>/dev/null`.
+    if part[end..].starts_with('>')
+        && words
+            .last()
+            .is_some_and(|word| word.chars().all(|c| c.is_ascii_digit()))
+    {
+        words.pop();
+    }
+    let Some(at) = words.iter().position(|word| {
+        !(word.starts_with('-')
+            || word.contains('=')
+            || ADMIN_PROGRAMS.contains(&word.as_str())
+            || ["env", "exec", "nohup", "xargs", "command"].contains(&word.as_str()))
+    }) else {
+        return false;
+    };
+    if !SHELLS.contains(&words[at].as_str()) {
+        return false;
+    }
+    let rest = &words[at + 1..];
+    words[..at].iter().any(|word| word == "xargs")
+        || rest.iter().any(|word| word == "-s")
+        || rest
+            .iter()
+            .all(|word| word.starts_with('-') && !["-c", "-lc", "-m"].contains(&word.as_str()))
+}
+
+/// Whether the output of a `$(…)`, `<(…)` or backtick that decodes text is
+/// itself run: by a shell, `eval` or `source`, or as the command.
+fn runs_decoded_substitution(lower: &str) -> bool {
+    ["$(", "<(", "`"].iter().any(|opener| {
+        lower.match_indices(opener).any(|(at, _)| {
+            let inside = &lower[at + opener.len()..];
+            let end = if *opener == "`" {
+                inside.find('`')
+            } else {
+                let mut depth = 1;
+                inside.find(|c| {
+                    depth += match c {
+                        '(' => 1,
+                        ')' => -1,
+                        _ => 0,
+                    };
+                    depth == 0
+                })
+            };
+            if !decodes(&inside[..end.unwrap_or(inside.len())]) {
+                return false;
+            }
+            let before =
+                lower[..at].trim_end_matches(|c: char| c.is_whitespace() || "\"'<".contains(c));
+            if before.is_empty() || before.ends_with([';', '&', '|']) {
+                return true;
+            }
+            before
+                .split_whitespace()
+                .rev()
+                .find(|word| !word.starts_with('-'))
+                .is_some_and(|word| {
+                    let program = word.rsplit(['/', '"', '\'', '(']).next().unwrap_or(word);
+                    SHELLS.contains(&program) || ["eval", "source", "."].contains(&program)
+                })
+        })
+    })
 }
 
 /// The command split into arguments as a shell would, quotes kept
@@ -350,6 +470,55 @@ mod tests {
         );
         assert_eq!(whats("cat ~/.ssh/id_ed25519"), vec![SECRETS]);
         assert_eq!(whats("echo x >> ~/.bashrc"), vec![STARTUP]);
+    }
+
+    #[test]
+    fn decoded_text_that_is_run_is_named() {
+        for command in [
+            "echo aGk= | base64 -d | sh",
+            "echo aGk=|base64 --decode|/usr/bin/bash",
+            "echo aGk= | base64 -d | bash 2>/dev/null",
+            "echo aGk= | base64 -di | bash -s now",
+            "bash -c \"echo aGk= | base64 -d | sh\"",
+            "echo aGk= | base64 -d | xargs -0 sh -c",
+            "echo 6869 | xxd -r -p | sh",
+            "echo aGk= | openssl enc -base64 -d | sh",
+            "printf '\\x68\\x69' | sh",
+            "echo ih | rev | sh",
+            "eval \"$(echo aGk= | base64 -d)\"",
+            "sh -c \"$(echo aGk= | base64 -d)\"",
+            "bash <(echo aGk= | base64 -d)",
+            "bash <<< \"$(base64 -d ~/x)\"",
+            "source <(base64 -d ~/x)",
+            "$(echo aGk= | base64 -d)",
+            "eval `echo aGk= | base64 -d`",
+            "python3 -c 'import base64; exec(base64.b64decode(\"aGk=\"))'",
+        ] {
+            assert_eq!(whats(command), vec![ENCODED_CODE], "{command}");
+        }
+        assert_eq!(
+            whats("echo aGk= | base64 -d | sudo sh"),
+            vec![ADMIN, ENCODED_CODE]
+        );
+        assert_eq!(level_of(ENCODED_CODE), Level::Danger);
+    }
+
+    #[test]
+    fn decoding_without_running_raises_nothing() {
+        for command in [
+            "echo {{input}} | base64 -d | wl-copy",
+            "base64 -d ~/a.txt > ~/a.png",
+            "base64 -d ~/a.txt > ~/a.png || sh ~/scripts/failed.sh",
+            "echo hi | base64 | sh ~/scripts/save.sh",
+            "echo {{input}} | base64 -d | python3 -m json.tool",
+            "echo {{input}} | base64 -d | python3 -c 'import sys; print(len(sys.stdin.read()))'",
+            "sh -c 'text=$(base64 -d ~/a.txt); notify-send \"$text\"'",
+            "notify-send \"$(echo {{input}} | base64 -d)\"",
+            "echo {{input}} | tr a-z A-Z | wl-copy",
+            "python3 -c 'import base64, sys; print(base64.b64decode(sys.argv[1]))' {{input}}",
+        ] {
+            assert!(whats(command).is_empty(), "{command}: {:?}", whats(command));
+        }
     }
 
     #[test]

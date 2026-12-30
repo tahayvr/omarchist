@@ -40,6 +40,7 @@ The checks read the commands in a flow and point at the ones that deserve a clos
 | Deletes files or folders | A step removes a folder and what is in it. |
 | Can erase a disk | A step writes to a disk directly. |
 | Downloads a script and runs it | A step fetches code from the web and runs it unread. |
+| Decodes hidden text and runs it | A step turns encoded text, such as base64, back into commands and runs them. |
 | Runs a variable as a shell command | What a variable holds is run as a command. |
 | Runs a program named by a variable | The program to start comes from a variable. |
 | Reads private keys or passwords | A step touches files such as `~/.ssh`. |

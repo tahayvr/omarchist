@@ -162,7 +162,7 @@ The templates that change settings set things to a state rather than flipping th
 
 To share with everyone, publish the flow to the [Catalog](/flows/catalog#publish-a-flow).
 
-An imported flow opens in the editor with a note showing where it came from, and a list of the steps worth a closer look: the ones that run as administrator, delete files, or run downloaded code. Nothing is saved or run until you press **Save**, so read the steps first: a flow is a list of commands, and it runs them as you. The command line prints the steps and asks before saving.
+An imported flow opens in the editor with a note showing where it came from, and a list of the steps worth a closer look: the ones that run as administrator, delete files, or run downloaded or encoded code. Nothing is saved or run until you press **Save**, so read the steps first: a flow is a list of commands, and it runs them as you. The command line prints the steps and asks before saving.
 
 ## Flow files
 
