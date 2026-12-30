@@ -17,7 +17,7 @@ pub fn hex_to_hsla(hex: &str) -> Option<Hsla> {
 
 /// The opaque `#rrggbb` of a picker value. The picker's `to_hex` appends an
 /// alpha byte (`#rrggbbaa`) when the alpha slider is below 100%, and none
-/// of Omarchy's consumers (`colors.toml` templates, btop, Plymouth) accept
+/// of Omarchy's consumers (`colors.toml` templates, btop, the boot splash) accept
 /// it, so every write from a picker goes through here.
 pub fn hex6(hex: &str) -> String {
     let body = hex.trim_start_matches('#');

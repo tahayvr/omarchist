@@ -1339,7 +1339,12 @@ pub fn run_command_id(command: &str) -> Option<String> {
     let words = crate::system::keybinds::action::shell_split(command);
     let words = match words.as_slice() {
         // The launcher's form of the same command.
-        [uwsm, dashes, rest @ ..] if uwsm == "uwsm-app" && dashes == "--" => rest,
+        [launcher, dashes, rest @ ..]
+            if crate::system::omarchy_commands::APP_LAUNCHERS.contains(&launcher.as_str())
+                && dashes == "--" =>
+        {
+            rest
+        }
         rest => rest,
     };
     // The launcher entry says what started the run; that changes nothing
@@ -1625,6 +1630,10 @@ mod tests {
         );
         assert_eq!(
             run_command_id("uwsm-app -- omarchist flow run morning --trigger Launcher").as_deref(),
+            Some("morning")
+        );
+        assert_eq!(
+            run_command_id("omarchy-launch-app -- omarchist flow run morning").as_deref(),
             Some("morning")
         );
         assert_eq!(run_command_id("omarchist flow run --trigger x"), None);

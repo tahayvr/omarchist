@@ -38,7 +38,7 @@ Below the Hyprland pages, the list continues with Omarchy's own settings. These 
 | **Devices** | Touchpad, touchscreen, and Bluetooth. |
 | **Network** | The DNS provider and the Wi-Fi band. |
 | **Security** | Fingerprint, FIDO2 key, SSH server, and sudoless Docker each show whether they are set up and open Omarchy's terminal to set them up or remove them. |
-| **Updates & Resets** | The package channel, firmware updates, the timezone (type to search the list) and **Automatic Time**, and resets of the Hyprland, shell, tmux, and boot screen configs. Changing the timezone or automatic time asks for your password in Omarchy's terminal. |
+| **Updates & Resets** | The package channel, firmware updates, the timezone (type to search the list) and **Automatic Time**, and resets of the Hyprland, shell, and tmux configs. Changing the timezone or automatic time asks for your password in Omarchy's terminal. |
 
 Pages show only what applies to this machine: laptop-only rows appear on laptops, and the fingerprint row when a reader is present. Settings that need your password or a confirmation open in Omarchy's floating terminal, the same as from the menu.
 

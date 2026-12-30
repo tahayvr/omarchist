@@ -9,6 +9,7 @@ pub mod instance;
 pub mod keybinds;
 pub mod notify;
 pub mod omarchy;
+pub mod omarchy_commands;
 pub mod omarchy_paths;
 pub mod omarchy_settings;
 pub mod settings_watch;

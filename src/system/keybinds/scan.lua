@@ -292,8 +292,16 @@ hl = setmetatable({
   -- Getters (hl.get_config, hl.get_active_monitor, ...) answer nil, as they
   -- do in Hyprland when nothing matches, so config code that inspects the
   -- result takes its "absent" branch instead of comparing a table with a
-  -- number. Everything else (hl.on, hl.env, hl.monitor...) is a noop.
+  -- number. The ones that list things (hl.get_windows, ...) answer an empty
+  -- list: Omarchy's defaults take their length and loop over them.
+  -- Everything else (hl.on, hl.env, hl.monitor...) is a noop.
   __index = function(_, key)
+    if key == "get_windows" or key == "get_workspace_windows" or key == "get_workspaces"
+      or key == "get_monitors" or key == "get_layers" then
+      return function()
+        return {}
+      end
+    end
     if type(key) == "string" and key:sub(1, 4) == "get_" then
       return function()
         return nil

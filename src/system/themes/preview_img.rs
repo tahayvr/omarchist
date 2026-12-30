@@ -14,7 +14,7 @@ fn is_image(path: &Path) -> bool {
 /// The image the Themes page shows for a theme, chosen the way Omarchy's
 /// own `omarchy-theme-switcher` chooses it: a `preview.*` in the theme
 /// root, else the first wallpaper (by name) in `backgrounds/`. Other images
-/// in the root (the Plymouth logo, say) are never used.
+/// in the root (an old boot logo, say) are never used.
 pub fn find_preview_image(theme_dir: &Path) -> Option<String> {
     let mut root: Vec<_> = fs::read_dir(theme_dir)
         .ok()?

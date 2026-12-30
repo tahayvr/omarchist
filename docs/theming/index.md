@@ -28,14 +28,13 @@ Omarchy Quattro builds your terminals, window borders, the bar, notifications, t
 <img src="/images/designer-colors-light.webp" alt="Theme Designer, Colors tab" class="screenshot light-only">
 <img src="/images/designer-colors-dark.webp" alt="Theme Designer, Colors tab" class="screenshot dark-only">
 
-Four tabs make a complete theme:
+Three tabs make a complete theme:
 
 | Tab | What it sets |
 | --- | --- |
 | **General** | The author and **Light mode**, saved as `mode` in `colors.toml`. To rename the theme, click its name in the header, or press <kbd>Enter</kbd> on it. |
 | **Colors** | Accent, background, foreground, selection, and the 16 ANSI colors, plus the window border colors (any Hyprland color, gradients included). Everything else is generated from these. |
-| **Backgrounds** | Wallpapers, shown as cards with a remove button and copied into the theme folder, and the optional [boot logo](#boot-logo). |
-| **Icons** | The Yaru icon color for GTK apps and the file manager, saved as `icons.theme`. A theme made from an image starts with the color closest to its accent. |
+| **Backgrounds** | Wallpapers, shown as cards with a remove button and copied into the theme folder. |
 
 Omarchy generates every app's look from these: terminals, the bar, notifications, btop, Neovim, VS Code, and the rest. You do not set them one by one.
 
@@ -49,26 +48,13 @@ The copy icon <span class="icon-inline icon-inline-copy" aria-hidden="true"></sp
 Omarchist edits only the themes it created. Omarchy's own themes and themes you installed from elsewhere are listed, but you cannot open them in the Theme Designer. Create your own theme instead.
 :::
 
-### Boot logo
-
-The **Boot Logo** section at the bottom of **Backgrounds** sets the picture on the disk unlock and login screens (`unlock.png`).
-
-1. Click **Choose Logo** and pick a PNG image.
-2. Omarchist copies it into the theme and renders the preview Omarchy's boot screen switcher shows (`preview-unlock.png`) from the logo and your background and foreground colors.
-3. Open the Omarchy menu, choose **Style** › **Unlock**, and pick your theme. It asks for your password, because the boot screen is a system file.
-
-Applying the theme does not change the boot screen. After you change the theme's colors, click **Refresh preview**. **Remove** deletes the logo and its preview.
-
 ## Theme folder
 
 ```
 ~/.config/omarchy/themes/my-theme/
 ├── omarchist.json      # marks the theme as made by Omarchist; do not edit
 ├── colors.toml         # the palette Omarchy generates everything from
-├── icons.theme         # the Yaru icon color
-├── backgrounds/        # wallpapers
-├── unlock.png          # optional boot logo
-└── preview-unlock.png  # its preview for the boot screen switcher
+└── backgrounds/        # wallpapers
 ```
 
 Omarchy generates everything else when you apply the theme. If a theme folder also holds an app's own file, such as `btop.theme` or `alacritty.toml`, Omarchy uses that file instead of generating one. Omarchist never writes these files. Delete one to let Omarchy generate it again.

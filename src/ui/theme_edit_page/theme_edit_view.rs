@@ -9,7 +9,6 @@ use crate::ui::theme_apply::apply_theme;
 use crate::ui::theme_edit_page::backgrounds_tab::BackgroundsTab;
 use crate::ui::theme_edit_page::colors_tab::ColorsTab;
 use crate::ui::theme_edit_page::general_tab::{GeneralTab, GeneralTabEvent};
-use crate::ui::theme_edit_page::icons_tab::IconsTab;
 use crate::ui::toolbar;
 use gpui::*;
 use gpui_component::{
@@ -22,24 +21,21 @@ use gpui_component::{
 
 const KEY_CONTEXT: &str = "ThemeEditPage";
 
-// Tab order of the Theme Designer. A theme is its colors.toml, its
-// backgrounds, and its icon color; Omarchy generates every app's files from
-// those. UI-only, so it lives with the page rather than in the shared theme
+// Tab order of the Theme Designer. A theme is its colors.toml and its
+// backgrounds; Omarchy generates every app's files from those. UI-only, so it lives with the page rather than in the shared theme
 // data types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeEditTab {
     General,
     Colors,
     Backgrounds,
-    Icons,
 }
 
 impl ThemeEditTab {
-    pub const ALL: [ThemeEditTab; 4] = [
+    pub const ALL: [ThemeEditTab; 3] = [
         ThemeEditTab::General,
         ThemeEditTab::Colors,
         ThemeEditTab::Backgrounds,
-        ThemeEditTab::Icons,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -47,7 +43,6 @@ impl ThemeEditTab {
             ThemeEditTab::General => "General",
             ThemeEditTab::Colors => "Colors",
             ThemeEditTab::Backgrounds => "Backgrounds",
-            ThemeEditTab::Icons => "Icons",
         }
     }
 }
@@ -63,7 +58,6 @@ pub struct ThemeEditPage {
     general_tab: Entity<GeneralTab>,
     colors_tab: Entity<ColorsTab>,
     backgrounds_tab: Entity<BackgroundsTab>,
-    icons_tab: Entity<IconsTab>,
     pub focus_handle: FocusHandle,
     /// The tab strip is one tab stop; left/right switch tabs.
     tabs_focus: FocusHandle,
@@ -124,7 +118,6 @@ impl ThemeEditPage {
             .new(|cx| ColorsTab::new(theme_name.clone(), theme_data.clone(), &scroll, window, cx));
         let backgrounds_tab =
             cx.new(|cx| BackgroundsTab::new(theme_name.clone(), is_system, &scroll, window, cx));
-        let icons_tab = cx.new(|cx| IconsTab::new(theme_name.clone(), cx));
 
         let tab_count = ThemeEditTab::ALL.len();
 
@@ -143,7 +136,6 @@ impl ThemeEditPage {
             general_tab,
             colors_tab,
             backgrounds_tab,
-            icons_tab,
             focus_handle,
             tabs_focus,
             content_focus: cx.focus_handle(),
@@ -198,9 +190,6 @@ impl ThemeEditPage {
         if self.active_tab != index {
             self.active_tab = index;
             self.scroll.set_offset(Point::default());
-            if ThemeEditTab::ALL.get(index) == Some(&ThemeEditTab::Icons) {
-                self.icons_tab.update(cx, |tab, cx| tab.refresh(cx));
-            }
             let _ = window;
             cx.notify();
         }
@@ -236,7 +225,6 @@ impl ThemeEditPage {
             ThemeEditTab::General => self.general_tab.clone().into_any_element(),
             ThemeEditTab::Colors => self.colors_tab.clone().into_any_element(),
             ThemeEditTab::Backgrounds => self.backgrounds_tab.clone().into_any_element(),
-            ThemeEditTab::Icons => self.icons_tab.clone().into_any_element(),
         }
     }
 }

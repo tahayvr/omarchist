@@ -1,21 +1,18 @@
 use crate::system::themes::theme_file_ops::{
-    add_background_image, boot_logo, list_background_images, remove_background_image,
-    remove_boot_logo, render_boot_preview, set_boot_logo,
+    add_background_image, list_background_images, remove_background_image,
 };
 use crate::ui::app_events::{AppEvent, emit};
 use crate::ui::dialogs::confirm_dialog::{ConfirmDialog, open_confirm_dialog};
 use crate::ui::heading;
 use crate::ui::theme_edit_page::shared::{IMAGE_EXTENSIONS, focus_section, tab_container};
 use anyhow;
-use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::{
-    ActiveTheme, Disableable, Sizable,
+    ActiveTheme, Sizable,
     attachment::{Attachment, AttachmentContent, AttachmentMedia, AttachmentTitle},
     button::{Button, ButtonVariants},
     h_flex,
     label::Label,
-    separator::Separator,
     v_flex,
 };
 use std::path::PathBuf;
@@ -31,9 +28,6 @@ pub struct BackgroundsTab {
     is_system_theme: bool,
     images: Vec<BackgroundImage>,
     is_loading: bool,
-    boot_logo: Option<PathBuf>,
-    /// Set while a logo is copied or its preview rendered.
-    boot_busy: bool,
     scroll: ScrollHandle,
 }
 
@@ -50,8 +44,6 @@ impl BackgroundsTab {
             is_system_theme,
             images: Vec::new(),
             is_loading: true,
-            boot_logo: boot_logo(&theme_name, is_system_theme),
-            boot_busy: false,
             scroll: scroll.clone(),
         };
 
@@ -175,169 +167,6 @@ impl BackgroundsTab {
         cx.notify();
     }
 
-    /// Picks a PNG, copies it in as `unlock.png`, and renders the preview the
-    /// boot screen switcher needs to list the theme.
-    fn choose_boot_logo(&mut self, cx: &mut Context<Self>) {
-        let theme_name = self.theme_name.clone();
-        cx.spawn(async move |this, cx| {
-            let picked = cx
-                .background_spawn(async move {
-                    rfd::FileDialog::new()
-                        .add_filter("PNG image", &["png", "PNG"])
-                        .set_title("Select a Boot Logo")
-                        .pick_file()
-                })
-                .await;
-            let Some(path) = picked else {
-                return;
-            };
-            this.update(cx, |this, cx| {
-                this.boot_busy = true;
-                cx.notify();
-            })
-            .ok();
-            let result = cx
-                .background_spawn(async move {
-                    let logo = set_boot_logo(&theme_name, &path)?;
-                    render_boot_preview(&theme_name).map(|()| logo)
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                this.boot_busy = false;
-                this.boot_logo = boot_logo(&this.theme_name, this.is_system_theme);
-                if let Err(e) = result {
-                    emit(cx, AppEvent::Error(e.to_string()));
-                }
-                // gpui caches decoded images by path; the file changed.
-                this.forget_boot_images(cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Drops the cached decodes of the logo and its preview so a replaced
-    /// file is drawn, not the old picture.
-    fn forget_boot_images(&self, cx: &mut App) {
-        if let Some(dir) = self.boot_logo.as_ref().and_then(|p| p.parent()) {
-            for file in ["unlock.png", "preview-unlock.png"] {
-                ImageSource::from(dir.join(file)).remove_asset(cx);
-            }
-        }
-    }
-
-    fn refresh_boot_preview(&mut self, cx: &mut Context<Self>) {
-        self.boot_busy = true;
-        let theme_name = self.theme_name.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { render_boot_preview(&theme_name) })
-                .await;
-            this.update(cx, |this, cx| {
-                this.boot_busy = false;
-                if let Err(e) = result {
-                    emit(cx, AppEvent::Error(e.to_string()));
-                }
-                this.forget_boot_images(cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn remove_boot_logo(&mut self, cx: &mut Context<Self>) {
-        match remove_boot_logo(&self.theme_name) {
-            Ok(()) => {
-                self.boot_logo = None;
-            }
-            Err(e) => emit(cx, AppEvent::Error(e.to_string())),
-        }
-        cx.notify();
-    }
-
-    fn render_boot_logo(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let busy = self.boot_busy;
-        let editable = !self.is_system_theme;
-
-        let preview = match &self.boot_logo {
-            Some(path) => div()
-                .w(px(240.))
-                .h(px(120.))
-                .p_2()
-                .overflow_hidden()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.muted)
-                .child(
-                    // `img` otherwise takes the picture's own aspect ratio,
-                    // which outweighs the height and overflows the frame.
-                    img(path.clone())
-                        .w(px(222.))
-                        .h(px(102.))
-                        .aspect_ratio(222. / 102.)
-                        .object_fit(ObjectFit::Contain),
-                )
-                .into_any_element(),
-            None => Label::new("No boot logo")
-                .text_sm()
-                .text_color(muted)
-                .into_any_element(),
-        };
-
-        v_flex()
-            .gap_3()
-            .child(heading::section("Boot logo", cx))
-            .child(preview)
-            .when(editable, |section| {
-                section.child(
-                    h_flex()
-                        .gap_2()
-                        .flex_wrap()
-                        .child(
-                            Button::new("boot-logo-choose")
-                                .label(if self.boot_logo.is_some() {
-                                    "Replace Logo"
-                                } else {
-                                    "Choose Logo"
-                                })
-                                .small()
-                                .outline()
-                                .loading(busy)
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| this.choose_boot_logo(cx))),
-                        )
-                        .when(self.boot_logo.is_some(), |row| {
-                            row.child(
-                                Button::new("boot-logo-refresh")
-                                    .label("Refresh preview")
-                                    .small()
-                                    .ghost()
-                                    .disabled(busy)
-                                    .cursor_pointer()
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.refresh_boot_preview(cx)),
-                                    ),
-                            )
-                            .child(
-                                Button::new("boot-logo-remove")
-                                    .label("Remove")
-                                    .small()
-                                    .ghost()
-                                    .disabled(busy)
-                                    .cursor_pointer()
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.remove_boot_logo(cx)),
-                                    ),
-                            )
-                        }),
-                )
-            })
-    }
-
     fn images_per_row(&self, window: &mut Window) -> usize {
         // Each image card is approximately 170px wide (150px image + padding)
         // Calculate how many fit in the current window width
@@ -436,12 +265,6 @@ impl Render for BackgroundsTab {
                     }
                     grid.into_any_element()
                 },
-            ))
-            .child(Separator::horizontal())
-            .child(focus_section(
-                "backgrounds-boot-logo",
-                &self.scroll,
-                self.render_boot_logo(cx),
             ))
     }
 }

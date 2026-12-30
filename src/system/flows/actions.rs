@@ -455,7 +455,10 @@ wpctl set-mute @DEFAULT_AUDIO_SOURCE@ "$mute""#,
         saves_as: "",
         title: "{state} the bar",
         requires: &["omarchy-toggle-bar"],
-        run: Run::Shell(r#"omarchy-toggle-bar "$ARG_STATE""#),
+        // The script sets the "bar off" flag: its `on` hides the bar.
+        run: Run::Shell(
+            r#"if [ "$ARG_STATE" = on ]; then omarchy-toggle-bar off; else omarchy-toggle-bar on; fi"#,
+        ),
     },
     ActionDef {
         id: "power.profile",

@@ -2576,16 +2576,12 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                     "Editor",
                     "Opens config files and text",
                     Options::Installed(&[
+                        ("plain", "plain", "Plain", "plain"),
                         ("nvim", "nvim", "Neovim", "nvim"),
                         ("code", "code", "VS Code", "code"),
                         ("cursor", "cursor", "Cursor", "cursor"),
                         ("zed", "zeditor", "Zed", "zeditor"),
-                        (
-                            "sublime_text",
-                            "sublime_text",
-                            "Sublime Text",
-                            "sublime_text"
-                        ),
+                        ("sublime_text", "subl", "Sublime Text", "subl"),
                         ("helix", "helix", "Helix", "helix"),
                         ("vim", "vim", "Vim", "vim"),
                         ("emacs", "emacs", "Emacs", "emacs"),
@@ -2610,8 +2606,9 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                             inverted: true,
                         },
                         write: Write::Bool {
-                            on: &[&["omarchy-toggle-bar", "on"]],
-                            off: &[&["omarchy-toggle-bar", "off"]],
+                            // The script sets the "bar off" flag: its `on` hides.
+                            on: &[&["omarchy-toggle-bar", "off"]],
+                            off: &[&["omarchy-toggle-bar", "on"]],
                         },
                     },
                     "Show Bar",
@@ -2632,17 +2629,25 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                         ("right", "Right"),
                     ])
                 ),
-                o_switch!(
-                    "bar-transparent",
+                o_dropdown!(
+                    "bar-background",
                     Backing {
-                        read: Read::ShellJson("bar.transparent"),
-                        write: Write::Bool {
-                            on: &[&["omarchy", "bar", "transparent", "true"]],
-                            off: &[&["omarchy", "bar", "transparent", "false"]],
+                        // Asked rather than read from `shell.json`, where an
+                        // older `bar.transparent` can still stand in for it.
+                        read: Read::Command {
+                            argv: &["omarchy-bar", "background"],
+                            parse: Parse::Line,
+                            changes: Changes::Config("omarchy/shell.json"),
                         },
+                        write: Write::Command(&["omarchy", "bar", "background"]),
                     },
-                    "Transparent",
-                    "See the wallpaper through the bar"
+                    "Background",
+                    "How much of the wallpaper shows through the bar",
+                    Options::Static(&[
+                        ("opaque", "Opaque"),
+                        ("glassy", "Glassy"),
+                        ("none", "Transparent"),
+                    ])
                 ),
             ],
         }],
@@ -2931,8 +2936,8 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                         parse: Parse::Succeeds,
                         changes: Changes::Rarely,
                     },
-                    &["omarchy-setup-security-fingerprint"],
-                    Some(&["omarchy-remove-security-fingerprint"]),
+                    &["omarchy-security-fingerprint"],
+                    Some(&["omarchy-security-fingerprint", "--disable"]),
                     Some(&["omarchy-hw-fingerprint"])
                 ),
                 feature!(
@@ -2944,8 +2949,8 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                         parse: Parse::Succeeds,
                         changes: Changes::Rarely,
                     },
-                    &["omarchy-setup-security-fido2"],
-                    Some(&["omarchy-remove-security-fido2"])
+                    &["omarchy-security-fido2"],
+                    Some(&["omarchy-security-fido2", "--disable"])
                 ),
                 feature!(
                     "sshd",
@@ -2956,8 +2961,8 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                         parse: Parse::Succeeds,
                         changes: Changes::Rarely,
                     },
-                    &["omarchy-setup-security-sshd"],
-                    Some(&["omarchy-remove-security-sshd"])
+                    &["omarchy-security-sshd"],
+                    Some(&["omarchy-security-sshd", "--disable"])
                 ),
                 feature!(
                     "sudoless-docker",
@@ -2968,8 +2973,8 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                         parse: Parse::Fails,
                         changes: Changes::Rarely,
                     },
-                    &["omarchy-setup-security-sudoless-docker"],
-                    Some(&["omarchy-remove-security-sudoless-docker"])
+                    &["omarchy-security-sudoless-docker"],
+                    Some(&["omarchy-security-sudoless-docker", "--disable"])
                 ),
             ],
         }],
@@ -3081,14 +3086,6 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                         "Overwrite your tmux config with Omarchy's",
                         "Reset…",
                         &["omarchy-refresh-tmux"],
-                        true
-                    ),
-                    action!(
-                        "reset-plymouth",
-                        "Boot Screen",
-                        "Reset the Plymouth boot and unlock screen",
-                        "Reset…",
-                        &["omarchy-refresh-plymouth"],
                         true
                     ),
                 ],

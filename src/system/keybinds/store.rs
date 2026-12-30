@@ -18,7 +18,9 @@ pub fn overrides_path() -> Result<PathBuf> {
 }
 
 /// A missing file means no overrides; a corrupt one is an error so the UI
-/// does not silently overwrite the user's edits.
+/// does not silently overwrite the user's edits. Commands come back under
+/// the names Omarchy has for them now, so `omarchist.lua`, which every
+/// launch renders again, never binds a key to one that is gone.
 pub fn load_overrides() -> Result<KeybindOverrides> {
     let path = overrides_path()?;
     if !path.exists() {
@@ -26,7 +28,10 @@ pub fn load_overrides() -> Result<KeybindOverrides> {
     }
     let content =
         fs::read_to_string(&path).map_err(|e| Error::io("Failed to read keybinds.json", e))?;
-    serde_json::from_str(&content).map_err(|e| Error::json("Failed to parse keybinds.json", e))
+    let mut overrides: KeybindOverrides = serde_json::from_str(&content)
+        .map_err(|e| Error::json("Failed to parse keybinds.json", e))?;
+    overrides.rewrite_commands(crate::system::omarchy_commands::current);
+    Ok(overrides)
 }
 
 /// Validates, writes the json and regenerates `omarchist.lua` (settings and

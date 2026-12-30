@@ -141,7 +141,6 @@ mod tests {
             "omarchist/settings.json",
             "theme/omarchist.json",
             "theme/colors.toml",
-            "theme/icons.theme",
         ] {
             assert!(
                 embedded.iter().any(|p| p == required),
@@ -153,6 +152,7 @@ mod tests {
         // no per-app files: Omarchy generates all of these from colors.toml.
         for legacy in [
             "light.mode",
+            "theme/icons.theme",
             "theme/btop.theme",
             "theme/chromium.theme",
             "theme/shell.lock.toml",
