@@ -1,5 +1,7 @@
 //! Runs a flow's steps in order and reports what happened to each one.
+use std::collections::BTreeMap;
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -7,8 +9,6 @@ use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
 use crate::system::omarchy_commands;
-
-use std::collections::BTreeMap;
 
 use super::actions;
 use super::condition::{Machine, Probe};
@@ -129,24 +129,26 @@ impl Cancel {
         if pid == 0 {
             return;
         }
-        let mut pids = vec![pid.to_string()];
-        let mut ix = 0;
-        while ix < pids.len() {
-            if let Ok(out) = Command::new("pgrep").args(["-P", &pids[ix]]).output() {
-                pids.extend(
-                    String::from_utf8_lossy(&out.stdout)
-                        .split_whitespace()
-                        .map(str::to_string),
-                );
-            }
-            ix += 1;
+        let targets = process_tree_with_starttimes(pid);
+        if targets.is_empty() {
+            return;
         }
-        let _ = Command::new("kill").args(&pids).status();
+        send_signal(&targets, SIGTERM);
         // A command that ignores the polite signal would keep the wait
-        // going for as long as it likes.
+        // going for as long as it likes; poll until all exit, and after 2 s
+        // send SIGKILL only to PIDs that still have the exact same starttime.
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(2));
-            let _ = Command::new("kill").arg("-KILL").args(&pids).status();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+                if targets
+                    .iter()
+                    .all(|&(p, start)| proc_starttime(p) != Some(start))
+                {
+                    return;
+                }
+            }
+            send_signal(&targets, SIGKILL);
         });
     }
 
@@ -193,11 +195,12 @@ enum Flowing {
 }
 
 /// What one flow's run carries from step to step.
-struct Run<'r> {
+struct Run<'s, 'e, 'v> {
     /// Each flow, nested ones included, has its own variables.
     vars: Vars,
-    stack: &'r mut Vec<String>,
-    on_event: &'r mut dyn FnMut(RunEvent),
+    stack: &'s mut Vec<String>,
+    on_event: &'e mut dyn FnMut(RunEvent),
+    on_vars: Option<&'v mut dyn FnMut(BTreeMap<String, String>)>,
     outcome: Outcome,
     on_error: OnError,
 }
@@ -216,8 +219,150 @@ const CONTINUE: &str = "Continue";
 const CANCEL: &str = "Cancel";
 
 /// How long a command that is not waited for gets to fail before it counts
-/// as started: enough for `sh` to report a missing program.
-const START_GRACE: Duration = Duration::from_millis(300);
+/// as started: enough for `sh` to report a missing program without delaying
+/// multi-app launch flows.
+const START_GRACE: Duration = Duration::from_millis(30);
+const START_POLL: Duration = Duration::from_millis(5);
+/// Maximum bytes kept in memory from a waited command's stdout or stderr;
+/// excess pipe output is still drained so the child never blocks on a full pipe.
+const MAX_PIPE_KEEP: usize = super::vars::MAX_VALUE_BYTES + 4096;
+
+const SIGTERM: i32 = 15;
+const SIGKILL: i32 = 9;
+
+unsafe extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+    fn setsid() -> i32;
+}
+
+/// Parses `(ppid, starttime)` for a live (non-zombie) process from
+/// `/proc/<pid>/stat` content.
+fn parse_proc_stat(stat: &str) -> Option<(u32, u64)> {
+    let after_comm = stat.get(stat.rfind(')')? + 1..)?.trim_start();
+    let mut fields = after_comm.split_whitespace();
+    let state = fields.next()?;
+    if state == "Z" || state == "X" {
+        return None;
+    }
+    let ppid: u32 = fields.next()?.parse().ok()?;
+    // `state` was field 3, `ppid` field 4; `starttime` is field 22 (17 skips).
+    let starttime: u64 = fields.nth(17)?.parse().ok()?;
+    Some((ppid, starttime))
+}
+
+/// Returns the kernel `starttime` of `pid` if it still exists and has not
+/// exited into a zombie.
+fn proc_starttime(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_proc_stat(&stat).map(|(_, start)| start)
+}
+
+/// Collects `(pid, starttime)` for `root` and all of its live descendants
+/// directly from `/proc` without spawning external helpers.
+fn process_tree_with_starttimes(root: u32) -> Vec<(u32, u64)> {
+    let Some(root_start) = proc_starttime(root) else {
+        return Vec::new();
+    };
+    let mut children_by_ppid: BTreeMap<u32, Vec<(u32, u64)>> = BTreeMap::new();
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let Ok(pid) = name.parse::<u32>() else {
+                continue;
+            };
+            if pid == root {
+                continue;
+            }
+            if let Ok(stat) = std::fs::read_to_string(entry.path().join("stat"))
+                && let Some((ppid, start)) = parse_proc_stat(&stat)
+            {
+                children_by_ppid.entry(ppid).or_default().push((pid, start));
+            }
+        }
+    }
+    let mut targets = vec![(root, root_start)];
+    let mut ix = 0;
+    while ix < targets.len() {
+        let parent = targets[ix].0;
+        if let Some(kids) = children_by_ppid.remove(&parent) {
+            targets.extend(kids);
+        }
+        ix += 1;
+    }
+    targets
+}
+
+/// Sends `sig` only to PIDs whose `/proc/<pid>/stat` still exists with the
+/// exact recorded `starttime`.
+fn send_signal(targets: &[(u32, u64)], sig: i32) {
+    for &(pid, start) in targets {
+        if let Ok(pid_i32) = i32::try_from(pid)
+            && pid_i32 > 0
+            && proc_starttime(pid) == Some(start)
+        {
+            // SAFETY: `pid_i32 > 0` targets a single verified process ID with a valid POSIX signal.
+            unsafe {
+                let _ = kill(pid_i32, sig);
+            }
+        }
+    }
+}
+
+/// Drains `pipe` to EOF so the child never blocks on a full pipe, keeping at
+/// most the first `limit` bytes.
+fn drain_head(pipe: Option<impl Read>, limit: usize) -> Vec<u8> {
+    let Some(mut pipe) = pipe else {
+        return Vec::new();
+    };
+    let mut kept = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        match pipe.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if kept.len() < limit {
+                    let take = n.min(limit - kept.len());
+                    kept.extend_from_slice(&buf[..take]);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    kept
+}
+
+/// Drains `pipe` to EOF so the child never blocks on a full pipe, keeping a
+/// sliding tail of at most `limit` bytes so trailing error messages survive.
+fn drain_tail(pipe: Option<impl Read>, limit: usize) -> Vec<u8> {
+    let Some(mut pipe) = pipe else {
+        return Vec::new();
+    };
+    let mut kept = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        match pipe.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if n >= limit {
+                    kept.clear();
+                    kept.extend_from_slice(&buf[n - limit..n]);
+                } else {
+                    let overflow = (kept.len() + n).saturating_sub(limit);
+                    if overflow > 0 {
+                        kept.drain(..overflow);
+                    }
+                    kept.extend_from_slice(&buf[..n]);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    kept
+}
 
 pub struct Runner<'a> {
     load: Loader<'a>,
@@ -295,7 +440,25 @@ impl<'a> Runner<'a> {
 
     pub fn run(&self, flow: &Flow, on_event: &mut dyn FnMut(RunEvent)) -> Outcome {
         let mut stack = vec![flow.id.clone()];
-        self.run_nested(flow, self.input.clone(), &mut stack, on_event)
+        self.run_nested(flow, self.input.clone(), &mut stack, on_event, None)
+    }
+
+    /// Runs `flow` while reporting every top-level variable snapshot as steps
+    /// execute, for the editor's live output & variables inspector.
+    pub fn run_with_vars(
+        &self,
+        flow: &Flow,
+        on_event: &mut dyn FnMut(RunEvent),
+        on_vars: &mut dyn FnMut(BTreeMap<String, String>),
+    ) -> Outcome {
+        let mut stack = vec![flow.id.clone()];
+        self.run_nested(
+            flow,
+            self.input.clone(),
+            &mut stack,
+            on_event,
+            Some(on_vars),
+        )
     }
 
     fn run_nested(
@@ -304,6 +467,7 @@ impl<'a> Runner<'a> {
         input: Option<String>,
         stack: &mut Vec<String>,
         on_event: &mut dyn FnMut(RunEvent),
+        mut on_vars: Option<&mut dyn FnMut(BTreeMap<String, String>)>,
     ) -> Outcome {
         let mut vars = Vars::new();
         // Started with nothing, the flow says where its input comes from.
@@ -332,10 +496,14 @@ impl<'a> Runner<'a> {
             },
         };
         vars.set("input", &input);
+        if let Some(cb) = on_vars.as_deref_mut() {
+            cb(vars.snapshot());
+        }
         let mut run = Run {
             vars,
             stack,
             on_event,
+            on_vars,
             outcome: Outcome::default(),
             on_error: flow.on_error,
         };
@@ -354,6 +522,30 @@ impl<'a> Runner<'a> {
         values: &[(String, String)],
         on_event: &mut dyn FnMut(RunEvent),
     ) -> Outcome {
+        self.run_only_inner(flow, path, values, on_event, None)
+    }
+
+    /// Like [`Self::run_only`], also reporting variable snapshots for the
+    /// editor's live output & variables inspector.
+    pub fn run_only_with_vars(
+        &self,
+        flow: &Flow,
+        path: &[usize],
+        values: &[(String, String)],
+        on_event: &mut dyn FnMut(RunEvent),
+        on_vars: &mut dyn FnMut(BTreeMap<String, String>),
+    ) -> Outcome {
+        self.run_only_inner(flow, path, values, on_event, Some(on_vars))
+    }
+
+    fn run_only_inner(
+        &self,
+        flow: &Flow,
+        path: &[usize],
+        values: &[(String, String)],
+        on_event: &mut dyn FnMut(RunEvent),
+        mut on_vars: Option<&mut dyn FnMut(BTreeMap<String, String>)>,
+    ) -> Outcome {
         let Some(step) = flow.step_at(path) else {
             return Outcome::default();
         };
@@ -362,11 +554,15 @@ impl<'a> Runner<'a> {
         for (name, value) in values {
             vars.set(name, value);
         }
+        if let Some(cb) = on_vars.as_deref_mut() {
+            cb(vars.snapshot());
+        }
         let mut stack = vec![flow.id.clone()];
         let mut run = Run {
             vars,
             stack: &mut stack,
             on_event,
+            on_vars,
             outcome: Outcome::default(),
             on_error: flow.on_error,
         };
@@ -426,6 +622,9 @@ impl<'a> Runner<'a> {
                 (StepStatus::Failed(error), flowing)
             }
         };
+        if let Some(cb) = run.on_vars.as_deref_mut() {
+            cb(run.vars.snapshot());
+        }
         (run.on_event)(RunEvent::Finished { path, status });
         flowing
     }
@@ -727,15 +926,19 @@ impl<'a> Runner<'a> {
         // The command as written: variables are `${OMARCHIST_VAR_n}` here,
         // their values only in `env`, which is never logged.
         log::debug!("{} {command}", if wait { "running" } else { "starting" });
-        let mut cmd = if wait {
-            let mut cmd = Command::new("sh");
-            cmd.args(["-c", command]);
-            cmd
-        } else {
-            let mut cmd = Command::new("setsid");
-            cmd.args(["sh", "-c", command]);
-            cmd
-        };
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", command]);
+        if !wait {
+            // Detach into a fresh session in-place before `execvp("sh")`:
+            // avoids spawning an extra `/usr/bin/setsid` binary and starts
+            // the 30 ms startup timer only after `sh` itself has been exec'd.
+            unsafe {
+                cmd.pre_exec(|| {
+                    setsid();
+                    Ok(())
+                });
+            }
+        }
         cmd.stdin(Stdio::null());
         cmd.envs(env.iter().map(|(k, v)| (k, v)));
         cmd.stdout(if wait { Stdio::piped() } else { Stdio::null() });
@@ -746,16 +949,25 @@ impl<'a> Runner<'a> {
 
         if wait {
             self.cancel.watch(child.id());
-            let output = child
-                .wait_with_output()
-                .map_err(|e| Error::io("Could not wait for the command", e));
+            let stdout_pipe = child.stdout.take();
+            let stderr_pipe = child.stderr.take();
+            let (status, stdout_bytes, stderr_bytes) = std::thread::scope(|scope| {
+                let out = scope.spawn(|| drain_head(stdout_pipe, MAX_PIPE_KEEP));
+                let err = scope.spawn(|| drain_tail(stderr_pipe, MAX_PIPE_KEEP));
+                let status = child
+                    .wait()
+                    .map_err(|e| Error::io("Could not wait for the command", e));
+                let stdout_bytes = out.join().unwrap_or_default();
+                let stderr_bytes = err.join().unwrap_or_default();
+                (status, stdout_bytes, stderr_bytes)
+            });
             self.cancel.unwatch();
-            let output = output?;
+            let status = status?;
             if self.cancel.is_cancelled() {
                 return Err(Error::Invalid(STOPPED.to_string()));
             }
-            exit_result(output.status, &output.stderr)?;
-            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            exit_result(status, &stderr_bytes)?;
+            let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
             if !self.quiet && !stdout.is_empty() {
                 print!("{stdout}");
                 if !stdout.ends_with('\n') {
@@ -769,20 +981,20 @@ impl<'a> Runner<'a> {
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => {
-                    let mut stderr = Vec::new();
-                    if let Some(mut pipe) = child.stderr.take() {
-                        let _ = pipe.read_to_end(&mut stderr);
-                    }
+                    let stderr = drain_tail(child.stderr.take(), MAX_PIPE_KEEP);
                     return if status.success() {
                         Ok(None)
                     } else {
                         exit_result(status, &stderr).map(|()| None)
                     };
                 }
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(20));
+                Ok(None) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        break;
+                    }
+                    std::thread::sleep(START_POLL.min(deadline.saturating_duration_since(now)));
                 }
-                Ok(None) => break,
                 Err(e) => return Err(Error::io("Could not wait for the command", e)),
             }
         }
@@ -817,7 +1029,7 @@ impl<'a> Runner<'a> {
         }
         let nested = (self.load)(id)?;
         stack.push(nested.id.clone());
-        let outcome = self.run_nested(&nested, Some(input), stack, &mut |_| {});
+        let outcome = self.run_nested(&nested, Some(input), stack, &mut |_| {}, None);
         stack.pop();
         if outcome.cancelled {
             Err(Halt::Cancelled)
@@ -1208,6 +1420,65 @@ mod tests {
         assert!(
             started.elapsed() < Duration::from_secs(15),
             "a started command is not waited for"
+        );
+
+        // And with the default 30 ms startup grace, a missing program still
+        // fails immediately while valid detached steps finish in tens of ms.
+        let mut caught_with_default = false;
+        for _ in 0..3 {
+            let default_outcome = Runner::with_loader(&no_flows, true).run(&flow, &mut |_| {});
+            if default_outcome.failures.len() == 1
+                && default_outcome.failures[0].1.contains("not found")
+            {
+                caught_with_default = true;
+                break;
+            }
+        }
+        assert!(caught_with_default);
+
+        let mut multi_launch = Flow::new("multi".into(), "Multi".into());
+        multi_launch.steps = (0..4)
+            .map(|_| {
+                Step::new(StepKind::Exec {
+                    command: "sleep 2".into(),
+                    wait: false,
+                })
+            })
+            .collect();
+        let fast_start = Instant::now();
+        let launch_outcome = Runner::with_loader(&no_flows, true).run(&multi_launch, &mut |_| {});
+        assert!(launch_outcome.is_ok());
+        assert!(fast_start.elapsed() < Duration::from_millis(800));
+    }
+
+    #[test]
+    fn large_waited_outputs_are_drained_without_blocking_or_unbounded_growth() {
+        let mut flow = Flow::new("t".into(), "T".into());
+        // Write 300 KB (> 4x pipe capacity and > MAX_VALUE_BYTES) to both
+        // stdout and stderr; draining both concurrently prevents deadlocks
+        // while keeping memory bounded.
+        flow.steps = vec![saving(
+            exec(
+                "head -c 300000 /dev/zero | tr '\\0' 'a'; head -c 200000 /dev/zero | tr '\\0' 'e' >&2",
+            ),
+            "big",
+        )];
+        let (outcome, _) = events(&flow, &no_flows);
+        assert!(outcome.is_ok(), "{:?}", outcome.failures);
+        let out = outcome.last_output.unwrap();
+        assert_eq!(out.len(), MAX_PIPE_KEEP);
+    }
+
+    #[test]
+    fn proc_starttime_reads_live_process_and_rejects_zombies() {
+        assert!(proc_starttime(std::process::id()).is_some());
+        assert_eq!(
+            parse_proc_stat("123 (weird ) name) S 99 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 424242 0"),
+            Some((99, 424242))
+        );
+        assert_eq!(
+            parse_proc_stat("123 (done) Z 99 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 424242 0"),
+            None
         );
     }
 

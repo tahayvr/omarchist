@@ -213,7 +213,7 @@ pub enum FlowCommand {
     },
     /// List every flow with its id
     List {
-        /// Print JSON: an array of {id, name, icon, glyph, steps, running}
+        /// Print JSON: an array of {id, name, icon, glyph, steps, running, pinned}
         #[arg(long)]
         json: bool,
     },
@@ -272,6 +272,7 @@ pub fn run_command(command: &Command) -> ExitCode {
         } => match load_flows() {
             Ok(flows) => {
                 let running = running::list();
+                let pinned = crate::system::config::config_setup::settings().dashboard_pinned_flows;
                 let entries: Vec<serde_json::Value> = flows
                     .iter()
                     .map(|flow| {
@@ -282,6 +283,7 @@ pub fn run_command(command: &Command) -> ExitCode {
                             "glyph": crate::system::flows::icon_glyph(&flow.icon).to_string(),
                             "steps": flow.enabled_steps(),
                             "running": running.iter().any(|run| run.id == flow.id),
+                            "pinned": pinned.contains(&flow.id),
                         })
                     })
                     .collect();

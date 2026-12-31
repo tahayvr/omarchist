@@ -12,9 +12,11 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
+use ::notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -488,6 +490,11 @@ pub struct Needs {
 }
 
 impl Needs {
+    /// Whether any hardware/desktop state requires periodic 1s/2s/5s polling.
+    pub fn has_polls(&self) -> bool {
+        self.power || self.wifi || self.bluetooth || self.usb || self.sleep || self.lock
+    }
+
     pub fn of(flows: &[Flow]) -> Self {
         let mut needs = Needs::default();
         for automation in flows
@@ -613,26 +620,145 @@ pub(crate) fn hyprland_socket() -> Option<PathBuf> {
     )
 }
 
-/// Reads Hyprland's event socket for as long as the service runs,
-/// reconnecting when the compositor restarts.
-fn watch_hyprland(signals: mpsc::Sender<Signal>) {
-    loop {
-        if let Some(stream) = hyprland_socket().and_then(|path| UnixStream::connect(path).ok()) {
-            let mut windows = Windows::default();
-            let clients = output_of("hyprctl", &["-j", "clients"]);
-            if let Ok(clients) = serde_json::from_str(&clients) {
-                windows.seed(&clients);
-            }
-            for line in BufReader::new(stream).lines() {
-                let Ok(line) = line else { break };
-                for signal in windows.apply(&line) {
-                    if signals.send(signal).is_err() {
-                        return;
+enum Wake {
+    Signal(Signal),
+    FlowsChanged,
+}
+
+/// Reads Hyprland's event socket while at least one enabled automation needs
+/// Hyprland signals, shutting down cleanly when dropped.
+struct HyprlandWatcher {
+    stop: Arc<AtomicBool>,
+    stream: Arc<Mutex<Option<UnixStream>>>,
+}
+
+impl HyprlandWatcher {
+    fn start(signals: mpsc::Sender<Wake>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stream: Arc<Mutex<Option<UnixStream>>> = Arc::new(Mutex::new(None));
+        let (thread_stop, thread_stream) = (stop.clone(), stream.clone());
+        let _ = std::thread::Builder::new()
+            .name("automations-hyprland".into())
+            .spawn(move || {
+                while !thread_stop.load(Ordering::Relaxed) {
+                    if let Some(sock) =
+                        hyprland_socket().and_then(|path| UnixStream::connect(path).ok())
+                    {
+                        if let Ok(clone) = sock.try_clone()
+                            && let Ok(mut held) = thread_stream.lock()
+                        {
+                            *held = Some(clone);
+                        }
+                        if thread_stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let mut windows = Windows::default();
+                        let clients = output_of("hyprctl", &["-j", "clients"]);
+                        if let Ok(clients) = serde_json::from_str(&clients) {
+                            windows.seed(&clients);
+                        }
+                        for line in BufReader::new(sock).lines() {
+                            let Ok(line) = line else { break };
+                            if thread_stop.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            for signal in windows.apply(&line) {
+                                if signals.send(Wake::Signal(signal)).is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    for _ in 0..50 {
+                        if thread_stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
                     }
                 }
+            });
+        Self { stop, stream }
+    }
+}
+
+impl Drop for HyprlandWatcher {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Ok(held) = self.stream.lock()
+            && let Some(stream) = held.as_ref()
+        {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+/// Watches `~/.config/omarchist/flows` via inotify so the daemon never
+/// stats the directory on a timer while idle.
+struct FlowsWatch {
+    watcher: Option<RecommendedWatcher>,
+    dir: Option<PathBuf>,
+    watching_dir: bool,
+    dirty: Arc<AtomicBool>,
+}
+
+impl FlowsWatch {
+    fn start(tx: mpsc::Sender<Wake>) -> Self {
+        let dir = flows_dir().ok();
+        let dirty = Arc::new(AtomicBool::new(true));
+        let flag = dirty.clone();
+        let target = dir.clone();
+        let watcher =
+            ::notify::recommended_watcher(move |event: ::notify::Result<::notify::Event>| {
+                let Ok(event) = event else { return };
+                if matches!(event.kind, EventKind::Access(_)) {
+                    return;
+                }
+                let relevant = match &target {
+                    Some(target) => event
+                        .paths
+                        .iter()
+                        .any(|p| p.starts_with(target) || target.starts_with(p)),
+                    None => true,
+                };
+                if relevant {
+                    flag.store(true, Ordering::SeqCst);
+                    let _ = tx.send(Wake::FlowsChanged);
+                }
+            })
+            .map_err(|e| log::warn!("Could not watch flows directory: {e}"))
+            .ok();
+        let mut watch = Self {
+            watcher,
+            dir,
+            watching_dir: false,
+            dirty,
+        };
+        watch.rearm();
+        watch
+    }
+
+    fn rearm(&mut self) {
+        let (Some(watcher), Some(dir)) = (self.watcher.as_mut(), self.dir.as_ref()) else {
+            return;
+        };
+        if dir.is_dir() {
+            if !self.watching_dir {
+                self.watching_dir = watcher.watch(dir, RecursiveMode::NonRecursive).is_ok();
+            }
+        } else {
+            self.watching_dir = false;
+            if let Some(ancestor) = dir.ancestors().skip(1).find(|a| a.is_dir()) {
+                let _ = watcher.watch(ancestor, RecursiveMode::NonRecursive);
             }
         }
-        std::thread::sleep(Duration::from_secs(5));
+    }
+
+    fn take_dirty(&self) -> bool {
+        if self.watcher.is_none() {
+            // Fallback only if the OS refused an inotify handle.
+            return true;
+        }
+        self.dirty.swap(false, Ordering::SeqCst)
     }
 }
 
@@ -686,39 +812,56 @@ impl Throttle {
             }
         }
     }
-}
 
-/// The flows that have automations, read again when their folder changes.
-struct Watched {
-    flows: Vec<Flow>,
-    stamp: Option<SystemTime>,
-}
-
-impl Watched {
-    /// The newest change time among the flows folder and its files.
-    fn stamp() -> Option<SystemTime> {
-        let dir = flows_dir().ok()?;
-        let mut newest = std::fs::metadata(&dir).ok()?.modified().ok()?;
-        for entry in std::fs::read_dir(&dir).ok()?.flatten() {
-            if let Ok(modified) = entry.metadata().and_then(|m| m.modified()) {
-                newest = newest.max(modified);
+    /// Shortest remaining duration until any enabled `Every` automation is
+    /// due (or `ZERO` if one has not yet seeded its baseline).
+    fn next_every_in(&self, flows: &[Flow], now: Instant) -> Option<Duration> {
+        let mut soonest: Option<Duration> = None;
+        for flow in flows {
+            for (index, automation) in flow.triggers.automations.iter().enumerate() {
+                if let Event::Every { minutes } = automation.event
+                    && automation.enabled
+                {
+                    let wait = match self.last.get(&(flow.id.clone(), index)) {
+                        Some(last) => Duration::from_secs(minutes as u64 * 60)
+                            .saturating_sub(now.saturating_duration_since(*last)),
+                        None => Duration::ZERO,
+                    };
+                    soonest = Some(soonest.map_or(wait, |cur| cur.min(wait)));
+                }
             }
         }
-        Some(newest)
+        soonest
     }
+}
 
-    fn reload_if_changed(&mut self) -> bool {
-        let stamp = Self::stamp();
-        if stamp == self.stamp && stamp.is_some() {
-            return false;
-        }
-        self.stamp = stamp;
-        self.flows = load_flows()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|flow| flow.triggers.automations.iter().any(|a| a.enabled))
-            .collect();
-        true
+fn load_automation_flows() -> Vec<Flow> {
+    load_flows()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|flow| flow.triggers.automations.iter().any(|a| a.enabled))
+        .collect()
+}
+
+/// Computes how long the daemon may sleep before its next required wakeup.
+/// When no hardware polls are active, sleeps straight up to the next wall-clock
+/// minute boundary (or the next `Every` deadline, if sooner).
+fn sleep_timeout(
+    needs: &Needs,
+    last_tick: Instant,
+    now_wall: chrono::DateTime<chrono::Local>,
+    next_every: Option<Duration>,
+) -> Duration {
+    use chrono::Timelike;
+    if needs.has_polls() {
+        return Duration::from_secs(1).saturating_sub(last_tick.elapsed());
+    }
+    let until_minute = Duration::from_secs(60 - u64::from(now_wall.second()))
+        .saturating_sub(Duration::from_nanos(u64::from(now_wall.nanosecond())))
+        + Duration::from_millis(50);
+    match next_every {
+        Some(every) => until_minute.min(every),
+        None => until_minute,
     }
 }
 
@@ -806,15 +949,10 @@ pub fn run() -> Result<()> {
             "Automations need a running Hyprland session".to_string(),
         ));
     }
-    let (sender, signals) = mpsc::channel::<Signal>();
-    {
-        let sender = sender.clone();
-        std::thread::spawn(move || watch_hyprland(sender));
-    }
-    let mut watched = Watched {
-        flows: Vec::new(),
-        stamp: None,
-    };
+    let (sender, signals) = mpsc::channel::<Wake>();
+    let mut flows_watch = FlowsWatch::start(sender.clone());
+    let mut hyprland_watcher: Option<HyprlandWatcher> = None;
+    let mut flows: Vec<Flow> = Vec::new();
     let mut throttle = Throttle::default();
     let mut needs = Needs::default();
     let mut power_watch = PowerWatch::default();
@@ -824,125 +962,148 @@ pub fn run() -> Result<()> {
     let mut locked: Option<bool> = None;
     let mut minute: Option<u32> = None;
     let mut tick: u64 = 0;
+    let mut last_tick = Instant::now() - Duration::from_secs(1);
     let mut purged_on = chrono::Local::now().date_naive();
     log::info!("Omarchist automations are running");
 
     loop {
-        // A second at most between polls; Hyprland's events come at once.
-        match signals.recv_timeout(Duration::from_secs(1)) {
-            Ok(signal) => {
-                if needs.hyprland {
-                    dispatch(&signal, &watched.flows, &mut throttle);
+        if flows_watch.take_dirty() {
+            flows_watch.rearm();
+            let loaded = load_automation_flows();
+            if loaded != flows {
+                flows = loaded;
+                needs = Needs::of(&flows);
+                if needs.hyprland && hyprland_watcher.is_none() {
+                    hyprland_watcher = Some(HyprlandWatcher::start(sender.clone()));
+                } else if !needs.hyprland && hyprland_watcher.is_some() {
+                    hyprland_watcher = None;
                 }
-                continue;
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => {}
-        }
-        tick += 1;
-        if tick % 3 == 1 && watched.reload_if_changed() {
-            needs = Needs::of(&watched.flows);
-            log::info!(
-                "Watching {} flow{} with automations",
-                watched.flows.len(),
-                if watched.flows.len() == 1 { "" } else { "s" }
-            );
-        }
-        let mut happened: Vec<Signal> = Vec::new();
-
-        let now = chrono::Local::now();
-        // The service runs for days; old logs go once a day.
-        if now.date_naive() != purged_on {
-            purged_on = now.date_naive();
-            crate::system::logging::purge_now(
-                crate::system::config::config_setup::settings().log_keep_days,
-            );
-        }
-        use chrono::{Datelike, Timelike};
-        let of_day = now.hour() * 60 + now.minute();
-        if minute != Some(of_day) {
-            // The first reading sets the clock; a flow set for this very
-            // minute still runs, since the service may start within it.
-            minute = Some(of_day);
-            happened.push(Signal::Minute {
-                of_day,
-                day: Day::from_chrono(now.weekday()),
-            });
-        }
-
-        if needs.power {
-            happened.extend(power_watch.update(power()));
-        }
-        if needs.sleep {
-            let count = sleep_count();
-            if let (Some(before), Some(after)) = (sleeps, count)
-                && after > before
-            {
-                happened.push(Signal::Woke);
-            }
-            sleeps = count;
-        }
-        if needs.lock && tick.is_multiple_of(2) {
-            let monitors = output_of("hyprctl", &["-j", "monitors"]);
-            let now_locked = serde_json::from_str(&monitors)
-                .ok()
-                .and_then(|monitors| locked_in(&monitors));
-            if let (Some(before), Some(after)) = (locked, now_locked)
-                && before != after
-            {
-                happened.push(if after {
-                    Signal::Locked
-                } else {
-                    Signal::Unlocked
-                });
-            }
-            if now_locked.is_some() {
-                locked = now_locked;
-            }
-        }
-        if tick.is_multiple_of(5) {
-            if needs.wifi {
-                let network: HashSet<String> =
-                    wifi_in(&output_of("iw", &["dev"])).into_iter().collect();
-                happened.extend(wifi.update(network).into_iter().map(Signal::WifiJoined));
-            }
-            if needs.bluetooth {
-                let devices = bluetooth_in(&output_of("bluetoothctl", &["devices", "Connected"]));
-                happened.extend(
-                    bluetooth
-                        .update(devices)
-                        .into_iter()
-                        .map(Signal::BluetoothConnected),
+                log::info!(
+                    "Watching {} flow{} with automations",
+                    flows.len(),
+                    if flows.len() == 1 { "" } else { "s" }
                 );
             }
         }
-        if needs.usb && tick.is_multiple_of(2) {
-            happened.extend(
-                usb.update(usb_devices())
-                    .into_iter()
-                    .map(Signal::UsbConnected),
-            );
-        }
 
-        for signal in &happened {
-            dispatch(signal, &watched.flows, &mut throttle);
-        }
+        use chrono::{Datelike, Timelike};
+        let now_wall = chrono::Local::now();
+        let of_day = now_wall.hour() * 60 + now_wall.minute();
+        // Run periodic checks whenever at least 1 s elapsed OR the wall-clock
+        // minute turned, even during continuous socket signal bursts.
+        if last_tick.elapsed() >= Duration::from_secs(1) || minute != Some(of_day) {
+            last_tick = Instant::now();
+            tick += 1;
+            let mut happened: Vec<Signal> = Vec::new();
 
-        // Automations on an interval are counted here, not signalled.
-        let now = Instant::now();
-        for flow in &watched.flows {
-            for (index, automation) in flow.triggers.automations.iter().enumerate() {
-                if let Event::Every { minutes } = automation.event
-                    && automation.enabled
-                    && throttle.every_due(&flow.id, index, minutes, now)
-                    && throttle.allows(&flow.id, index, now)
+            // The service runs for days; old logs go once a day.
+            if now_wall.date_naive() != purged_on {
+                purged_on = now_wall.date_naive();
+                crate::system::logging::purge_now(
+                    crate::system::config::config_setup::settings().log_keep_days,
+                );
+            }
+            if minute != Some(of_day) {
+                // The first reading sets the clock; a flow set for this very
+                // minute still runs, since the service may start within it.
+                minute = Some(of_day);
+                happened.push(Signal::Minute {
+                    of_day,
+                    day: Day::from_chrono(now_wall.weekday()),
+                });
+            }
+
+            if needs.power {
+                happened.extend(power_watch.update(power()));
+            }
+            if needs.sleep {
+                let count = sleep_count();
+                if let (Some(before), Some(after)) = (sleeps, count)
+                    && after > before
                 {
-                    let child = start(flow, automation, "");
-                    throttle.started(&flow.id, index, now, child);
+                    happened.push(Signal::Woke);
+                }
+                sleeps = count;
+            }
+            if needs.lock && tick.is_multiple_of(2) {
+                let monitors = output_of("hyprctl", &["-j", "monitors"]);
+                let now_locked = serde_json::from_str(&monitors)
+                    .ok()
+                    .and_then(|monitors| locked_in(&monitors));
+                if let (Some(before), Some(after)) = (locked, now_locked)
+                    && before != after
+                {
+                    happened.push(if after {
+                        Signal::Locked
+                    } else {
+                        Signal::Unlocked
+                    });
+                }
+                if now_locked.is_some() {
+                    locked = now_locked;
+                }
+            }
+            if tick.is_multiple_of(5) {
+                if needs.wifi {
+                    let network: HashSet<String> =
+                        wifi_in(&output_of("iw", &["dev"])).into_iter().collect();
+                    happened.extend(wifi.update(network).into_iter().map(Signal::WifiJoined));
+                }
+                if needs.bluetooth {
+                    let devices =
+                        bluetooth_in(&output_of("bluetoothctl", &["devices", "Connected"]));
+                    happened.extend(
+                        bluetooth
+                            .update(devices)
+                            .into_iter()
+                            .map(Signal::BluetoothConnected),
+                    );
+                }
+            }
+            if needs.usb && tick.is_multiple_of(2) {
+                happened.extend(
+                    usb.update(usb_devices())
+                        .into_iter()
+                        .map(Signal::UsbConnected),
+                );
+            }
+
+            for signal in &happened {
+                dispatch(signal, &flows, &mut throttle);
+            }
+
+            // Automations on an interval are counted here, not signalled.
+            let now = Instant::now();
+            for flow in &flows {
+                for (index, automation) in flow.triggers.automations.iter().enumerate() {
+                    if let Event::Every { minutes } = automation.event
+                        && automation.enabled
+                        && throttle.every_due(&flow.id, index, minutes, now)
+                        && throttle.allows(&flow.id, index, now)
+                    {
+                        let child = start(flow, automation, "");
+                        throttle.started(&flow.id, index, now, child);
+                    }
                 }
             }
         }
+
+        let next_every = throttle.next_every_in(&flows, Instant::now());
+        let timeout = sleep_timeout(&needs, last_tick, chrono::Local::now(), next_every);
+        match signals.recv_timeout(timeout) {
+            Ok(Wake::Signal(signal)) => {
+                if needs.hyprland {
+                    dispatch(&signal, &flows, &mut throttle);
+                }
+            }
+            Ok(Wake::FlowsChanged) => {
+                flows_watch.dirty.store(true, Ordering::SeqCst);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1304,5 +1465,38 @@ mod tests {
                 "After an Omarchy update",
             ]
         );
+    }
+
+    #[test]
+    fn idle_timeout_sleeps_to_minute_boundary_when_no_hardware_polls_are_needed() {
+        use chrono::TimeZone;
+        let idle = Needs {
+            hyprland: true,
+            ..Needs::default()
+        };
+        assert!(!idle.has_polls());
+        let wall = chrono::Local
+            .with_ymd_and_hms(2026, 10, 4, 14, 5, 18)
+            .single()
+            .unwrap();
+        let wait = sleep_timeout(&idle, Instant::now(), wall, None);
+        assert!(
+            wait >= Duration::from_secs(42) && wait <= Duration::from_secs(43),
+            "{wait:?}"
+        );
+        // Capped by an earlier `Every` deadline when one is active.
+        let capped = sleep_timeout(&idle, Instant::now(), wall, Some(Duration::from_secs(9)));
+        assert_eq!(capped, Duration::from_secs(9));
+
+        // Hardware polls wake within 1 second, minus whatever time already
+        // elapsed during socket events so bursts cannot starve the tick.
+        let polling = Needs {
+            power: true,
+            ..Needs::default()
+        };
+        assert!(polling.has_polls());
+        let elapsed_tick = Instant::now() - Duration::from_millis(750);
+        let remaining = sleep_timeout(&polling, elapsed_tick, wall, None);
+        assert!(remaining <= Duration::from_millis(260), "{remaining:?}");
     }
 }

@@ -143,22 +143,28 @@ impl Meta {
 
 /// Parses a flow file, refusing a newer format and migrating an older one.
 pub fn parse_flow(content: &str) -> Result<Flow> {
-    #[derive(Deserialize)]
-    struct Header {
-        #[serde(default = "default_format")]
-        format: u32,
-    }
-    // Read the format alone first: a newer file may use keys this build does
-    // not know, and the strict parse below would report those instead.
-    let header: Header = toml::from_str(content)
+    // Parse the TOML table once, checking `format` first: a newer file may
+    // use keys this build does not know, and `try_into::<Flow>()` would
+    // report those unknown fields instead of the format version.
+    let value: toml::Value = toml::from_str(content)
         .map_err(|e| Error::Invalid(format!("Failed to parse flow: {e}")))?;
-    if header.format > FORMAT {
-        return Err(Error::Invalid(format!(
-            "This flow uses format {} and needs a newer Omarchist (this one reads up to {FORMAT})",
-            header.format
-        )));
+    if let Some(format_val) = value.get("format") {
+        let format = format_val
+            .as_integer()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| {
+                Error::Invalid(
+                    "Failed to parse flow: format must be a positive integer".to_string(),
+                )
+            })?;
+        if format > FORMAT {
+            return Err(Error::Invalid(format!(
+                "This flow uses format {format} and needs a newer Omarchist (this one reads up to {FORMAT})"
+            )));
+        }
     }
-    let flow: Flow = toml::from_str(content)
+    let flow: Flow = value
+        .try_into()
         .map_err(|e| Error::Invalid(format!("Failed to parse flow: {e}")))?;
     Ok(migrate(flow))
 }

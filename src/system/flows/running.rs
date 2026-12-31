@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +45,11 @@ fn local() -> std::sync::MutexGuard<'static, Option<HashMap<String, (String, Can
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Runtime directory (`$XDG_RUNTIME_DIR/omarchist/runs`) holding active run files.
+pub fn runs_dir() -> Option<PathBuf> {
+    dir()
+}
+
 fn dir() -> Option<PathBuf> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
@@ -52,14 +58,25 @@ fn dir() -> Option<PathBuf> {
     Some(runtime.join("omarchist/runs"))
 }
 
+/// Minimum interval between intermediate step file rewrites during tight loops.
+const STEP_WRITE_INTERVAL: Duration = Duration::from_millis(250);
+
+struct RegisteredState {
+    running: Running,
+    last_write: Option<Instant>,
+}
+
 /// Removes a run's file (and its cancel) when the run ends, however it ends.
-pub struct Registered(PathBuf);
+pub struct Registered {
+    path: PathBuf,
+    state: Mutex<RegisteredState>,
+}
 
 impl Registered {
     /// The flow id this run is registered under now: the one it started
     /// with, or the one `relabel_local` gave it when the flow was saved.
     pub fn flow_id(&self) -> Option<String> {
-        let name = self.0.file_name()?.to_str()?;
+        let name = self.path.file_name()?.to_str()?;
         local()
             .as_ref()?
             .get(name)
@@ -70,23 +87,42 @@ impl Registered {
 
 impl Registered {
     /// Follows the run's events: a step that starts becomes the step the
-    /// run is at, which the Dashboard shows as "Step 2 of 5".
+    /// run is at, which the Dashboard shows as "Step 2 of 5". Step 1 writes
+    /// immediately; rapid subsequent steps in a loop throttle disk `.tmp` +
+    /// `rename` writes to once every 250 ms.
     pub fn event(&self, event: &RunEvent) {
-        if let RunEvent::Started { path } = event
-            && let Some(mut run) = fs::read_to_string(&self.0)
-                .ok()
-                .and_then(|text| serde_json::from_str::<Running>(&text).ok())
-        {
-            run.step = Some(path.clone());
-            write_run(&self.0, &run);
+        if let RunEvent::Started { path } = event {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.running.step = Some(path.clone());
+            let now = Instant::now();
+            let should_write = match state.last_write {
+                None => true,
+                Some(last) => now.duration_since(last) >= STEP_WRITE_INTERVAL,
+            };
+            if should_write {
+                if state.running.id.is_empty()
+                    && let Some(on_disk) = fs::read_to_string(&self.path)
+                        .ok()
+                        .and_then(|text| serde_json::from_str::<Running>(&text).ok())
+                    && !on_disk.id.is_empty()
+                {
+                    state.running.id = on_disk.id;
+                    state.running.name = on_disk.name;
+                }
+                write_run(&self.path, &state.running);
+                state.last_write = Some(now);
+            }
         }
     }
 }
 
 impl Drop for Registered {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-        if let Some(name) = self.0.file_name().and_then(|n| n.to_str())
+        let _ = fs::remove_file(&self.path);
+        if let Some(name) = self.path.file_name().and_then(|n| n.to_str())
             && let Some(table) = local().as_mut()
         {
             table.remove(name);
@@ -141,7 +177,13 @@ fn write_entry(flow: &Flow, trigger: &str, cancel: Option<Cancel>) -> Option<Reg
             .get_or_insert_with(HashMap::new)
             .insert(name, (flow.id.clone(), cancel));
     }
-    Some(Registered(path))
+    Some(Registered {
+        path,
+        state: Mutex::new(RegisteredState {
+            running,
+            last_write: None,
+        }),
+    })
 }
 
 /// A run that started before its flow was first saved carries no id.
@@ -328,7 +370,7 @@ mod tests {
             return; // no runtime directory here
         };
         let step = || {
-            let text = std::fs::read_to_string(&registered.0).unwrap();
+            let text = std::fs::read_to_string(&registered.path).unwrap();
             serde_json::from_str::<Running>(&text).unwrap().step
         };
         assert_eq!(step(), None);
@@ -336,7 +378,12 @@ mod tests {
             path: vec![2, 0, 1],
         });
         assert_eq!(step(), Some(vec![2, 0, 1]));
-        let path = registered.0.clone();
+        // Immediate tight-loop events within 250 ms do not rewrite the disk file.
+        registered.event(&RunEvent::Started {
+            path: vec![2, 0, 2],
+        });
+        assert_eq!(step(), Some(vec![2, 0, 1]));
+        let path = registered.path.clone();
         drop(registered);
         assert!(!path.exists());
     }

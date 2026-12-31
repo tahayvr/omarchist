@@ -7,7 +7,9 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use base64::Engine;
@@ -728,19 +730,73 @@ pub struct Catalog {
     pub notice: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    dev: u64,
+    ino: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    len: u64,
+}
+
+impl FileStamp {
+    fn of(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        Some(Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            mtime: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+            len: meta.len(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CacheKey {
+    dir: PathBuf,
+    index: FileStamp,
+    installs: Option<FileStamp>,
+    catalog_url: String,
+    keys: Vec<String>,
+}
+
+static VERIFIED_CACHE: Mutex<Option<(CacheKey, Catalog)>> = Mutex::new(None);
+
 fn read_cache(dir: &Path, keys: &[String]) -> Option<Catalog> {
-    let bytes = fs::read(dir.join("index.json")).ok()?;
-    // Checked again: the cache is a file anyone on the machine could edit.
+    let index_path = dir.join("index.json");
+    let installs_path = dir.join("installs.json");
+    let key = CacheKey {
+        dir: dir.to_path_buf(),
+        index: FileStamp::of(&index_path)?,
+        installs: FileStamp::of(&installs_path),
+        catalog_url: base_url(),
+        keys: keys.to_vec(),
+    };
+    if let Ok(guard) = VERIFIED_CACHE.lock()
+        && let Some((cached_key, cached)) = guard.as_ref()
+        && *cached_key == key
+    {
+        return Some(cached.clone());
+    }
+
+    let bytes = fs::read(&index_path).ok()?;
+    // Checked when the file on disk is new or changed: the cache is a file
+    // anyone on the machine could edit.
     let index = verified_index(&bytes, keys).ok()?;
-    let installs = fs::read(dir.join("installs.json"))
+    let installs = fs::read(&installs_path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
-    Some(Catalog {
+    let catalog = Catalog {
         index,
         installs,
         notice: None,
-    })
+    };
+    if let Ok(mut guard) = VERIFIED_CACHE.lock() {
+        *guard = Some((key, catalog.clone()));
+    }
+    Some(catalog)
 }
 
 /// Whether the kept copy is missing or older than a day: time to look

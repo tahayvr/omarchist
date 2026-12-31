@@ -92,7 +92,18 @@ pub fn trigger_chips(
 pub type LastRun = (i64, RunResult);
 
 /// "5 min ago" behind a mark for how the run ended.
-pub fn last_run(ix: usize, (started, result): LastRun, cx: &App) -> impl IntoElement {
+pub fn last_run(ix: usize, last: LastRun, cx: &App) -> impl IntoElement {
+    last_run_at(ix, last, chrono::Local::now().timestamp(), cx)
+}
+
+/// [`last_run`] using a pre-fetched timestamp so a grid of cards queries the
+/// wall clock once per render pass rather than once per card.
+pub fn last_run_at(
+    ix: usize,
+    (started, result): LastRun,
+    now_ts: i64,
+    cx: &App,
+) -> impl IntoElement {
     let theme = cx.theme();
     let (icon, color) = match result {
         RunResult::Finished => ("icons/circle-check.svg", theme.success),
@@ -113,7 +124,7 @@ pub fn last_run(ix: usize, (started, result): LastRun, cx: &App) -> impl IntoEle
                 .size_3()
                 .text_color(color),
         )
-        .child(history::ago(started, chrono::Local::now().timestamp()))
+        .child(history::ago(started, now_ts))
 }
 
 /// "Running", in the Flows colour, while the flow runs anywhere.

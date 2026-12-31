@@ -8,7 +8,6 @@ use gpui::*;
 use gpui_component::{
     ActiveTheme, Icon, Sizable,
     button::{Button, ButtonVariants},
-    h_flex,
     input::{InputEvent, InputState},
     v_flex,
 };
@@ -20,9 +19,8 @@ use crate::ui::app_view::ActivePage;
 use crate::ui::dialogs::confirm_dialog::{ConfirmDialog, open_confirm_dialog};
 use crate::ui::flows_page::flow_card::{TemplateCard, template_card};
 use crate::ui::flows_page::step_summary::SummaryContext;
-use crate::ui::focus;
 use crate::ui::menu::app_menu;
-use crate::ui::text::selectable;
+use crate::ui::text::{folds, selectable};
 use crate::ui::toolbar;
 
 const KEY_CONTEXT: &str = "FlowTemplatesPage";
@@ -36,6 +34,35 @@ pub mod templates_nav {
 }
 use templates_nav::*;
 
+struct PreparedSearch {
+    name_lower: String,
+    name_folded: String,
+    desc_lower: String,
+}
+
+impl PreparedSearch {
+    fn of(template: &Template) -> Self {
+        Self {
+            name_lower: template.flow.name.to_lowercase(),
+            name_folded: folds(&template.flow.name),
+            desc_lower: template.flow.description.to_lowercase(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum TemplateRow {
+    Heading {
+        label: &'static str,
+        first: bool,
+    },
+    Cards {
+        group: &'static str,
+        /// `(template_ix, group_ix)` pairs for this row.
+        items: Vec<(usize, usize)>,
+    },
+}
+
 pub struct TemplatesView {
     pub focus_handle: FocusHandle,
     search: Entity<InputState>,
@@ -45,7 +72,15 @@ pub struct TemplatesView {
     /// summarizing steps searches the installed apps, so it is done once
     /// when the templates load, not on every frame.
     cards: Vec<TemplateCard>,
+    prepared: Vec<PreparedSearch>,
+    /// Filtered `(user_indices, built_in_indices)` into `templates`.
+    filtered_user: Vec<usize>,
+    filtered_built_in: Vec<usize>,
     loaded: bool,
+    columns: usize,
+    list: ListState,
+    rows: Vec<TemplateRow>,
+    rows_key: (usize, Vec<usize>, Vec<usize>),
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -57,6 +92,7 @@ impl TemplatesView {
             cx.subscribe(&search, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.query = input.read(cx).value().to_string();
+                    this.apply_filter();
                     cx.notify();
                 }
             }),
@@ -67,7 +103,14 @@ impl TemplatesView {
             query: String::new(),
             templates: Vec::new(),
             cards: Vec::new(),
+            prepared: Vec::new(),
+            filtered_user: Vec::new(),
+            filtered_built_in: Vec::new(),
             loaded: false,
+            columns: 3,
+            list: ListState::new(0, ListAlignment::Top, px(600.)),
+            rows: Vec::new(),
+            rows_key: (0, Vec::new(), Vec::new()),
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         };
@@ -96,14 +139,18 @@ impl TemplatesView {
                         .iter()
                         .map(|template| TemplateCard::new(&template.flow, &summaries))
                         .collect();
-                    (templates, cards)
+                    let prepared = templates.iter().map(PreparedSearch::of).collect();
+                    (templates, cards, prepared)
                 })
                 .await;
             this.update(cx, |this, cx| {
-                let (templates, cards) = loaded;
+                let (templates, cards, prepared) = loaded;
                 this.templates = templates;
                 this.cards = cards;
+                this.prepared = prepared;
                 this.loaded = true;
+                this.rows_key = (0, Vec::new(), Vec::new());
+                this.apply_filter();
                 cx.notify();
             })
             .ok();
@@ -132,14 +179,29 @@ impl TemplatesView {
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.query.clear();
+        self.apply_filter();
         cx.notify();
     }
 
-    fn matches(&self, template: &Template) -> bool {
+    fn apply_filter(&mut self) {
         let query = self.query.trim().to_lowercase();
-        query.is_empty()
-            || template.flow.name.to_lowercase().contains(&query)
-            || template.flow.description.to_lowercase().contains(&query)
+        let folded = folds(&query);
+        self.filtered_user.clear();
+        self.filtered_built_in.clear();
+        for (ix, (template, prep)) in self.templates.iter().zip(&self.prepared).enumerate() {
+            let matches = query.is_empty()
+                || prep.name_lower.contains(&query)
+                || prep.desc_lower.contains(&query)
+                || (!folded.is_empty() && prep.name_folded.contains(&folded));
+            if !matches {
+                continue;
+            }
+            if template.is_built_in() {
+                self.filtered_built_in.push(ix);
+            } else {
+                self.filtered_user.push(ix);
+            }
+        }
     }
 
     fn confirm_delete(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -165,6 +227,9 @@ impl TemplatesView {
                             if let Some(ix) = this.templates.iter().position(|t| t.key == key) {
                                 this.templates.remove(ix);
                                 this.cards.remove(ix);
+                                this.prepared.remove(ix);
+                                this.rows_key = (0, Vec::new(), Vec::new());
+                                this.apply_filter();
                             }
                         }
                         Err(e) => {
@@ -182,85 +247,142 @@ impl TemplatesView {
         );
     }
 
-    fn render_cards(
-        &self,
-        group: &'static str,
-        templates: &[(&Template, &TemplateCard)],
-        columns: usize,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        // Rows of equal cells, the last one padded, so a section with one
-        // or two templates keeps the same card width as a full one.
+    fn sync_rows(&mut self, columns: usize) {
         let columns = columns.max(1);
-        let mut cards: Vec<AnyElement> = templates
-            .iter()
-            .enumerate()
-            .map(|(ix, (template, card))| {
-                let key = template.key.clone();
-                let card = template_card((group, ix), card, cx)
-                    .min_w_0()
-                    .on_click(cx.listener(move |this, _, _, cx| this.use_template(&key, cx)));
-                // Each cell, padding included, takes an equal share; a card
-                // sized by its own text would widen a short row.
-                let cell = div().relative().flex_1().min_w_0().flex();
-                if template.is_built_in() {
-                    return cell.child(card).into_any_element();
-                }
-                let (delete_key, action_key) = (template.key.clone(), template.key.clone());
-                cell.key_context(USER_TEMPLATE_CONTEXT)
-                    .on_action(cx.listener(move |this, _: &DeleteTemplate, window, cx| {
-                        this.confirm_delete(&action_key, window, cx)
-                    }))
-                    .child(card)
-                    .child(
-                        div().absolute().top_2().right_2().child(
-                            Button::new(("template-delete", ix))
-                                .ghost()
-                                .xsmall()
-                                .tab_stop(false)
-                                .icon(Icon::new(Icon::empty()).path("icons/trash.svg"))
-                                .tooltip_with_action(
-                                    "Delete template",
-                                    &DeleteTemplate,
-                                    Some(USER_TEMPLATE_CONTEXT),
-                                )
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.confirm_delete(&delete_key, window, cx);
-                                })),
-                        ),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-        while !cards.len().is_multiple_of(columns) {
-            cards.push(div().flex_1().min_w_0().into_any_element());
+        self.columns = columns;
+        let key = (
+            columns,
+            self.filtered_user.clone(),
+            self.filtered_built_in.clone(),
+        );
+        if self.rows_key == key {
+            return;
         }
-        let mut rows = Vec::new();
-        let mut cards = cards.into_iter();
-        loop {
-            let row: Vec<AnyElement> = cards.by_ref().take(columns).collect();
-            if row.is_empty() {
-                break;
+        self.rows.clear();
+        if !self.filtered_user.is_empty() {
+            self.rows.push(TemplateRow::Heading {
+                label: "YOURS",
+                first: true,
+            });
+            let pairs: Vec<(usize, usize)> = self
+                .filtered_user
+                .iter()
+                .enumerate()
+                .map(|(group_ix, &template_ix)| (template_ix, group_ix))
+                .collect();
+            for chunk in pairs.chunks(columns) {
+                self.rows.push(TemplateRow::Cards {
+                    group: "user-template",
+                    items: chunk.to_vec(),
+                });
             }
-            rows.push(h_flex().gap_4().items_stretch().children(row));
         }
-        v_flex().gap_4().children(rows)
+        if !self.filtered_built_in.is_empty() {
+            self.rows.push(TemplateRow::Heading {
+                label: "BUILT IN",
+                first: self.filtered_user.is_empty(),
+            });
+            let pairs: Vec<(usize, usize)> = self
+                .filtered_built_in
+                .iter()
+                .enumerate()
+                .map(|(group_ix, &template_ix)| (template_ix, group_ix))
+                .collect();
+            for chunk in pairs.chunks(columns) {
+                self.rows.push(TemplateRow::Cards {
+                    group: "built-in-template",
+                    items: chunk.to_vec(),
+                });
+            }
+        }
+        self.list.reset(self.rows.len());
+        self.rows_key = key;
     }
 
-    fn render_group(
+    fn render_template_cell(
         &self,
-        label: &'static str,
         group: &'static str,
-        templates: &[(&Template, &TemplateCard)],
-        columns: usize,
+        group_ix: usize,
+        template: &Template,
+        card: &TemplateCard,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        v_flex()
-            .gap_3()
-            .child(heading::section(label, cx))
-            .child(self.render_cards(group, templates, columns, cx))
+    ) -> AnyElement {
+        let key = template.key.clone();
+        let card = template_card((group, group_ix), card, cx)
+            .min_w_0()
+            .on_click(cx.listener(move |this, _, _, cx| this.use_template(&key, cx)));
+        let cell = div().relative().flex_1().min_w_0().flex();
+        if template.is_built_in() {
+            return cell.child(card).into_any_element();
+        }
+        let (delete_key, action_key) = (template.key.clone(), template.key.clone());
+        cell.key_context(USER_TEMPLATE_CONTEXT)
+            .on_action(cx.listener(move |this, _: &DeleteTemplate, window, cx| {
+                this.confirm_delete(&action_key, window, cx)
+            }))
+            .child(card)
+            .child(
+                div().absolute().top_2().right_2().child(
+                    Button::new(("template-delete", group_ix))
+                        .ghost()
+                        .xsmall()
+                        .tab_stop(false)
+                        .icon(Icon::new(Icon::empty()).path("icons/trash.svg"))
+                        .tooltip_with_action(
+                            "Delete template",
+                            &DeleteTemplate,
+                            Some(USER_TEMPLATE_CONTEXT),
+                        )
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.confirm_delete(&delete_key, window, cx);
+                        })),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn render_list_row(
+        &mut self,
+        row_ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(row) = self.rows.get(row_ix).cloned() else {
+            return div().into_any_element();
+        };
+        let last = row_ix + 1 == self.rows.len();
+        match row {
+            TemplateRow::Heading { label, first } => div()
+                .pb_3()
+                .when(!first, |this| this.pt_4())
+                .child(heading::section(label, cx))
+                .into_any_element(),
+            TemplateRow::Cards { group, items } => {
+                let columns = self.columns.max(1);
+                let mut cells: Vec<AnyElement> = items
+                    .into_iter()
+                    .filter_map(|(template_ix, group_ix)| {
+                        let template = self.templates.get(template_ix)?;
+                        let card = self.cards.get(template_ix)?;
+                        Some(self.render_template_cell(group, group_ix, template, card, cx))
+                    })
+                    .collect();
+                while cells.len() < columns {
+                    cells.push(div().flex_1().min_w_0().into_any_element());
+                }
+                div()
+                    .flex()
+                    .flex_row()
+                    .w_full()
+                    .gap_4()
+                    .pb_4()
+                    .when(last, |this| this.pb_8())
+                    .children(cells)
+                    .into_any_element()
+            }
+        }
     }
 }
 
@@ -279,15 +401,9 @@ impl Render for TemplatesView {
         } else {
             3
         };
-        let shown = |built_in: bool| -> Vec<(&Template, &TemplateCard)> {
-            self.templates
-                .iter()
-                .zip(&self.cards)
-                .filter(|(t, _)| t.is_built_in() == built_in && self.matches(t))
-                .collect()
-        };
-        let (user, built_in) = (shown(false), shown(true));
-        let nothing = self.loaded && user.is_empty() && built_in.is_empty();
+        self.sync_rows(columns);
+        let has_templates = !self.filtered_user.is_empty() || !self.filtered_built_in.is_empty();
+        let nothing = self.loaded && !has_templates;
 
         v_flex()
             .id("templates-page")
@@ -333,9 +449,9 @@ impl Render for TemplatesView {
                             .id("templates-scroll")
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .pb_8()
+                            .when(!self.loaded || nothing, |this| {
+                                this.overflow_y_scroll().track_scroll(&self.scroll).pb_8()
+                            })
                             .when(!self.loaded, |this| {
                                 this.child(
                                     div().text_sm().text_color(muted).child(selectable(
@@ -359,30 +475,13 @@ impl Render for TemplatesView {
                             })
                             .when(self.loaded && !nothing, |this| {
                                 this.child(
-                                    focus::scroll_area(&self.scroll).child(
-                                        v_flex()
-                                            .gap_8()
-                                            // The user's own come first: they are
-                                            // the ones made for this machine.
-                                            .when(!user.is_empty(), |this| {
-                                                this.child(self.render_group(
-                                                    "YOURS",
-                                                    "user-template",
-                                                    &user,
-                                                    columns,
-                                                    cx,
-                                                ))
-                                            })
-                                            .when(!built_in.is_empty(), |this| {
-                                                this.child(self.render_group(
-                                                    "BUILT IN",
-                                                    "built-in-template",
-                                                    &built_in,
-                                                    columns,
-                                                    cx,
-                                                ))
-                                            }),
-                                    ),
+                                    list(
+                                        self.list.clone(),
+                                        cx.processor(|this, row_ix, window, cx| {
+                                            this.render_list_row(row_ix, window, cx)
+                                        }),
+                                    )
+                                    .size_full(),
                                 )
                             }),
                     ),

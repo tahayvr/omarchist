@@ -2,8 +2,11 @@
 //! however they were started, with how each ended and a button to run it
 //! again; on the right the automations that are on and what each is doing,
 //! with the switch for the service that starts them.
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::Duration;
 
+use ::notify::{EventKind as NotifyEventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use chrono::{Datelike, Local, NaiveDateTime, Timelike};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -46,9 +49,12 @@ struct PastRun {
 /// What the card reads off the UI thread.
 struct Loaded {
     flows: crate::error::Result<Vec<Flow>>,
-    /// Every flow's runs, newest first.
+    /// The newest runs across every flow, newest first.
     runs: Vec<PastRun>,
+    /// Latest `(started, result)` per `(flow_id, automation_trigger)`.
+    trigger_runs: HashMap<(String, String), (i64, RunResult)>,
     runs_today: usize,
+    running: Vec<Running>,
     service_on: bool,
     battery: Option<u8>,
     /// Ids of the flows pinned to the Dashboard.
@@ -66,22 +72,36 @@ fn midnight() -> i64 {
 fn load() -> Loaded {
     let flows = load_flows_with_broken().map(|(flows, _)| flows);
     let since = midnight();
-    let mut runs: Vec<PastRun> = flows
-        .iter()
-        .flatten()
-        .flat_map(|flow| {
-            history::load(&flow.id).into_iter().map(|run| PastRun {
-                flow_id: flow.id.clone(),
-                run,
-            })
-        })
-        .collect();
+    let mut runs: Vec<PastRun> = Vec::new();
+    let mut trigger_runs: HashMap<(String, String), (i64, RunResult)> = HashMap::new();
+    let mut runs_today = 0usize;
+    for flow in flows.iter().flatten() {
+        let triggers: Vec<String> = flow
+            .triggers
+            .automations
+            .iter()
+            .filter(|a| a.enabled)
+            .map(|a| a.event.describe())
+            .collect();
+        let (today, recent, by_trigger) =
+            history::summary_for_dashboard_with_triggers(&flow.id, since, ROWS, &triggers);
+        runs_today += today;
+        for (trigger, summary) in by_trigger {
+            trigger_runs.insert((flow.id.clone(), trigger), summary);
+        }
+        runs.extend(recent.into_iter().map(|run| PastRun {
+            flow_id: flow.id.clone(),
+            run,
+        }));
+    }
     runs.sort_by_key(|past| std::cmp::Reverse(past.run.started));
-    let runs_today = runs.iter().filter(|r| r.run.started >= since).count();
+    runs.truncate(ROWS);
     Loaded {
         flows,
         runs,
+        trigger_runs,
         runs_today,
+        running: running::list(),
         service_on: service::is_enabled(),
         battery: power().percent,
         pinned: crate::system::config::config_setup::settings().dashboard_pinned_flows,
@@ -160,9 +180,11 @@ struct Shown {
 
 /// The automations to list: those running first, then those whose last
 /// run failed, then the rest by flow name; at most `ROWS`.
-fn automations(
+#[allow(clippy::too_many_arguments)]
+fn automations_with_triggers(
     flows: &[Flow],
     runs: &[PastRun],
+    trigger_runs: &HashMap<(String, String), (i64, RunResult)>,
     running: &[Running],
     service_on: bool,
     battery: Option<u8>,
@@ -178,10 +200,15 @@ fn automations(
             let live = running
                 .iter()
                 .find(|run| run.id == flow.id && run.trigger == label);
-            let last = runs
-                .iter()
-                .find(|past| past.flow_id == flow.id && past.run.trigger == label);
-            let last_text = last.map(|past| history::ago(past.run.started, now_ts));
+            let last: Option<(i64, RunResult)> = trigger_runs
+                .get(&(flow.id.clone(), label.clone()))
+                .copied()
+                .or_else(|| {
+                    runs.iter()
+                        .find(|past| past.flow_id == flow.id && past.run.trigger == label)
+                        .map(|past| (past.run.started, past.run.result))
+                });
+            let last_text = last.map(|(started, _)| history::ago(started, now_ts));
             // An automation started by an Omarchy hook runs without the
             // service, so the service being off does not pause it.
             let (state, detail) = if !service_on && automation.event.needs_service() {
@@ -198,7 +225,7 @@ fn automations(
                     "Starting".to_string()
                 };
                 (AutoState::Running, detail)
-            } else if last.is_some_and(|past| past.run.result == RunResult::Failed) {
+            } else if last.is_some_and(|(_, result)| result == RunResult::Failed) {
                 (
                     AutoState::Failed,
                     format!("Last run {}", last_text.clone().unwrap_or_default()),
@@ -241,21 +268,97 @@ fn automations(
     (shown, total)
 }
 
+#[cfg(test)]
+fn automations(
+    flows: &[Flow],
+    runs: &[PastRun],
+    running: &[Running],
+    service_on: bool,
+    battery: Option<u8>,
+    now: NaiveDateTime,
+    now_ts: i64,
+) -> (Vec<Shown>, usize) {
+    automations_with_triggers(
+        flows,
+        runs,
+        &HashMap::new(),
+        running,
+        service_on,
+        battery,
+        now,
+        now_ts,
+    )
+}
+
+struct RunsDirWatch {
+    watcher: Option<RecommendedWatcher>,
+    dir: PathBuf,
+    watching_dir: bool,
+}
+
+impl RunsDirWatch {
+    fn start(dir: PathBuf, tx: smol::channel::Sender<()>) -> Self {
+        let target = dir.clone();
+        let watcher =
+            ::notify::recommended_watcher(move |event: ::notify::Result<::notify::Event>| {
+                let Ok(event) = event else { return };
+                if matches!(event.kind, NotifyEventKind::Access(_)) {
+                    return;
+                }
+                if event
+                    .paths
+                    .iter()
+                    .any(|p| p.starts_with(&target) || target.starts_with(p))
+                {
+                    let _ = tx.try_send(());
+                }
+            })
+            .map_err(|e| log::warn!("Could not watch active flow runs directory: {e}"))
+            .ok();
+        let mut watch = Self {
+            watcher,
+            dir,
+            watching_dir: false,
+        };
+        watch.rearm();
+        watch
+    }
+
+    fn rearm(&mut self) {
+        let Some(watcher) = self.watcher.as_mut() else {
+            return;
+        };
+        if self.dir.is_dir() {
+            if !self.watching_dir {
+                self.watching_dir = watcher
+                    .watch(&self.dir, RecursiveMode::NonRecursive)
+                    .is_ok();
+            }
+        } else {
+            self.watching_dir = false;
+            if let Some(ancestor) = self.dir.ancestors().skip(1).find(|a| a.is_dir()) {
+                let _ = watcher.watch(ancestor, RecursiveMode::NonRecursive);
+            }
+        }
+    }
+}
+
 pub struct FlowsCard {
     flows: Vec<Flow>,
     load_error: Option<String>,
     loaded: bool,
     runs: Vec<PastRun>,
+    trigger_runs: HashMap<(String, String), (i64, RunResult)>,
     runs_today: usize,
     service_on: bool,
     service_pending: bool,
     battery: Option<u8>,
-    /// Every flow running anywhere, read from the run registry every second.
+    /// Every flow running anywhere, updated via inotify on the run registry.
     running: Vec<Running>,
     /// The Dashboard is the page on screen; the registry is read meanwhile.
     pub(crate) shown: bool,
-    /// The flow this card started, until its run ends.
-    starting: Option<String>,
+    /// Ids of flows started from this card whose runs have not yet ended.
+    starting: HashSet<String>,
     /// Ids of the pinned flows, in the order they were pinned.
     pinned: Vec<String>,
     /// The pinned flows, the runs and the automations: one tab stop each.
@@ -277,13 +380,14 @@ impl FlowsCard {
             load_error: None,
             loaded: false,
             runs: Vec::new(),
+            trigger_runs: HashMap::new(),
             runs_today: 0,
             service_on: false,
             service_pending: false,
             battery: None,
             running: Vec::new(),
             shown: true,
-            starting: None,
+            starting: HashSet::new(),
             pinned: Vec::new(),
             pinned_list: RowList::new(cx),
             runs_list: RowList::new(cx),
@@ -308,7 +412,9 @@ impl FlowsCard {
                     Err(e) => this.load_error = Some(e.to_string()),
                 }
                 this.runs = loaded.runs;
+                this.trigger_runs = loaded.trigger_runs;
                 this.runs_today = loaded.runs_today;
+                this.running = loaded.running;
                 if !this.service_pending {
                     this.service_on = loaded.service_on;
                 }
@@ -323,21 +429,46 @@ impl FlowsCard {
         .detach();
     }
 
-    /// Follows the run registry: a run that starts shows its step, and one
-    /// that ends brings its row. Started from `main.rs` through
+    /// Follows the run registry via inotify (`RecommendedWatcher`, with a
+    /// clean fallback if inotify cannot be set up or the folder does not
+    /// exist yet): a run that starts shows its step, and one that ends
+    /// brings its row. Started from `main.rs` through
     /// `MainWindowView::watch_runs`, so a headless test window has no loop
     /// that never ends.
     pub fn watch_runs(&self, cx: &mut Context<Self>) {
+        let Some(runs_dir) = running::runs_dir() else {
+            return;
+        };
         cx.spawn(async move |this, cx| {
+            let (tx, rx) = smol::channel::bounded::<()>(1);
+            let mut watch = RunsDirWatch::start(runs_dir, tx);
+            let has_watcher = watch.watcher.is_some();
+            let mut first = true;
             loop {
-                // Only while the Dashboard is on screen (`set_shown`).
+                if !first {
+                    if has_watcher {
+                        if rx.recv().await.is_err() {
+                            break;
+                        }
+                        watch.rearm();
+                        // Coalesce atomic `.tmp` + `rename` bursts.
+                        cx.background_executor()
+                            .timer(Duration::from_millis(60))
+                            .await;
+                        while rx.try_recv().is_ok() {}
+                        watch.rearm();
+                    } else {
+                        cx.background_executor().timer(Duration::from_secs(2)).await;
+                    }
+                }
+                first = false;
+
                 let Ok(wanted) = this.update(cx, |this, cx| {
                     this.shown && crate::ui::visibility::window_shown(cx)
                 }) else {
                     break;
                 };
                 if !wanted {
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
                     continue;
                 }
                 let now = cx.background_spawn(async { running::list() }).await;
@@ -360,14 +491,13 @@ impl FlowsCard {
                 if !alive {
                     break;
                 }
-                cx.background_executor().timer(Duration::from_secs(1)).await;
             }
         })
         .detach();
     }
 
     fn is_running(&self, id: &str) -> bool {
-        self.starting.as_deref() == Some(id) || self.running.iter().any(|run| run.id == id)
+        self.starting.contains(id) || self.running.iter().any(|run| run.id == id)
     }
 
     fn run(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -375,20 +505,25 @@ impl FlowsCard {
             notify::warning(window, "This flow no longer exists", cx);
             return;
         };
-        if self.is_running(&flow.id) || self.starting.is_some() {
-            notify::warning(window, "A flow is already running", cx);
+        if self.is_running(&flow.id) {
+            notify::warning(
+                window,
+                format!("'{}' is already running", title_case(&flow.name)),
+                cx,
+            );
             return;
         }
         if flow.enabled_steps() == 0 {
             notify::warning(window, "This flow has no steps to run", cx);
             return;
         }
-        self.starting = Some(flow.id.clone());
+        let flow_id = flow.id.clone();
+        self.starting.insert(flow_id.clone());
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let outcome = run_in_thread(flow.clone()).await;
             this.update_in(cx, |this, window, cx| {
-                this.starting = None;
+                this.starting.remove(&flow_id);
                 match outcome {
                     Ok(outcome) => {
                         notify::result(window, outcome.is_ok(), outcome.summary(&flow), cx)
@@ -468,9 +603,10 @@ impl FlowsCard {
     fn list_automations(&mut self) {
         let now = Local::now();
         self.listed_minute = now.timestamp().div_euclid(60);
-        self.listed = automations(
+        self.listed = automations_with_triggers(
             &self.flows,
             &self.runs,
+            &self.trigger_runs,
             &self.running,
             self.service_on,
             self.battery,
@@ -696,6 +832,7 @@ impl FlowsCard {
         ix: usize,
         past: &PastRun,
         ringed: bool,
+        now_ts: i64,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -717,8 +854,8 @@ impl FlowsCard {
         };
         let flow = self.flow(&past.flow_id);
         let name = flow.map_or(past.flow_id.clone(), |flow| title_case(&flow.name));
-        let busy = self.starting.is_some() || self.is_running(&past.flow_id);
-        let ago = history::ago(past.run.started, Local::now().timestamp());
+        let busy = self.is_running(&past.flow_id);
+        let ago = history::ago(past.run.started, now_ts);
         let (history_id, history_name) = (past.flow_id.clone(), name.clone());
         let run_id = past.flow_id.clone();
         h_flex()
@@ -748,11 +885,7 @@ impl FlowsCard {
                     .tab_stop(false)
                     .small()
                     .icon(Icon::new(Icon::empty()).path("icons/play.svg"))
-                    .tooltip(if busy {
-                        "A flow is running"
-                    } else {
-                        "Run again"
-                    })
+                    .tooltip(if busy { "Already running" } else { "Run again" })
                     .disabled(busy || flow.is_none())
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -920,6 +1053,7 @@ impl FlowsCard {
                 cx,
             ));
         }
+        let now_ts = Local::now().timestamp();
         let len = live.len() + past.len();
         let mut rows: Vec<AnyElement> = Vec::new();
         for (ix, run) in live.iter().enumerate() {
@@ -928,7 +1062,7 @@ impl FlowsCard {
         }
         for (ix, run) in past.iter().enumerate() {
             let ringed = self.runs_list.ringed(live.len() + ix, len, window);
-            rows.push(self.render_past(ix, run, ringed, cx));
+            rows.push(self.render_past(ix, run, ringed, now_ts, cx));
         }
         if len > 0 {
             column = column.child(card::list(

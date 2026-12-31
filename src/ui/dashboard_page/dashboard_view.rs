@@ -164,7 +164,13 @@ impl DashboardView {
     /// Tells the page whether it is the one on screen.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.shown = shown;
-        self.flows.update(cx, |card, _| card.shown = shown);
+        self.flows.update(cx, |card, cx| {
+            let became_shown = !card.shown && shown;
+            card.shown = shown;
+            if became_shown {
+                card.refresh(cx);
+            }
+        });
     }
 
     /// Starts the cards' polls; see `MainWindowView::watch_runs`. The Flows
@@ -204,7 +210,7 @@ impl DashboardView {
     /// quick settings, the battery and memory), as the poll does.
     pub fn poll(&mut self, cx: &mut Context<Self>) {
         self.look.update(cx, |card, cx| card.poll(cx));
-        self.quick.update(cx, |card, cx| card.refresh(cx));
+        self.quick.update(cx, |card, cx| card.poll(cx));
         self.system.update(cx, |card, cx| card.poll(cx));
     }
 
