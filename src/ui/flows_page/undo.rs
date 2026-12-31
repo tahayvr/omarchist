@@ -10,6 +10,7 @@ const LIMIT: usize = 100;
 /// The undoable part of a flow at one moment.
 #[derive(Debug, Clone, PartialEq)]
 struct Snapshot {
+    description: String,
     steps: Vec<Step>,
     icon: String,
     on_error: OnError,
@@ -23,6 +24,7 @@ struct Snapshot {
 impl Snapshot {
     fn of(flow: &Flow) -> Self {
         Self {
+            description: flow.description.clone(),
             steps: flow.steps.clone(),
             icon: flow.icon.clone(),
             on_error: flow.on_error,
@@ -34,7 +36,8 @@ impl Snapshot {
 
     /// Whether `flow` still holds this, without copying it to find out.
     fn matches(&self, flow: &Flow) -> bool {
-        self.steps == flow.steps
+        self.description == flow.description
+            && self.steps == flow.steps
             && self.icon == flow.icon
             && self.on_error == flow.on_error
             && self.input == flow.input
@@ -43,6 +46,7 @@ impl Snapshot {
     }
 
     fn apply(self, flow: &mut Flow) {
+        flow.description = self.description;
         flow.steps = self.steps;
         flow.icon = self.icon;
         flow.on_error = self.on_error;
@@ -194,5 +198,22 @@ mod tests {
         assert!(stack.undo(&mut flow));
         assert_eq!((flow.id.as_str(), flow.name.as_str()), ("saved", "Renamed"));
         assert!(!stack.can_undo());
+    }
+
+    #[test]
+    fn description_changes_undo_and_redo() {
+        let mut flow = Flow::new("f".into(), "F".into());
+        let mut stack = UndoStack::new(&flow);
+        flow.description = "First description".into();
+        stack.track(&flow);
+        flow.description = "Second description".into();
+        stack.track(&flow);
+
+        assert!(stack.undo(&mut flow));
+        assert_eq!(flow.description, "First description");
+        assert!(stack.undo(&mut flow));
+        assert!(flow.description.is_empty());
+        assert!(stack.redo(&mut flow));
+        assert_eq!(flow.description, "First description");
     }
 }

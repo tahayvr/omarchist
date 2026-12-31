@@ -116,6 +116,12 @@ fn read_flow(path: &PathBuf) -> Result<Flow> {
     Ok(flow)
 }
 
+/// Whether a flow file (`<id>.toml` or `<id>.flow.toml`) exists on disk,
+/// without reading or parsing its contents.
+pub fn flow_exists(id: &str) -> bool {
+    flow_path(id).is_ok_and(|p| p.is_file()) || shared_path(id).is_ok_and(|p| p.is_file())
+}
+
 /// The flow saved as `<id>.toml`, or a shared file copied in as
 /// `<id>.flow.toml` (the page lists both, so both must open).
 pub fn load_flow(id: &str) -> Result<Flow> {

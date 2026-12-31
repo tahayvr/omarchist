@@ -256,7 +256,7 @@ fn history_path(id: &str) -> Result<PathBuf> {
 /// Adds a run to the flow's history, dropping the oldest beyond [`KEEP`].
 pub fn record(id: &str, run: &Run) -> Result<()> {
     log_run(id, run);
-    if id.is_empty() || super::store::load_flow(id).is_err() {
+    if id.is_empty() || !super::store::flow_exists(id) {
         // A flow that was never saved, or was deleted while it ran, has
         // nowhere to keep a history.
         return Ok(());
@@ -312,6 +312,100 @@ fn newest_run(text: &str) -> Option<Run> {
         .rev()
         .filter(|line| !line.trim().is_empty())
         .find_map(|line| serde_json::from_str(line).ok())
+}
+
+fn today_midnight() -> i64 {
+    use chrono::Local;
+    Local::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .and_then(|time| time.and_local_timezone(Local).earliest())
+        .map_or(0, |time| time.timestamp())
+}
+
+/// Returns `(runs_today, recent_runs)` for the Dashboard without deserializing
+/// full step lists of older runs beyond `limit`.
+pub fn summary_for_dashboard(id: &str, limit: usize) -> (usize, Vec<Run>) {
+    let (today, runs, _) = summary_for_dashboard_with_triggers(id, today_midnight(), limit, &[]);
+    (today, runs)
+}
+
+/// Parses at most the newest `limit` full [`Run`] structs from `<id>.jsonl`
+/// while scanning older lines with a zero-step header struct only as far back
+/// as needed to count runs since `since` and locate the latest run of each
+/// automation trigger in `triggers`.
+pub fn summary_for_dashboard_with_triggers(
+    id: &str,
+    since: i64,
+    limit: usize,
+    triggers: &[String],
+) -> (usize, Vec<Run>, HashMap<String, (i64, RunResult)>) {
+    let Ok(path) = history_path(id) else {
+        return (0, Vec::new(), HashMap::new());
+    };
+    let Ok(text) = fs::read_to_string(path) else {
+        return (0, Vec::new(), HashMap::new());
+    };
+    summary_from_jsonl(&text, since, limit, triggers)
+}
+
+fn summary_from_jsonl(
+    text: &str,
+    since: i64,
+    limit: usize,
+    triggers: &[String],
+) -> (usize, Vec<Run>, HashMap<String, (i64, RunResult)>) {
+    #[derive(Deserialize)]
+    struct LightRun {
+        started: i64,
+        trigger: String,
+        result: RunResult,
+    }
+
+    let mut today = 0usize;
+    let mut recent = Vec::with_capacity(limit.min(KEEP));
+    let mut last_by_trigger: HashMap<String, (i64, RunResult)> = HashMap::new();
+    let mut seen_runs = 0usize;
+
+    for line in text.lines().rev().filter(|l| !l.trim().is_empty()) {
+        if seen_runs >= KEEP {
+            break;
+        }
+        if recent.len() < limit {
+            let Ok(run) = serde_json::from_str::<Run>(line) else {
+                continue;
+            };
+            seen_runs += 1;
+            if run.started >= since {
+                today += 1;
+            }
+            if triggers.iter().any(|t| t == &run.trigger)
+                && !last_by_trigger.contains_key(&run.trigger)
+            {
+                last_by_trigger.insert(run.trigger.clone(), (run.started, run.result));
+            }
+            recent.push(run);
+        } else {
+            let need_triggers = last_by_trigger.len() < triggers.len();
+            let Ok(light) = serde_json::from_str::<LightRun>(line) else {
+                continue;
+            };
+            seen_runs += 1;
+            if light.started >= since {
+                today += 1;
+            }
+            if need_triggers
+                && triggers.iter().any(|t| t == &light.trigger)
+                && !last_by_trigger.contains_key(&light.trigger)
+            {
+                last_by_trigger.insert(light.trigger, (light.started, light.result));
+            }
+            if light.started < since && last_by_trigger.len() >= triggers.len() {
+                break;
+            }
+        }
+    }
+    (today, recent, last_by_trigger)
 }
 
 /// Forgets the flow's runs.
@@ -522,5 +616,41 @@ mod tests {
             .filter_map(|l| serde_json::from_str(l).ok())
             .collect();
         assert_eq!(parsed, vec![run.clone(), run]);
+    }
+
+    #[test]
+    fn dashboard_summary_counts_today_and_caps_deserialized_runs() {
+        let make = |started: i64, trigger: &str, result: RunResult| {
+            serde_json::to_string(&Run {
+                started,
+                ms: 100,
+                trigger: trigger.into(),
+                result,
+                summary: "ok".into(),
+                steps: vec![StepRun {
+                    number: 1,
+                    depth: 0,
+                    title: "step".into(),
+                    result: StepResult::Done,
+                    detail: "out".into(),
+                    ms: 10,
+                }],
+            })
+            .unwrap()
+        };
+        let text = [
+            make(100, "At 09:00", RunResult::Failed),
+            make(500, "Editor", RunResult::Finished),
+            make(600, "Bar", RunResult::Finished),
+            make(700, "Keybind", RunResult::Finished),
+        ]
+        .join("\n");
+        let triggers = vec!["At 09:00".to_string()];
+        let (today, recent, by_trigger) = summary_from_jsonl(&text, 450, 2, &triggers);
+        assert_eq!(today, 3);
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].started, 700);
+        assert_eq!(recent[1].started, 600);
+        assert_eq!(by_trigger.get("At 09:00"), Some(&(100, RunResult::Failed)));
     }
 }

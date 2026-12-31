@@ -299,6 +299,7 @@ pub fn startup_hook(flow: &Flow) -> String {
 /// an older Omarchist wrote a bare `omarchist` that is not on the
 /// compositor's PATH. Run at startup, off the UI thread.
 pub fn refresh_all(flows: &[Flow]) -> Result<()> {
+    let mut touched_desktop = false;
     for flow in flows {
         if flow.triggers.launcher {
             let entry = desktop_entry_path(&flow.id)?;
@@ -311,6 +312,7 @@ pub fn refresh_all(flows: &[Flow]) -> Result<()> {
             let wanted = desktop_entry(flow, &icon);
             if fs::read_to_string(&entry).ok().as_deref() != Some(wanted.as_str()) {
                 write(&entry, &wanted, "launcher entry")?;
+                touched_desktop = true;
             }
         }
         if flow.triggers.startup {
@@ -326,6 +328,9 @@ pub fn refresh_all(flows: &[Flow]) -> Result<()> {
             sync_file_script(flow)?;
         }
         sync_hook_scripts(flow)?;
+    }
+    if touched_desktop {
+        crate::system::apps::invalidate_apps_cache();
     }
     remove_orphan_hook_scripts(&super::store::existing_ids());
     Ok(())
@@ -409,9 +414,14 @@ pub fn sync_triggers(flow: &Flow) -> Result<()> {
             None => "omarchist".to_string(),
         };
         write(&entry, &desktop_entry(flow, &icon), "launcher entry")?;
+        crate::system::apps::invalidate_apps_cache();
     } else {
+        let had_entry = entry.exists();
         remove(&entry, "launcher entry")?;
         remove(&icon_file, "flow icon")?;
+        if had_entry {
+            crate::system::apps::invalidate_apps_cache();
+        }
     }
 
     let hook = startup_hook_path(&flow.id)?;
@@ -446,7 +456,12 @@ pub fn check_triggers(flow: &Flow) -> Result<()> {
 }
 
 pub fn remove_triggers(id: &str) -> Result<()> {
-    remove(&desktop_entry_path(id)?, "launcher entry")?;
+    let entry = desktop_entry_path(id)?;
+    let had_entry = entry.exists();
+    remove(&entry, "launcher entry")?;
+    if had_entry {
+        crate::system::apps::invalidate_apps_cache();
+    }
     remove(&icon_file_path(id)?, "flow icon")?;
     remove(&startup_hook_path(id)?, "startup hook")?;
     for script in file_scripts_of(id) {

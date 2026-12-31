@@ -24,7 +24,8 @@ Panel {
     // A glyph to show instead of the logo; empty keeps the logo.
     readonly property string icon: root.setting("icon", "")
     readonly property string pluginDir: Quickshell.env("HOME") + "/.config/omarchy/plugins/tahayvr.omarchist"
-    readonly property string flowsDir: Quickshell.env("HOME") + "/.config/omarchist/flows"
+    readonly property string configDir: Quickshell.env("HOME") + "/.config/omarchist"
+    readonly property string flowsDir: root.configDir + "/flows"
     // Every `omarchist flow run` keeps a file here for as long as it runs.
     readonly property string runsDir: Quickshell.env("XDG_RUNTIME_DIR") + "/omarchist/runs"
     // The binary Omarchist was started from; `omarchist` until the file loads.
@@ -36,13 +37,15 @@ Panel {
 
     // "2.0.0" from `omarchist --version`.
     property string version: ""
-    // [{ id, name, icon, glyph, steps, running }] from `omarchist flow list --json`
+    // [{ id, name, icon, glyph, steps, running, pinned }] from `omarchist flow list --json`
     property var flows: []
     readonly property var runningFlows: root.flows.filter(function (flow) { return flow.running === true })
     readonly property string barTooltip: root.runningFlows.length === 0 ? "Omarchist"
         : root.runningFlows.length === 1 ? "Omarchist · " + root.titleCase(root.runningFlows[0].name) + " is running"
         : "Omarchist · " + root.runningFlows.length + " flows are running"
+    readonly property int viewColumns: 4
     readonly property var views: [
+        { label: "Dashboard", view: "dashboard", glyph: "\u{f056e}", font: "" },
         { label: "Themes", view: "themes", glyph: "\u{f03d8}", font: "" },
         { label: "Configuration", view: "config", glyph: "\u{f0493}", font: "" },
         { label: "Keybinds", view: "keybinds", glyph: "\u{f030c}", font: "" },
@@ -78,6 +81,8 @@ Panel {
 
     function refresh() {
         if (!listProc.running) listProc.running = true
+    }
+    function refreshVersion() {
         if (!versionProc.running) versionProc.running = true
     }
     // `--trigger` names the bar in the flow's run history.
@@ -98,7 +103,15 @@ Panel {
         if (!root.cursorActive) { root.cursorActive = true; return }
         if (root.section === "views") {
             if (dx !== 0) root.viewIndex = Math.max(0, Math.min(root.views.length - 1, root.viewIndex + dx))
-            if (dy > 0 && root.flows.length > 0) { root.section = "flows"; root.flowIndex = 0 }
+            if (dy !== 0) {
+                var nextView = root.viewIndex + dy * root.viewColumns
+                if (nextView >= 0 && nextView < root.views.length) {
+                    root.viewIndex = nextView
+                } else if (dy > 0 && root.flows.length > 0) {
+                    root.section = "flows"
+                    root.flowIndex = 0
+                }
+            }
         } else {
             var next = root.flowIndex + dy
             if (next < 0) root.section = "views"
@@ -158,10 +171,22 @@ Panel {
         printErrors: false
         onLoaded: {
             var line = text().trim()
-            if (line !== "") root.command = line
+            var changed = line !== "" && line !== root.command
+            if (changed) root.command = line
+            if (changed || root.version === "") root.refreshVersion()
             root.refresh()
         }
         onFileChanged: reload()
+    }
+
+    // Fallback when running before a `command` file has been written.
+    Timer {
+        running: true
+        interval: 100
+        onTriggered: {
+            if (root.version === "") root.refreshVersion()
+            if (root.flows.length === 0) root.refresh()
+        }
     }
 
     Process {
@@ -172,7 +197,12 @@ Panel {
             onStreamFinished: {
                 try {
                     var parsed = JSON.parse(text)
-                    root.flows = Array.isArray(parsed) ? parsed : []
+                    var list = Array.isArray(parsed) ? parsed.slice() : []
+                    // Pinned flows sit at the top, keeping alphabetical order within each group.
+                    list.sort(function (a, b) {
+                        return (a.pinned === true ? 0 : 1) - (b.pinned === true ? 0 : 1)
+                    })
+                    root.flows = list
                 } catch (e) {
                     root.flows = []
                 }
@@ -194,13 +224,17 @@ Panel {
         }
     }
 
-    // Flows saved or removed in Omarchist show up without reopening.
+    // Flows saved or removed (or pinned in settings.json) show up without reopening.
     Process {
         running: true
         command: ["bash", "-c",
-                  "mkdir -p \"$0\"; exec inotifywait -m -q -e close_write,create,delete,move --format %f \"$0\"",
-                  root.flowsDir]
-        stdout: SplitParser { onRead: function (_) { debounce.restart() } }
+                  "mkdir -p \"$0\" \"$1\"; exec inotifywait -m -q -e close_write,create,delete,move --format %f \"$0\" \"$1\"",
+                  root.flowsDir, root.configDir]
+        stdout: SplitParser {
+            onRead: function (name) {
+                if (name === "settings.json" || name.endsWith(".toml")) debounce.restart()
+            }
+        }
     }
     // A flow that starts or ends, whatever started it, shows up at once.
     Process {
@@ -208,9 +242,13 @@ Panel {
         command: ["bash", "-c",
                   "mkdir -p \"$0\"; exec inotifywait -m -q -e create,delete,move --format %f \"$0\"",
                   root.runsDir]
-        stdout: SplitParser { onRead: function (_) { debounce.restart() } }
+        stdout: SplitParser {
+            onRead: function (name) {
+                if (!name.endsWith(".tmp")) debounce.restart()
+            }
+        }
     }
-    Timer { id: debounce; interval: 200; onTriggered: root.refresh() }
+    Timer { id: debounce; interval: 250; onTriggered: root.refresh() }
 
     // The app icon, one tone: its rectangles on the 256 px canvas of
     // `assets/logo/omarchist.png`, scaled to the button's optical canvas
@@ -295,11 +333,12 @@ Panel {
                     spacing: Style.space(14)
 
                     // ---------- Open a page ----------
-                    Row {
-                        id: viewRow
+                    Grid {
+                        id: viewGrid
                         width: parent.width
+                        columns: root.viewColumns
                         spacing: Style.space(6)
-                        readonly property real cellWidth: (width - spacing * (root.views.length - 1)) / root.views.length
+                        readonly property real cellWidth: (width - spacing * (columns - 1)) / columns
 
                         Repeater {
                             model: root.views
@@ -311,8 +350,8 @@ Panel {
                                 readonly property bool hasFocus: root.cursorActive && root.section === "views"
                                                                  && root.viewIndex === index
 
-                                width: viewRow.cellWidth
-                                height: Style.space(44)
+                                width: viewGrid.cellWidth
+                                height: Style.space(40)
                                 bordered: true
                                 hasCursor: hasFocus
                                 foreground: root.fg
@@ -412,14 +451,35 @@ Panel {
                                         anchors.verticalCenter: parent.verticalCenter
                                         spacing: Style.space(1)
 
-                                        Text {
+                                        Item {
                                             width: parent.width
-                                            textFormat: Text.PlainText
-                                            text: root.titleCase(row.modelData.name)
-                                            color: root.fg
-                                            font.family: root.face
-                                            font.pixelSize: Style.font.body
-                                            elide: Text.ElideRight
+                                            height: flowName.implicitHeight
+
+                                            Text {
+                                                id: flowName
+                                                anchors.left: parent.left
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                width: Math.min(implicitWidth, parent.width - (pinMark.visible ? pinMark.implicitWidth + Style.space(5) : 0))
+                                                textFormat: Text.PlainText
+                                                text: root.titleCase(row.modelData.name)
+                                                color: root.fg
+                                                font.family: root.face
+                                                font.pixelSize: Style.font.body
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Text {
+                                                id: pinMark
+                                                visible: row.modelData.pinned === true
+                                                anchors.left: flowName.right
+                                                anchors.leftMargin: Style.space(5)
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                textFormat: Text.PlainText
+                                                text: "\u{f0403}"
+                                                color: root.dim
+                                                font.family: root.face
+                                                font.pixelSize: Style.font.caption
+                                            }
                                         }
 
                                         Text {

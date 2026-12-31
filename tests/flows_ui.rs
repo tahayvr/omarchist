@@ -2494,3 +2494,363 @@ fn a_hook_automation_is_a_script_in_omarchys_hook_folder() {
     store::delete_flow("ui-hooked").unwrap();
     assert!(!script.exists(), "deleting the flow removes its hook");
 }
+
+// MARK: Draft keybinds, wrapping steps, description undo, and live run inspector
+
+#[gpui_kit::test]
+fn a_new_flow_can_assign_a_draft_keybind_before_its_first_save(cx: &mut TestAppContext) {
+    use omarchist::system::flows::store::{delete_flow, load_flow, runs_flow};
+    use omarchist::system::keybinds::store::load_overrides;
+
+    let keybinds_file = common::home().join(".config/omarchist/hyprland/keybinds.json");
+    std::fs::remove_file(&keybinds_file).ok();
+
+    let (handle, _view) = open(cx, ActivePage::FlowNew(None));
+    settle(cx, handle);
+    with(cx, handle, |window, cx| {
+        window.input("Draft bind flow", cx);
+        window.press("enter", cx);
+    });
+    settle(cx, handle);
+
+    // Assign a keybind while the flow has never been saved.
+    with(cx, handle, |window, cx| {
+        assert!(window.find("flow-keybind-assign").visible());
+        window.click("flow-keybind-assign", cx);
+    });
+    settle(cx, handle);
+
+    with(cx, handle, |window, cx| {
+        assert!(window.find("keybind-dialog").visible());
+        // First two tab stops are the recorder container and its Record button;
+        // the third is the plain text chord input.
+        window.press("tab", cx);
+        window.press("tab", cx);
+        window.render_frame(cx);
+        window.input("SUPER + CTRL + ALT + F11", cx);
+    });
+    settle(cx, handle);
+    with(cx, handle, |window, cx| {
+        window.click("kb-dialog-save", cx);
+    });
+    settle(cx, handle);
+
+    // Still unsaved on disk, yet the chosen chord is shown with Change / Remove.
+    assert!(load_flow("draft-bind-flow").is_err());
+    with(cx, handle, |window, cx| {
+        assert!(!window.has_active_dialog(cx));
+        assert!(window.find("flow-keybind-change").visible());
+        assert!(window.find("flow-keybind-remove").visible());
+        window.click("flow-save", cx);
+    });
+    settle(cx, handle);
+
+    assert!(load_flow("draft-bind-flow").is_ok());
+    let overrides = load_overrides().expect("overrides written on save");
+    assert!(
+        overrides.overrides.iter().any(|o| {
+            o.bind().is_some_and(|b| {
+                b.keys.contains("F11") && runs_flow(&b.dispatcher, "draft-bind-flow")
+            })
+        }),
+        "draft keybind committed automatically on first save: {:?}",
+        overrides.overrides
+    );
+
+    delete_flow("draft-bind-flow").ok();
+    std::fs::remove_file(&keybinds_file).ok();
+}
+
+#[gpui_kit::test]
+fn description_edits_undo_and_steps_wrap_in_if_or_repeat(cx: &mut TestAppContext) {
+    use omarchist::ui::flows_page::flow_edit_view::{WrapStepInIf, WrapStepInRepeat};
+
+    write_flow(
+        "ui-wrap-undo",
+        "format = 2\nid = \"ui-wrap-undo\"\nname = \"UI wrap undo\"\n\n[[step]]\ntype = \"wait\"\nms = 250\n",
+    );
+    let (handle, view) = open(cx, ActivePage::FlowEdit("ui-wrap-undo".into()));
+    settle(cx, handle);
+
+    // Edit description and blur onto the step list so it commits once to UndoStack.
+    with(cx, handle, |window, cx| {
+        window.click("flow-description", cx);
+        window.input("A helpful flow description", cx);
+        window.click(("flow-step", 1usize), cx);
+    });
+    settle(cx, handle);
+    assert_eq!(
+        edited_flow(cx, &view).description,
+        "A helpful flow description"
+    );
+
+    // Wrap step 1 in a Repeat block (times: 3), then wrap the inner step in an If block.
+    with(cx, handle, |window, cx| {
+        window.dispatch_action(Box::new(WrapStepInRepeat(vec![0])), cx);
+    });
+    settle(cx, handle);
+    {
+        let flow = edited_flow(cx, &view);
+        assert!(matches!(
+            &flow.steps[0].kind,
+            StepKind::Repeat { times: 3, steps } if steps.len() == 1
+        ));
+    }
+
+    with(cx, handle, |window, cx| {
+        window.dispatch_action(Box::new(WrapStepInIf(vec![0, 0, 0])), cx);
+    });
+    settle(cx, handle);
+    {
+        let flow = edited_flow(cx, &view);
+        assert!(
+            flow.validate_content().is_ok(),
+            "{:?}",
+            flow.validate_content()
+        );
+        let StepKind::Repeat { steps, .. } = &flow.steps[0].kind else {
+            panic!("outer step is Repeat");
+        };
+        assert!(matches!(
+            &steps[0].kind,
+            StepKind::If { then, .. } if then.len() == 1
+        ));
+    }
+
+    // Undo unwraps If, then unwraps Repeat, then reverts Description, and Redo restores it.
+    with(cx, handle, |window, cx| {
+        window.press("ctrl-z", cx);
+        window.press("ctrl-z", cx);
+    });
+    settle(cx, handle);
+    assert_eq!(
+        edited_flow(cx, &view).steps[0].kind,
+        StepKind::Wait { ms: 250 }
+    );
+
+    with(cx, handle, |window, cx| window.press("ctrl-z", cx));
+    settle(cx, handle);
+    assert_eq!(edited_flow(cx, &view).description, "");
+    with(cx, handle, |window, _| {
+        assert_eq!(window.find("flow-description").value(), Some(""));
+    });
+
+    with(cx, handle, |window, cx| window.press("ctrl-y", cx));
+    settle(cx, handle);
+    assert_eq!(
+        edited_flow(cx, &view).description,
+        "A helpful flow description"
+    );
+    with(cx, handle, |window, _| {
+        assert_eq!(
+            window.find("flow-description").value(),
+            Some("A helpful flow description")
+        );
+    });
+    std::fs::remove_file(common::home().join(".config/omarchist/flows/ui-wrap-undo.toml")).ok();
+}
+
+#[gpui_kit::test]
+fn the_run_inspector_shows_multiline_outputs_and_captured_variables(cx: &mut TestAppContext) {
+    write_flow(
+        "ui-inspector",
+        r#"
+format = 2
+id = "ui-inspector"
+name = "UI inspector"
+
+[[step]]
+type = "exec"
+command = "printf 'alpha\nbeta\ngamma\n'"
+wait = true
+output = "lines"
+"#,
+    );
+    let (handle, _view) = open(cx, ActivePage::FlowEdit("ui-inspector".into()));
+    settle(cx, handle);
+
+    with(cx, handle, |window, cx| window.click("flow-run", cx));
+    wait_real(cx, handle, Duration::from_secs(10), |window, _| {
+        window.try_find("flow-run").is_some()
+            && window.try_find(("step-inspect-output", 1usize)).is_some()
+    });
+
+    with(cx, handle, |window, cx| {
+        assert!(window.find("flow-run-status-bar").visible());
+        assert!(window.find("flow-inspect-output").visible());
+        window.click(("step-inspect-output", 1usize), cx);
+    });
+    settle(cx, handle);
+
+    with(cx, handle, |window, cx| {
+        assert!(window.find("run-inspector-dialog").visible());
+        assert!(window.find(("inspector-step-body", 0usize)).visible());
+        window.click("inspector-tab-variables", cx);
+    });
+    settle(cx, handle);
+
+    with(cx, handle, |window, cx| {
+        assert!(window.find(("inspector-var-row", 0usize)).visible());
+        window.click("run-inspector-close", cx);
+    });
+    settle(cx, handle);
+    with(cx, handle, |window, cx| {
+        assert!(!window.has_active_dialog(cx));
+    });
+    std::fs::remove_file(common::home().join(".config/omarchist/flows/ui-inspector.toml")).ok();
+}
+
+#[test]
+fn backend_engine_safety_speed_and_bar_widget_contracts() {
+    use std::time::Instant;
+
+    use omarchist::system::bar_widget;
+    use omarchist::system::flows::automations::{Automation, Event, Needs};
+    use omarchist::system::flows::history::{self, Run, RunResult};
+    use omarchist::system::flows::runner::{Cancel, RunEvent, Runner};
+    use omarchist::system::flows::running;
+    use omarchist::system::flows::store;
+    use omarchist::system::flows::vars::{MAX_VALUE_BYTES, Vars};
+    use omarchist::system::flows::{FORMAT, Flow, Step, StepKind, parse_flow};
+
+    let _home = common::home();
+
+    // 1. Single-pass parse_flow checks format before unknown keys, and parses valid files cleanly.
+    let future_err = parse_flow("format = 99\nname = \"Future\"\nnovelty = true\n")
+        .unwrap_err()
+        .to_string();
+    assert!(future_err.contains("newer Omarchist"), "{future_err}");
+    let parsed = parse_flow("format = 1\nname = \"Single pass\"\n").unwrap();
+    assert_eq!(parsed.format, FORMAT);
+
+    // 2. ShellContext handles `#` comments and `case ... esac` inside `$(...)`.
+    let mut vars = Vars::new();
+    vars.set("x", "it's \"safe\" $(false)");
+    for cmd in [
+        "# don't flip quote\nprintf %s {{x}}",
+        "true # don't flip\nprintf %s '{{x}}'",
+        "a=m; printf %s \"$(case $a in m) printf %s '{{x}}' ;; esac)\"",
+    ] {
+        let (rewritten, env) = vars.shell(cmd).unwrap();
+        let out = std::process::Command::new("sh")
+            .args(["-c", &rewritten])
+            .envs(env)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "it's \"safe\" $(false)",
+            "{cmd} -> {rewritten}"
+        );
+    }
+
+    // 3. Detached launch fast poll (30ms): missing program still fails immediately,
+    // while 4 long-lived detached launches finish in ~120ms instead of 4 * 300ms = 1200ms.
+    let mut bad_detached = Flow::new("bad-detached".into(), "Bad detached".into());
+    bad_detached.on_error = omarchist::system::flows::OnError::Continue;
+    bad_detached.steps = vec![Step::new(StepKind::Exec {
+        command: "omarchist-definitely-not-a-real-binary".into(),
+        wait: false,
+    })];
+    let mut caught_missing = false;
+    for _ in 0..3 {
+        let outcome = Runner::new(true).run(&bad_detached, &mut |_| {});
+        if outcome.failures.len() == 1 && outcome.failures[0].1.contains("not found") {
+            caught_missing = true;
+            break;
+        }
+    }
+    assert!(caught_missing);
+
+    let mut multi_detached = Flow::new("detached-speed".into(), "Detached speed".into());
+    multi_detached.steps = (0..4)
+        .map(|_| {
+            Step::new(StepKind::Exec {
+                command: "sleep 2".into(),
+                wait: false,
+            })
+        })
+        .collect();
+    let t0 = Instant::now();
+    let multi_outcome = Runner::new(true).run(&multi_detached, &mut |_| {});
+    assert!(multi_outcome.is_ok());
+    assert!(t0.elapsed() < Duration::from_millis(800));
+
+    // 4. Bounded waited pipe reads (> 256 KB stdout + stderr) and Cancel SIGTERM/SIGKILL safety.
+    let mut noisy = Flow::new("noisy".into(), "Noisy".into());
+    noisy.steps = vec![
+        Step::new(StepKind::Exec {
+            command: "head -c 250000 /dev/zero | tr '\\0' 'x'; head -c 150000 /dev/zero | tr '\\0' 'y' >&2".into(),
+            wait: true,
+        })
+        .saving("blob"),
+    ];
+    let mut captured_vars = std::collections::BTreeMap::new();
+    let noisy_out =
+        Runner::new(true).run_with_vars(&noisy, &mut |_| {}, &mut |snap| captured_vars = snap);
+    assert!(noisy_out.is_ok());
+    assert_eq!(
+        captured_vars.get("blob").map(String::len),
+        Some(MAX_VALUE_BYTES)
+    );
+
+    let mut cancellable = Flow::new("cancel-me".into(), "Cancel me".into());
+    cancellable.steps = vec![Step::new(StepKind::Exec {
+        command: "sleep 10; true".into(),
+        wait: true,
+    })];
+    let cancel = Cancel::new();
+    let stopper = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(80));
+        stopper.cancel();
+    });
+    let cancel_out = Runner::new(true)
+        .cancellable(cancel)
+        .run(&cancellable, &mut |_| {});
+    assert!(!cancel_out.is_ok());
+
+    // 5. store::flow_exists + history::summary_for_dashboard + running throttle + catalog::cached.
+    write_flow("hist-fast", "name = \"Hist fast\"\n");
+    assert!(store::flow_exists("hist-fast"));
+    assert!(!store::flow_exists("does-not-exist"));
+    history::clear("hist-fast").unwrap();
+    let now = chrono::Local::now().timestamp();
+    for offset in [30, 20, 10] {
+        history::record(
+            "hist-fast",
+            &Run {
+                started: now - offset,
+                ms: 50,
+                trigger: "Editor".into(),
+                result: RunResult::Finished,
+                summary: "ok".into(),
+                steps: Vec::new(),
+            },
+        )
+        .unwrap();
+    }
+    let (today, recent) = history::summary_for_dashboard("hist-fast", 2);
+    assert_eq!(today, 3);
+    assert_eq!(recent.len(), 2);
+    store::delete_flow("hist-fast").ok();
+
+    if let Some(reg) = running::register_in_app(&multi_detached, "Test", Cancel::new()) {
+        reg.event(&RunEvent::Started { path: vec![0] });
+        reg.event(&RunEvent::Started { path: vec![1] });
+    }
+
+    common::catalog();
+    let c1 = omarchist::system::flows::catalog::cached().expect("cached catalog");
+    let c2 = omarchist::system::flows::catalog::cached().expect("in-memory cached catalog");
+    assert_eq!(c1, c2);
+
+    // 6. Needs::has_polls & Bar widget embedded version.
+    let mut time_only = Flow::new("time-only".into(), "Time only".into());
+    time_only.triggers.automations = vec![Automation::new(Event::Time {
+        at: "09:00".into(),
+        days: Vec::new(),
+    })];
+    assert!(!Needs::of(&[time_only]).has_polls());
+    assert_eq!(bar_widget::embedded_version().unwrap(), "1.7.0");
+}

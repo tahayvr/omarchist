@@ -164,6 +164,15 @@ impl Vars {
         self.values.get(&normalize(name)).cloned()
     }
 
+    /// Every variable currently populated in this run (saved outputs,
+    /// `{{input}}`, and any built-ins read so far), sorted by name.
+    pub fn snapshot(&self) -> std::collections::BTreeMap<String, String> {
+        self.values
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
     /// Forgets `name`, or puts back the value [`peek`](Self::peek) gave.
     pub fn restore(&mut self, name: &str, value: Option<String>) {
         match value {
@@ -220,6 +229,7 @@ impl Vars {
             let before = &command[last..r.start];
             context.read(before);
             let quote = context.quote();
+            context.note_reference();
             out.push_str(before);
             let value = self.get(&r.name)?;
             let var = match env.iter().position(|(_, v)| *v == value) {
@@ -304,33 +314,140 @@ enum Frame {
     Arithmetic,
 }
 
+/// Where inside a `case ... in ... esac` block a shell frame currently is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaseState {
+    /// Just saw `case`; waiting for the subject word to finish.
+    AfterCase,
+    /// Saw the subject word; waiting for the `in` keyword.
+    ExpectIn,
+    /// Expecting a case pattern (closed by `)`), or `esac` if empty/finished.
+    Pattern,
+    /// Inside the command list of a case arm (until `;;`, `;&`, `;;&`, or `esac`).
+    InBody,
+}
+
+#[derive(Debug, Clone)]
+struct FrameState {
+    kind: Frame,
+    quote: Quote,
+    in_comment: bool,
+    at_word_start: bool,
+    /// Unquoted characters accumulated for the current word token, or `None`
+    /// if the current word contained quotes/expansions (and so cannot be a
+    /// shell reserved word like `case`, `in`, or `esac`).
+    word: Option<String>,
+    word_active: bool,
+    paren_depth: usize,
+    case_stack: Vec<CaseState>,
+}
+
+impl FrameState {
+    fn new(kind: Frame) -> Self {
+        Self {
+            kind,
+            quote: Quote::None,
+            in_comment: false,
+            at_word_start: true,
+            word: Some(String::new()),
+            word_active: false,
+            paren_depth: 0,
+            case_stack: Vec::new(),
+        }
+    }
+
+    fn note_non_keyword_piece(&mut self) {
+        self.at_word_start = false;
+        self.word_active = true;
+        self.word = None;
+    }
+
+    fn push_unquoted_char(&mut self, c: char) {
+        self.at_word_start = false;
+        self.word_active = true;
+        if let Some(word) = &mut self.word {
+            word.push(c);
+        }
+    }
+
+    fn finish_word(&mut self) {
+        if self.word_active {
+            let keyword = self.word.take();
+            self.word = Some(String::new());
+            self.word_active = false;
+            match self.case_stack.last_mut() {
+                Some(state @ CaseState::AfterCase) => {
+                    *state = CaseState::ExpectIn;
+                }
+                Some(state @ CaseState::ExpectIn) => {
+                    if keyword.as_deref() == Some("in") {
+                        *state = CaseState::Pattern;
+                    }
+                }
+                Some(CaseState::Pattern) => {
+                    if keyword.as_deref() == Some("esac") {
+                        self.case_stack.pop();
+                    } else if keyword.as_deref() == Some("case") {
+                        self.case_stack.push(CaseState::AfterCase);
+                    }
+                }
+                Some(CaseState::InBody) => {
+                    if keyword.as_deref() == Some("esac") {
+                        self.case_stack.pop();
+                    } else if keyword.as_deref() == Some("case") {
+                        self.case_stack.push(CaseState::AfterCase);
+                    }
+                }
+                None => {
+                    if keyword.as_deref() == Some("case") {
+                        self.case_stack.push(CaseState::AfterCase);
+                    }
+                }
+            }
+        } else {
+            self.word = Some(String::new());
+        }
+        self.at_word_start = true;
+    }
+}
+
 /// Where in a command the reader is: a stack of the substitutions opened
 /// so far, each with its own quoting state, as `sh` reads it.
 #[derive(Debug, Clone)]
 struct ShellContext {
-    frames: Vec<(Frame, Quote)>,
+    frames: Vec<FrameState>,
 }
 
 impl ShellContext {
     fn new() -> Self {
         Self {
-            frames: vec![(Frame::Top, Quote::None)],
+            frames: vec![FrameState::new(Frame::Top)],
         }
     }
 
     fn quote(&self) -> Quote {
-        self.frames.last().map_or(Quote::None, |frame| frame.1)
+        self.frames.last().map_or(Quote::None, |frame| frame.quote)
     }
 
     fn set_quote(&mut self, quote: Quote) {
         if let Some(frame) = self.frames.last_mut() {
-            frame.1 = quote;
+            frame.quote = quote;
+        }
+    }
+
+    fn note_reference(&mut self) {
+        if let Some(frame) = self.frames.last_mut()
+            && !frame.in_comment
+        {
+            frame.note_non_keyword_piece();
         }
     }
 
     /// Whether the reader is inside `$(( ))` or `(( ))`, however deep.
     fn in_arithmetic(&self) -> bool {
-        self.frames.iter().any(|frame| frame.0 == Frame::Arithmetic)
+        self.frames
+            .iter()
+            .any(|frame| frame.kind == Frame::Arithmetic)
     }
 
     /// Reads `text`. Backslashes escape outside single quotes, as in `sh`.
@@ -340,11 +457,22 @@ impl ShellContext {
         while i < chars.len() {
             let c = chars[i];
             let next = chars.get(i + 1).copied();
-            let (frame, quote) = self
+            let (kind, quote, in_comment, at_word_start) = self
                 .frames
                 .last()
-                .copied()
-                .unwrap_or((Frame::Top, Quote::None));
+                .map_or((Frame::Top, Quote::None, false, true), |f| {
+                    (f.kind, f.quote, f.in_comment, f.at_word_start)
+                });
+            if in_comment {
+                if c == '\n'
+                    && let Some(top) = self.frames.last_mut()
+                {
+                    top.in_comment = false;
+                    top.finish_word();
+                }
+                i += 1;
+                continue;
+            }
             if quote == Quote::Single {
                 if c == '\'' {
                     self.set_quote(Quote::None);
@@ -354,54 +482,147 @@ impl ShellContext {
             }
             match c {
                 '\\' => {
+                    if quote == Quote::None
+                        && next != Some('\n')
+                        && let Some(top) = self.frames.last_mut()
+                    {
+                        top.note_non_keyword_piece();
+                    }
                     i += 2;
                     continue;
                 }
-                '\'' if quote == Quote::None => self.set_quote(Quote::Single),
-                '"' => self.set_quote(if quote == Quote::Double {
-                    Quote::None
-                } else {
-                    Quote::Double
-                }),
+                '#' if quote == Quote::None && at_word_start => {
+                    if let Some(top) = self.frames.last_mut() {
+                        top.in_comment = true;
+                    }
+                    i += 1;
+                    continue;
+                }
+                '\'' if quote == Quote::None => {
+                    if let Some(top) = self.frames.last_mut() {
+                        top.note_non_keyword_piece();
+                    }
+                    self.set_quote(Quote::Single);
+                }
+                '"' => {
+                    if quote == Quote::None {
+                        if let Some(top) = self.frames.last_mut() {
+                            top.note_non_keyword_piece();
+                        }
+                        self.set_quote(Quote::Double);
+                    } else {
+                        self.set_quote(Quote::None);
+                    }
+                }
                 '$' if next == Some('(') => {
+                    if let Some(top) = self.frames.last_mut()
+                        && quote == Quote::None
+                    {
+                        top.note_non_keyword_piece();
+                    }
                     if chars.get(i + 2) == Some(&'(') {
-                        self.frames.push((Frame::Arithmetic, Quote::None));
+                        self.frames.push(FrameState::new(Frame::Arithmetic));
                         i += 3;
                     } else {
-                        self.frames.push((Frame::Substitution, Quote::None));
+                        self.frames.push(FrameState::new(Frame::Substitution));
                         i += 2;
                     }
                     continue;
                 }
-                '(' if next == Some('(') && quote == Quote::None => {
-                    self.frames.push((Frame::Arithmetic, Quote::None));
-                    i += 2;
-                    continue;
-                }
-                '`' => {
-                    if frame == Frame::Backtick {
-                        self.frames.pop();
-                    } else {
-                        self.frames.push((Frame::Backtick, Quote::None));
+                '(' if quote == Quote::None => {
+                    if let Some(top) = self.frames.last_mut() {
+                        top.finish_word();
                     }
-                }
-                ')' if quote == Quote::None => match frame {
-                    Frame::Arithmetic if next == Some(')') => {
-                        self.frames.pop();
+                    if next == Some('(') {
+                        self.frames.push(FrameState::new(Frame::Arithmetic));
                         i += 2;
                         continue;
                     }
-                    Frame::Substitution => {
-                        self.frames.pop();
+                    if let Some(top) = self.frames.last_mut()
+                        && top.case_stack.last() != Some(&CaseState::Pattern)
+                    {
+                        top.paren_depth += 1;
                     }
-                    _ => {}
-                },
+                }
+                '`' => {
+                    if kind == Frame::Backtick {
+                        self.frames.pop();
+                    } else {
+                        if let Some(top) = self.frames.last_mut()
+                            && quote == Quote::None
+                        {
+                            top.note_non_keyword_piece();
+                        }
+                        self.frames.push(FrameState::new(Frame::Backtick));
+                    }
+                }
+                ')' if quote == Quote::None => {
+                    if let Some(top) = self.frames.last_mut() {
+                        top.finish_word();
+                    }
+                    match kind {
+                        Frame::Arithmetic if next == Some(')') => {
+                            self.frames.pop();
+                            i += 2;
+                            continue;
+                        }
+                        _ => {
+                            let mut handled_inner = false;
+                            if let Some(top) = self.frames.last_mut() {
+                                if top.case_stack.last() == Some(&CaseState::Pattern) {
+                                    if let Some(state) = top.case_stack.last_mut() {
+                                        *state = CaseState::InBody;
+                                    }
+                                    handled_inner = true;
+                                } else if top.paren_depth > 0 {
+                                    top.paren_depth -= 1;
+                                    handled_inner = true;
+                                }
+                            }
+                            if !handled_inner && kind == Frame::Substitution {
+                                self.frames.pop();
+                            }
+                        }
+                    }
+                }
+                ';' if quote == Quote::None => {
+                    if let Some(top) = self.frames.last_mut() {
+                        top.finish_word();
+                        if matches!(next, Some(';' | '&')) {
+                            if top.case_stack.last() == Some(&CaseState::InBody)
+                                && let Some(state) = top.case_stack.last_mut()
+                            {
+                                *state = CaseState::Pattern;
+                            }
+                            if next == Some(';') && chars.get(i + 2) == Some(&'&') {
+                                i += 3;
+                                continue;
+                            }
+                            i += 2;
+                            continue;
+                        }
+                    }
+                }
+                ' ' | '\t' | '\n' | '\r' | '&' | '|' if quote == Quote::None => {
+                    if let Some(top) = self.frames.last_mut() {
+                        top.finish_word();
+                    }
+                }
+                _ if quote == Quote::None => {
+                    if let Some(top) = self.frames.last_mut() {
+                        if c == '$' {
+                            top.note_non_keyword_piece();
+                        } else {
+                            top.push_unquoted_char(c);
+                        }
+                    }
+                }
                 _ => {}
             }
             i += 1;
         }
         if self.frames.is_empty() {
-            self.frames.push((Frame::Top, Quote::None));
+            self.frames.push(FrameState::new(Frame::Top));
         }
     }
 }
@@ -662,5 +883,45 @@ mod tests {
         assert!(crate::system::keybinds::overrides::is_dsp_call(&expr));
         // Outside a string, a reference is refused rather than spliced in.
         assert!(vars.lua("hl.dsp.focus({ workspace = {{ws}} })").is_err());
+    }
+
+    #[test]
+    fn shell_comments_never_open_quotes() {
+        let mut vars = Vars::with_reader(reader);
+        let value = reader("clipboard");
+        for command in [
+            "# don't break\nprintf %s {{clipboard}}",
+            "true # it's a comment\nprintf %s {{clipboard}}",
+            "true;# don't break\nprintf %s '{{clipboard}}'",
+            "printf %s \"$(# don't break\nprintf %s '{{clipboard}}')\"",
+            // `#` mid-word is not a comment.
+            "printf '%s ' foo#bar '{{clipboard}}'",
+        ] {
+            let (rewritten, env) = vars.shell(command).unwrap();
+            let printed = sh(&rewritten, &env);
+            assert!(
+                printed.contains(&value),
+                "{command} -> {rewritten} printed {printed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn case_patterns_and_subshells_inside_command_substitution_keep_quoting_intact() {
+        let mut vars = Vars::with_reader(reader);
+        let value = reader("clipboard");
+        for command in [
+            "a=x; printf %s \"$(case $a in x) printf %s '{{clipboard}}' ;; esac)\"",
+            "a=y; printf %s \"$(case \"$a\" in (x) echo no ;; y|z) printf %s {{clipboard}} ;; esac)\"",
+            "printf %s \"$( (true); printf %s '{{clipboard}}' )\"",
+            "a=x; printf %s \"$(case $a in x) case $a in x) printf %s '{{clipboard}}';;esac;;esac)\"",
+        ] {
+            let (rewritten, env) = vars.shell(command).unwrap();
+            let printed = sh(&rewritten, &env);
+            assert_eq!(
+                printed, value,
+                "{command} -> {rewritten} printed {printed:?}"
+            );
+        }
     }
 }

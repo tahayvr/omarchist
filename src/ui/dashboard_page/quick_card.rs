@@ -2,6 +2,7 @@
 //! each the same item as on the Configuration page (`config_page::pages`),
 //! read and written through the same `Backing`, so nothing is implemented
 //! twice and a value changed here is the value shown there.
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use gpui::prelude::FluentBuilder;
@@ -15,7 +16,7 @@ use gpui_component::{
 use serde_json::Value;
 
 use crate::system::config::config_setup::settings;
-use crate::system::omarchy_settings::{self, Backing, Choice, Read};
+use crate::system::omarchy_settings::{self, Backing, Choice, Options, Read};
 use crate::ui::app_events::{AppEvent, emit};
 use crate::ui::app_view::ActivePage;
 use crate::ui::config_page::pages::{self, FieldDef, ItemDef, Source};
@@ -106,7 +107,19 @@ pub(crate) fn items_for<S: AsRef<str>>(ids: &[S]) -> Vec<(&'static ItemDef, Back
         .collect()
 }
 
-fn load(items: Vec<(&'static ItemDef, Backing)>) -> Vec<Loaded> {
+/// Whether dropdown options can be cached across 4-second background polls
+/// instead of re-spawning external listing scripts on every tick.
+fn options_cacheable_across_polls(options: &Options) -> bool {
+    matches!(
+        options,
+        Options::Static(_) | Options::Lines(_) | Options::Columns { .. }
+    )
+}
+
+fn load(
+    items: Vec<(&'static ItemDef, Backing)>,
+    cached_choices: &HashMap<&'static str, Vec<Choice>>,
+) -> Vec<Loaded> {
     let shown: Vec<_> = items
         .into_iter()
         .filter(|(item, _)| item.when.is_none_or(omarchy_settings::condition_holds))
@@ -120,7 +133,15 @@ fn load(items: Vec<(&'static ItemDef, Backing)>) -> Vec<Loaded> {
             id: item.id,
             value,
             choices: match &item.field {
-                FieldDef::DynamicDropdown { options } => omarchy_settings::choices(options),
+                FieldDef::DynamicDropdown { options } => {
+                    if options_cacheable_across_polls(options)
+                        && let Some(cached) = cached_choices.get(item.id)
+                    {
+                        cached.clone()
+                    } else {
+                        omarchy_settings::choices(options)
+                    }
+                }
                 _ => Vec::new(),
             },
         })
@@ -129,6 +150,10 @@ fn load(items: Vec<(&'static ItemDef, Backing)>) -> Vec<Loaded> {
 
 pub struct QuickCard {
     rows: Vec<Row>,
+    /// Cached dropdown choices for `Options::Static`, `Options::Lines`, and
+    /// `Options::Columns`, reused across 4-second polls and cleared on
+    /// manual/initial `refresh`.
+    choices_cache: HashMap<&'static str, Vec<Choice>>,
     loaded: bool,
     /// No setting is chosen for the card (read with the rows, not in
     /// `render`, which runs on every frame of the window).
@@ -142,6 +167,7 @@ impl QuickCard {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let mut card = Self {
             rows: Vec::new(),
+            choices_cache: HashMap::new(),
             loaded: false,
             nothing_chosen: false,
             reading: false,
@@ -150,23 +176,42 @@ impl QuickCard {
         card
     }
 
+    /// Manual or initial load: clears cached dropdown option lists and reads
+    /// every setting again.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.choices_cache.clear();
+        self.read_items(cx);
+    }
+
+    /// Periodic 4-second Dashboard tick: re-reads current values while reusing
+    /// cached dropdown option lists so external listing scripts are not spawned.
+    pub fn poll(&mut self, cx: &mut Context<Self>) {
+        self.read_items(cx);
+    }
+
     /// Reads every setting again. A value being written keeps what was
     /// chosen until its own read-back arrives.
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+    fn read_items(&mut self, cx: &mut Context<Self>) {
         if self.reading {
             return;
         }
         self.reading = true;
+        let cached_choices = self.choices_cache.clone();
         cx.spawn(async move |this, cx| {
             let (ids, loaded) = cx
                 .background_spawn(async move {
                     let ids = chosen_ids();
-                    let loaded = load(items_for(&ids));
+                    let loaded = load(items_for(&ids), &cached_choices);
                     (ids, loaded)
                 })
                 .await;
             this.update(cx, |this, cx| {
                 this.reading = false;
+                for entry in &loaded {
+                    if !entry.choices.is_empty() {
+                        this.choices_cache.insert(entry.id, entry.choices.clone());
+                    }
+                }
                 let writing: Vec<(&'static str, Option<Value>)> = this
                     .rows
                     .iter()
@@ -407,5 +452,23 @@ mod tests {
         assert!(items_for(&["no-such-item"]).is_empty());
         // A Hyprland option is not this card's to write.
         assert!(items_for(&["border-size"]).is_empty());
+    }
+
+    #[test]
+    fn script_and_static_dropdown_options_cache_across_polls() {
+        use super::options_cacheable_across_polls;
+        use crate::system::omarchy_settings::Options;
+        assert!(options_cacheable_across_polls(&Options::Static(&[])));
+        assert!(options_cacheable_across_polls(&Options::Lines(&[
+            "omarchy-powerprofiles-list"
+        ])));
+        assert!(options_cacheable_across_polls(&Options::Columns {
+            argv: &["true"],
+            value: 0,
+            label: 0,
+            detail: None,
+            first: &[],
+        }));
+        assert!(!options_cacheable_across_polls(&Options::Installed(&[])));
     }
 }

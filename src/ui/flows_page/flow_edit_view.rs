@@ -1,8 +1,9 @@
 // The flow editor: details and triggers on the left, the ordered steps on
 // the right. The step list is one tab stop with a roving index.
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Duration;
 
 use crate::system::flows::running;
 use crate::ui::app_events::{AppEvent, emit};
@@ -39,10 +40,10 @@ use crate::system::flows::{
     Flow, InputFallback, OnError, Step, StepKind, StepPath, unique_id, vars,
 };
 use crate::system::keybinds::chord::Chord;
-use crate::system::keybinds::overrides::Override;
+use crate::system::keybinds::overrides::{BindSpec, Override};
 use crate::system::keybinds::replay::scan_keybinds;
 use crate::system::keybinds::store::{load_overrides, save_overrides};
-use crate::system::keybinds::{BindStatus, Dispatcher, Keybind, Origin};
+use crate::system::keybinds::{BindOptions, BindStatus, Dispatcher, Keybind, Origin};
 use crate::ui::app_view::ActivePage;
 use crate::ui::editable_title::{Title, TitleState};
 use crate::ui::flows_page::automation_dialog::{
@@ -53,11 +54,12 @@ use crate::ui::flows_page::flow_card::icon_tile;
 use crate::ui::flows_page::history_dialog::open_history_dialog;
 use crate::ui::flows_page::icon_dialog::{IconDialog, IconDialogEvent, open_icon_dialog};
 use crate::ui::flows_page::publish_dialog::open_publish_dialog;
+use crate::ui::flows_page::run_inspector_dialog::{RunTrace, open_run_inspector_dialog};
 use crate::ui::flows_page::share_ui::{export_flow, warning_banner};
 use crate::ui::flows_page::step_dialog::{
     StepDialog, StepDialogEvent, StepDialogMode, open_step_dialog,
 };
-use crate::ui::flows_page::step_list::RowKey;
+use crate::ui::flows_page::step_list::{RowKey, StepCache};
 use crate::ui::flows_page::step_summary::SummaryContext;
 use crate::ui::flows_page::test_step_dialog::{
     TestStepDialog, TestStepEvent, open_test_step_dialog,
@@ -97,7 +99,10 @@ pub mod flow_edit_nav {
             DuplicateStep,
             CollapseStep,
             ExpandStep,
+            WrapInIf,
+            WrapInRepeat,
             ShowHistory,
+            InspectRunOutput,
             TestStep,
             Undo,
             Redo,
@@ -108,6 +113,26 @@ pub mod flow_edit_nav {
     );
 }
 use flow_edit_nav::*;
+
+#[derive(Action, Clone, PartialEq, Eq, Debug)]
+#[action(namespace = flow_edit, no_json)]
+pub struct WrapStepInIf(pub StepPath);
+
+#[derive(Action, Clone, PartialEq, Eq, Debug)]
+#[action(namespace = flow_edit, no_json)]
+pub struct WrapStepInRepeat(pub StepPath);
+
+#[derive(Action, Clone, PartialEq, Eq, Debug)]
+#[action(namespace = flow_edit, no_json)]
+pub struct InspectStepOutput(pub StepPath);
+
+/// Pending keybind assigned to a new unsaved flow before its first save.
+#[derive(Debug, Clone)]
+pub(super) struct DraftKeybind {
+    pub chord: Chord,
+    pub keys: String,
+    pub options: BindOptions,
+}
 
 /// What the editor opens on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,12 +163,13 @@ pub(super) enum StepState {
 /// a run left behind by an earlier press cannot mark the wrong rows.
 enum RunMessage {
     Event(u64, RunEvent),
-    Done(u64, Outcome),
+    Vars(u64, BTreeMap<String, String>),
+    Done(u64, Outcome, bool),
 }
 
 pub struct FlowEditPage {
     pub focus_handle: FocusHandle,
-    /// Everything but the name and description, which live in the inputs.
+    /// Everything except live unblurred text edits in `name` / `description`.
     pub(super) flow: Flow,
     /// What the editor opened with or last saved; the dirty check compares
     /// against it, so a template or an import is not "unsaved" until it is
@@ -151,6 +177,11 @@ pub struct FlowEditPage {
     baseline: Flow,
     /// The user chose to leave without saving; nothing counts as unsaved.
     discarded: bool,
+    /// Last observed dirty flag, so typing in description avoids full-page
+    /// re-renders unless the dirty state actually flips.
+    was_dirty: bool,
+    /// Pending debounced commit of description edits into `UndoStack`.
+    desc_commit_task: Option<Task<()>>,
     /// The changes that can be taken back.
     undo: UndoStack,
     name: Entity<InputState>,
@@ -165,6 +196,9 @@ pub struct FlowEditPage {
     pub(super) selected: Option<RowKey>,
     /// Where that line was drawn, for scrolling it into view.
     pub(super) selected_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Memoized step rows, summaries, scopes, and `{{input}}` usage so 60 FPS
+    /// spinner frames during a run do zero AST walks.
+    pub(super) step_cache: StepCache,
     /// How each step of the last run ended, by its path.
     pub(super) step_states: HashMap<StepPath, StepState>,
     /// The round a loop step is on in the current run, and of how many.
@@ -172,6 +206,9 @@ pub struct FlowEditPage {
     /// Blocks whose steps are hidden, by the block's `uid`.
     pub(super) collapsed: HashSet<u64>,
     pub(super) running: bool,
+    /// Full multi-line step outputs, timings, and captured `{{variables}}`
+    /// from the editor's current or most recent run.
+    pub(super) run_trace: Entity<RunTrace>,
     /// The step being run alone, when the run is a test of one step.
     testing: Option<StepPath>,
     /// What each variable last held: saved by a run in this editor or
@@ -187,6 +224,9 @@ pub struct FlowEditPage {
     binds: Rc<Vec<Keybind>>,
     /// The chord that runs this flow, and whether Omarchist owns that bind.
     chord: Option<(Chord, bool)>,
+    /// Keybind chosen before a new flow has been saved for the first time;
+    /// written to `keybinds.json` as soon as `save()` writes the flow.
+    draft_keybind: Option<DraftKeybind>,
     step_dialog: Option<(Entity<StepDialog>, Subscription)>,
     automation_dialog: Option<(Entity<AutomationDialog>, Subscription)>,
     /// Whether the background service that runs automations is on.
@@ -206,8 +246,9 @@ pub struct FlowEditPage {
     /// What the catalog says about this flow, when it came from there:
     /// its entry, its install count, and whether its author is verified.
     catalog: Option<(catalog::Entry, u64, bool)>,
-    /// Programs the flow needs that are not on this machine.
+    /// Programs the flow needs that are not on this machine (checked off-thread).
     pub(super) missing: Vec<String>,
+    missing_gen: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -293,18 +334,39 @@ impl FlowEditPage {
                     cx.notify();
                 }
             }),
-            cx.subscribe(&description, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }),
+            cx.subscribe(
+                &description,
+                |this, _, event: &InputEvent, cx| match event {
+                    InputEvent::Change => {
+                        // Avoid full-page re-renders and per-character undo snapshots;
+                        // notify only if the flow's dirty state flipped, and schedule
+                        // a debounced undo commit.
+                        let dirty_now = this.is_dirty(cx);
+                        if dirty_now != this.was_dirty {
+                            this.was_dirty = dirty_now;
+                            cx.notify();
+                        }
+                        this.schedule_description_commit(cx);
+                    }
+                    InputEvent::Blur => {
+                        this.commit_description(cx);
+                    }
+                    _ => {}
+                },
+            ),
             // Every change to the flow ends in a notify, so looking at the
             // flow here records each as one step to undo.
-            cx.observe_self(|this, _| this.undo.track(&this.flow)),
+            cx.observe_self(|this, cx| {
+                this.undo.track(&this.flow);
+                this.was_dirty = this.is_dirty(cx);
+            }),
         ];
 
+        let run_trace = cx.new(|_| RunTrace::default());
+        let initial_dirty = flow != baseline;
         let mut page = Self {
             focus_handle: cx.focus_handle(),
+            step_cache: StepCache::default(),
             step_states: HashMap::new(),
             rounds: HashMap::new(),
             collapsed: HashSet::new(),
@@ -313,6 +375,8 @@ impl FlowEditPage {
             flow,
             baseline,
             discarded: false,
+            was_dirty: initial_dirty,
+            desc_commit_task: None,
             update_note,
             catalog: None,
             title: TitleState::new(name.clone(), cx),
@@ -324,6 +388,7 @@ impl FlowEditPage {
             steps_focus: focus::tab_stop(cx),
             selected: None,
             running: false,
+            run_trace,
             testing: None,
             sample_values: HashMap::new(),
             test_dialog: None,
@@ -333,6 +398,7 @@ impl FlowEditPage {
             flows: Vec::new(),
             binds: Rc::new(Vec::new()),
             chord: None,
+            draft_keybind: None,
             step_dialog: None,
             automation_dialog: None,
             service_on: false,
@@ -342,11 +408,84 @@ impl FlowEditPage {
             scroll: ScrollHandle::new(),
             import_origin,
             missing: Vec::new(),
+            missing_gen: 0,
             _subscriptions: subscriptions,
         };
-        page.missing = missing_programs(&page.flow);
+        page.rebuild_step_cache();
+        page.refresh_missing_programs(cx);
         page.load_context(cx);
         page
+    }
+
+    fn schedule_description_commit(&mut self, cx: &mut Context<Self>) {
+        self.desc_commit_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(600))
+                .await;
+            this.update(cx, |this, cx| {
+                this.desc_commit_task = None;
+                this.commit_description(cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// Commits the current description field value into `self.flow.description`
+    /// and `UndoStack` if it changed since the last commit.
+    pub(super) fn commit_description(&mut self, cx: &mut Context<Self>) {
+        self.desc_commit_task = None;
+        let current_desc = self.description.read(cx).value().trim().to_string();
+        if self.flow.description != current_desc {
+            self.flow.description = current_desc;
+            self.undo.track(&self.flow);
+            self.was_dirty = self.is_dirty(cx);
+            cx.notify();
+        }
+    }
+
+    /// Syncs any uncommitted description edit into `self.flow.description` and
+    /// `UndoStack` in chronological order before another flow mutation or undo.
+    pub(super) fn flush_description_for_undo(&mut self, cx: &App) {
+        self.desc_commit_task = None;
+        let current_desc = self.description.read(cx).value().trim().to_string();
+        if self.flow.description != current_desc {
+            self.flow.description = current_desc;
+            self.undo.track(&self.flow);
+        }
+    }
+
+    /// Checks missing `$PATH` programs off the UI thread so step edits never
+    /// block rendering on filesystem metadata scans.
+    pub(super) fn refresh_missing_programs(&mut self, cx: &mut Context<Self>) {
+        self.missing_gen = self.missing_gen.wrapping_add(1);
+        let generation = self.missing_gen;
+        let flow = self.flow.clone();
+        cx.spawn(async move |this, cx| {
+            let missing = cx
+                .background_spawn(async move { missing_programs(&flow) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.missing_gen == generation && this.missing != missing {
+                    this.missing = missing;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn open_run_inspector(
+        &self,
+        focus_step: Option<StepPath>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.run_trace.read(cx).is_empty() {
+            return;
+        }
+        let name = self.name.read(cx).value().to_string();
+        open_run_inspector_dialog(&name, self.run_trace.clone(), focus_step, window, cx);
     }
 
     /// A flow without a name starts by asking for one; a named one lands
@@ -431,12 +570,17 @@ impl FlowEditPage {
                 });
                 this.apps = apps;
                 this.flows = flows.unwrap_or_default();
+                this.rebuild_step_cache();
                 if let Ok(scan) = scan {
-                    this.chord = scan
-                        .binds
-                        .iter()
-                        .find(|b| b.status == BindStatus::Active && runs_flow(&b.dispatcher, &id))
-                        .map(|b| (b.chord.clone(), b.origin == Origin::Omarchist));
+                    if !id.is_empty() {
+                        this.chord = scan
+                            .binds
+                            .iter()
+                            .find(|b| {
+                                b.status == BindStatus::Active && runs_flow(&b.dispatcher, &id)
+                            })
+                            .map(|b| (b.chord.clone(), b.origin == Origin::Omarchist));
+                    }
                     this.binds = Rc::new(scan.binds);
                 }
                 cx.notify();
@@ -463,12 +607,13 @@ impl FlowEditPage {
         if self.discarded {
             return false;
         }
-        self.current(cx) != self.baseline
+        self.draft_keybind.is_some() || self.current(cx) != self.baseline
     }
 
     // MARK: Commands
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_description_for_undo(cx);
         let mut flow = self.current(cx);
         if flow.name.is_empty() {
             notify::warning(window, "Give the flow a name first", cx);
@@ -485,6 +630,7 @@ impl FlowEditPage {
         match result {
             Ok(()) => {
                 notify::success(window, format!("Saved '{}'", flow.name), cx);
+                let pending_bind = self.draft_keybind.take();
                 // Clean before anything navigates, or the reopen below would
                 // ask to discard the flow that was just saved.
                 self.flow = flow.clone();
@@ -493,6 +639,18 @@ impl FlowEditPage {
                 // running come down.
                 self.update_note = None;
                 self.import_origin = None;
+                self.was_dirty = false;
+                if let Some(draft) = pending_bind {
+                    let override_ = Override::Add {
+                        bind: BindSpec {
+                            keys: draft.keys,
+                            description: flow.name.clone(),
+                            dispatcher: Dispatcher::Exec(flow.command()),
+                            options: draft.options,
+                        },
+                    };
+                    self.commit_keybind(Some(override_), window, cx);
+                }
                 cx.notify();
                 if was_new {
                     // A run started before the save is registered without
@@ -620,6 +778,10 @@ impl FlowEditPage {
             }
         }
         self.testing = only.as_ref().map(|(path, _)| path.clone());
+        self.run_trace.update(cx, |trace, cx| {
+            trace.begin();
+            cx.notify();
+        });
         cx.notify();
 
         let (tx, rx) = smol::channel::unbounded::<RunMessage>();
@@ -628,24 +790,37 @@ impl FlowEditPage {
         // for.
         std::thread::spawn(move || {
             let runner = Runner::new(true).cancellable(cancel.clone());
+            let mut send_vars = |vars: BTreeMap<String, String>| {
+                let _ = tx.send_blocking(RunMessage::Vars(run_id, vars));
+            };
             let outcome = match only {
                 // A test of one step is not a run of the flow: it is not
                 // kept in the history.
-                Some((path, values)) => runner.run_only(&flow, &path, &values, &mut |event| {
-                    let _ = tx.send_blocking(RunMessage::Event(run_id, event));
-                }),
+                Some((path, values)) => runner.run_only_with_vars(
+                    &flow,
+                    &path,
+                    &values,
+                    &mut |event| {
+                        let _ = tx.send_blocking(RunMessage::Event(run_id, event));
+                    },
+                    &mut send_vars,
+                ),
                 None => {
                     // Seen by the bar widget and the Flows page, which can
                     // stop it as the Stop button here does.
                     let registered = running::register_in_app(&flow, "Editor", cancel.clone());
                     let mut recorder = Recorder::new(&flow, "Editor");
-                    let outcome = runner.run(&flow, &mut |event| {
-                        recorder.event(&event);
-                        if let Some(registered) = &registered {
-                            registered.event(&event);
-                        }
-                        let _ = tx.send_blocking(RunMessage::Event(run_id, event));
-                    });
+                    let outcome = runner.run_with_vars(
+                        &flow,
+                        &mut |event| {
+                            recorder.event(&event);
+                            if let Some(registered) = &registered {
+                                registered.event(&event);
+                            }
+                            let _ = tx.send_blocking(RunMessage::Event(run_id, event));
+                        },
+                        &mut send_vars,
+                    );
                     // A flow that was never saved has no history to add to;
                     // one saved during the run has the id it was given then.
                     let run = recorder.finish(&flow, &outcome, cancel.is_cancelled());
@@ -659,7 +834,7 @@ impl FlowEditPage {
                     outcome
                 }
             };
-            let _ = tx.send_blocking(RunMessage::Done(run_id, outcome));
+            let _ = tx.send_blocking(RunMessage::Done(run_id, outcome, cancel.is_cancelled()));
         });
 
         cx.spawn_in(window, async move |this, cx| {
@@ -687,13 +862,26 @@ impl FlowEditPage {
         if self.refuse_while_running(window, cx) {
             return;
         }
+        self.flush_description_for_undo(cx);
+        let prev_steps = self.flow.steps.clone();
         let changed = if redo {
             self.undo.redo(&mut self.flow)
         } else {
             self.undo.undo(&mut self.flow)
         };
         if changed {
-            self.touch_steps(cx);
+            let new_desc = self.flow.description.clone();
+            if self.description.read(cx).value().trim() != new_desc {
+                self.description.update(cx, |input, cx| {
+                    input.set_value(new_desc, window, cx);
+                });
+            }
+            if self.flow.steps != prev_steps {
+                self.touch_steps(cx);
+            } else {
+                self.was_dirty = self.is_dirty(cx);
+                cx.notify();
+            }
         }
         // Back to the saved steps: there is no update left to review.
         if self.update_note.is_some() && !self.is_dirty(cx) {
@@ -714,7 +902,21 @@ impl FlowEditPage {
     fn on_run_message(&mut self, message: RunMessage, window: &mut Window, cx: &mut Context<Self>) {
         let (run_id, event) = match message {
             RunMessage::Event(run_id, event) => (run_id, Some(event)),
-            RunMessage::Done(run_id, outcome) => {
+            RunMessage::Vars(run_id, vars) => {
+                if run_id == self.run_id {
+                    for (name, val) in &vars {
+                        if name != "input" || !val.is_empty() {
+                            self.sample_values.insert(name.clone(), val.clone());
+                        }
+                    }
+                    self.run_trace.update(cx, |trace, cx| {
+                        trace.set_variables(vars);
+                        cx.notify();
+                    });
+                }
+                return;
+            }
+            RunMessage::Done(run_id, outcome, stopped) => {
                 if run_id == self.run_id {
                     self.running = false;
                     self.cancel = None;
@@ -722,7 +924,9 @@ impl FlowEditPage {
                     let message = match self.testing.take() {
                         Some(path) => {
                             let number = flow.step_number(&path);
-                            if outcome.cancelled {
+                            if stopped {
+                                format!("Step {number} stopped")
+                            } else if outcome.cancelled {
                                 format!("Step {number} cancelled")
                             } else if outcome.is_ok() {
                                 format!("Step {number} finished")
@@ -730,9 +934,15 @@ impl FlowEditPage {
                                 format!("Step {number} failed")
                             }
                         }
+                        None if stopped => format!("Flow '{}' stopped", flow.name),
                         None => outcome.summary(&flow),
                     };
-                    notify::result(window, outcome.is_ok(), message, cx);
+                    let summary_copy = message.clone();
+                    self.run_trace.update(cx, |trace, cx| {
+                        trace.finish(summary_copy, &outcome, stopped);
+                        cx.notify();
+                    });
+                    notify::result(window, outcome.is_ok() && !stopped, message, cx);
                     cx.notify();
                 }
                 return;
@@ -740,6 +950,13 @@ impl FlowEditPage {
         };
         if run_id != self.run_id {
             return;
+        }
+        if let Some(ref ev) = event {
+            let flow_snapshot = self.flow.clone();
+            self.run_trace.update(cx, |trace, cx| {
+                trace.record_event(&flow_snapshot, ev);
+                cx.notify();
+            });
         }
         match event {
             Some(RunEvent::Started { path }) => {
@@ -906,6 +1123,7 @@ impl FlowEditPage {
     // MARK: Triggers
 
     fn set_icon(&mut self, icon: &str, cx: &mut Context<Self>) {
+        self.flush_description_for_undo(cx);
         self.flow.icon = icon.to_string();
         cx.notify();
     }
@@ -914,14 +1132,20 @@ impl FlowEditPage {
         if self.keybind_dialog.is_some() {
             return;
         }
-        if self.is_new() {
-            notify::warning(window, "Save the flow first, then assign a keybind", cx);
-            return;
-        }
         let name = self.name.read(cx).value().trim().to_string();
+        let command = if self.is_new() {
+            let draft_id = if name.is_empty() {
+                "new-flow".to_string()
+            } else {
+                unique_id(&name, &[])
+            };
+            crate::system::flows::run_command(&draft_id)
+        } else {
+            self.flow.command()
+        };
         let dialog = open_keybind_dialog(
             DialogMode::AddPreset {
-                dispatcher: Dispatcher::Exec(self.flow.command()),
+                dispatcher: Dispatcher::Exec(command),
                 description: if name.is_empty() {
                     "Run flow".to_string()
                 } else {
@@ -938,7 +1162,21 @@ impl FlowEditPage {
             |this, _, event: &KeybindDialogEvent, window, cx| {
                 this.keybind_dialog = None;
                 if let KeybindDialogEvent::Save { override_, .. } = event {
-                    this.commit_keybind(Some(override_.clone()), window, cx);
+                    if this.is_new() {
+                        if let Some(bind) = override_.bind()
+                            && let Ok(chord) = Chord::parse(&bind.keys)
+                        {
+                            this.draft_keybind = Some(DraftKeybind {
+                                chord,
+                                keys: bind.keys.clone(),
+                                options: bind.options,
+                            });
+                            this.was_dirty = this.is_dirty(cx);
+                            cx.notify();
+                        }
+                    } else {
+                        this.commit_keybind(Some(override_.clone()), window, cx);
+                    }
                     window.close_dialog(cx);
                 }
                 // The dialog took focus with it; without a focused element the
@@ -950,7 +1188,7 @@ impl FlowEditPage {
     }
 
     /// Replaces every Omarchist bind that runs this flow with `override_`
-    /// (or removes them when `None`), then rescans.
+    /// (or removes them when `None`), then rescans and reloads Hyprland off-thread.
     fn commit_keybind(
         &mut self,
         override_: Option<Override>,
@@ -970,7 +1208,10 @@ impl FlowEditPage {
         });
         match result {
             Ok(hook_restored) => {
-                crate::system::hyprland_config::manager::reload_hyprland();
+                cx.background_spawn(async {
+                    crate::system::hyprland_config::manager::reload_hyprland();
+                })
+                .detach();
                 notify::success(
                     window,
                     if removing {
@@ -995,6 +1236,7 @@ impl FlowEditPage {
         startup: Option<bool>,
         cx: &mut Context<Self>,
     ) {
+        self.flush_description_for_undo(cx);
         if let Some(launcher) = launcher {
             self.flow.triggers.launcher = launcher;
         }
@@ -1652,11 +1894,7 @@ impl FlowEditPage {
     fn uses_input(&self) -> bool {
         !self.flow.input.is_none()
             || self.flow.triggers.files
-            || self
-                .flow
-                .walk()
-                .iter()
-                .any(|(_, step)| step.kind.references().iter().any(|name| name == "input"))
+            || self.step_cache.uses_input_in_steps
     }
 
     /// Where the input comes from when the flow is started with none. Only
@@ -1737,13 +1975,18 @@ impl FlowEditPage {
         } else {
             self.flow.command()
         };
-        let keybind_row = match &self.chord {
+        let shown_chord: Option<(&Chord, bool)> = self
+            .draft_keybind
+            .as_ref()
+            .map(|draft| (&draft.chord, true))
+            .or_else(|| self.chord.as_ref().map(|(c, owned)| (c, *owned)));
+        let keybind_row = match shown_chord {
             Some((chord, owned)) => h_flex()
                 .gap_2()
                 .items_center()
                 .flex_wrap()
                 .child(chord_chips(chord, false, cx))
-                .when(*owned, |this| {
+                .when(owned, |this| {
                     this.child(
                         Button::new("flow-keybind-change")
                             .outline()
@@ -1761,11 +2004,17 @@ impl FlowEditPage {
                             .label("Remove")
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.commit_keybind(None, window, cx)
+                                if this.is_new() {
+                                    this.draft_keybind = None;
+                                    this.was_dirty = this.is_dirty(cx);
+                                    cx.notify();
+                                } else {
+                                    this.commit_keybind(None, window, cx);
+                                }
                             })),
                     )
                 })
-                .when(!*owned, |this| {
+                .when(!owned, |this| {
                     this.child(
                         div()
                             .text_xs()
@@ -1779,8 +2028,6 @@ impl FlowEditPage {
                     .xsmall()
                     .icon(Icon::new(Icon::empty()).path("icons/keyboard.svg"))
                     .label("Assign a keybind")
-                    .disabled(is_new)
-                    .when(is_new, |this| this.tooltip("Save the flow first"))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, window, cx| this.assign_keybind(window, cx))),
             ),
@@ -1903,6 +2150,18 @@ impl Render for FlowEditPage {
             .on_action(
                 cx.listener(|this, _: &ShowHistory, window, cx| this.show_history(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &InspectRunOutput, window, cx| {
+                this.open_run_inspector(None, window, cx)
+            }))
+            .on_action(cx.listener(|this, action: &InspectStepOutput, window, cx| {
+                this.open_run_inspector(Some(action.0.clone()), window, cx)
+            }))
+            .on_action(cx.listener(|this, action: &WrapStepInIf, window, cx| {
+                this.wrap_step_in_if(&action.0, window, cx)
+            }))
+            .on_action(cx.listener(|this, action: &WrapStepInRepeat, window, cx| {
+                this.wrap_step_in_repeat(&action.0, window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &SaveAsTemplate, window, cx| {
                     this.save_as_template(window, cx)

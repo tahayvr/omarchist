@@ -3,7 +3,7 @@
 //! each branch that has a name and a line that adds a step at the end of
 //! each branch. The whole list is one tab stop; the arrow keys walk its
 //! lines.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -11,22 +11,27 @@ use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
+    menu::DropdownMenu,
     spinner::Spinner,
     switch::Switch,
     v_flex,
 };
 use gpui_kit::TestSupportExt;
 
+use crate::system::flows::condition::Condition;
+use crate::system::flows::history;
 use crate::system::flows::requirements::program_of;
 use crate::system::flows::{self, Step, StepKind, StepPath, vars};
 use crate::ui::flows_page::flow_edit_view::{
-    FlowEditPage, STEPS_CONTEXT, StepState, flow_edit_nav::*,
+    FlowEditPage, InspectStepOutput, STEPS_CONTEXT, StepState, WrapStepInIf, WrapStepInRepeat,
+    flow_edit_nav::*,
 };
 use crate::ui::flows_page::step_dialog::StepDialogMode;
-use crate::ui::flows_page::step_summary::SummaryContext;
+use crate::ui::flows_page::step_summary::{StepSummary, SummaryContext};
 use crate::ui::flows_page::step_types::StepGroup;
 use crate::ui::flows_page::var_token;
 use crate::ui::focus;
+use crate::ui::notify;
 use crate::ui::text::selectable;
 
 /// One line of the step list.
@@ -99,29 +104,100 @@ pub fn rows(steps: &[Step], collapsed: &HashSet<u64>) -> Vec<Row> {
     out
 }
 
+/// Memoized per-step UI metadata computed once when steps, apps, or referenced
+/// flows change — avoiding AST walks and string parsing on 60 FPS spinner frames.
+#[derive(Debug, Clone)]
+pub(super) struct CachedStepMeta {
+    pub number: usize,
+    pub summary: StepSummary,
+    pub program: Option<String>,
+    pub inside_count: usize,
+    pub unknown_message: Option<String>,
+}
+
+/// Memoized derived step-tree data for `FlowEditPage`.
+#[derive(Debug, Clone, Default)]
+pub(super) struct StepCache {
+    pub rows: Vec<Row>,
+    pub steps: HashMap<StepPath, CachedStepMeta>,
+    pub uses_input_in_steps: bool,
+}
+
 /// A stable id for the lines that belong to a branch rather than a step:
-/// the number of the block the branch is in (`facts`), and the branch.
-fn branch_id(prefix: &str, facts: &StepFacts, list: &[usize]) -> ElementId {
+/// the number of the block the branch is in (`cache`), and the branch.
+fn branch_id(prefix: &str, cache: &HashMap<StepPath, CachedStepMeta>, list: &[usize]) -> ElementId {
     let (branch, step) = list.split_last().unwrap_or((&0, &[]));
-    let number = facts.get(step).map_or(0, |(number, _)| *number);
+    let number = cache.get(step).map_or(0, |meta| meta.number);
     ElementId::Name(format!("{prefix}-{number}-{branch}").into())
 }
 
-/// Each step's number and the names it can use, by path, from one walk of
-/// the flow per frame (`Flow::walk_with_names`).
-type StepFacts = std::collections::HashMap<StepPath, (usize, Vec<String>)>;
-
-fn step_facts(flow: &flows::Flow) -> StepFacts {
-    flow.walk_with_names()
+/// Maximum block depth inside `step` (0 for a plain step, 1 + max inner for a block).
+fn max_inner_block_depth(step: &Step) -> usize {
+    if !step.kind.is_block() {
+        return 0;
+    }
+    1 + step
+        .kind
+        .branches()
         .into_iter()
-        .enumerate()
-        .map(|(ix, (path, _, names))| (path, (ix + 1, names)))
-        .collect()
+        .flat_map(|b| b.iter())
+        .map(max_inner_block_depth)
+        .max()
+        .unwrap_or(0)
 }
 
 impl FlowEditPage {
-    pub(super) fn rows(&self) -> Vec<Row> {
-        rows(&self.flow.steps, &self.collapsed)
+    pub(super) fn rows(&self) -> &[Row] {
+        &self.step_cache.rows
+    }
+
+    /// Recomputes memoized step rows, variable scope checks, `{{input}}` usage,
+    /// summaries, program lookups, and nested step counts in one walk.
+    pub(super) fn rebuild_step_cache(&mut self) {
+        let summaries = SummaryContext {
+            apps: &self.apps,
+            flows: &self.flows,
+        };
+        let mut steps = HashMap::new();
+        let mut uses_input_in_steps = false;
+        for (ix, (path, step, known)) in self.flow.walk_with_names().into_iter().enumerate() {
+            let number = ix + 1;
+            let refs = step.kind.references();
+            if refs.iter().any(|name| name == "input") {
+                uses_input_in_steps = true;
+            }
+            let unknown: Vec<String> = refs
+                .into_iter()
+                .filter(|n| !vars::is_builtin(n) && !known.contains(n))
+                .collect();
+            let unknown_message = (!unknown.is_empty()).then(|| {
+                let names: Vec<String> = unknown.iter().map(|n| var_token::describe(n).0).collect();
+                format!("Nothing earlier saves {}", names.join(", "))
+            });
+            let summary = summaries.summarize(&step.kind);
+            let program = program_of(&step.kind);
+            let inside_count = step
+                .kind
+                .branches()
+                .into_iter()
+                .map(|branch| flows::walk(branch).len())
+                .sum::<usize>();
+            steps.insert(
+                path,
+                CachedStepMeta {
+                    number,
+                    summary,
+                    program,
+                    inside_count,
+                    unknown_message,
+                },
+            );
+        }
+        self.step_cache = StepCache {
+            rows: rows(&self.flow.steps, &self.collapsed),
+            steps,
+            uses_input_in_steps,
+        };
     }
 
     /// The step the keyboard is on, when it is on a step.
@@ -132,16 +208,22 @@ impl FlowEditPage {
         }
     }
 
-    /// After the steps changed: what is missing is worked out again, the
-    /// last run's marks are dropped, and a selection that no longer names
-    /// a line is let go.
+    /// After the steps changed: memoized cache is updated, missing programs
+    /// are checked off-thread, the last run's marks are dropped, and a
+    /// selection that no longer names a line is let go.
     pub(super) fn touch_steps(&mut self, cx: &mut Context<Self>) {
-        self.missing = flows::requirements::missing_programs(&self.flow);
+        self.rebuild_step_cache();
+        self.refresh_missing_programs(cx);
         self.step_states.clear();
         self.rounds.clear();
-        let rows = self.rows();
+        self.run_trace.update(cx, |trace, cx| {
+            if !trace.is_empty() {
+                trace.clear();
+                cx.notify();
+            }
+        });
         if let Some(selected) = &self.selected
-            && !rows.iter().any(|row| &row.key == selected)
+            && !self.step_cache.rows.iter().any(|row| &row.key == selected)
         {
             self.selected = None;
         }
@@ -177,14 +259,19 @@ impl FlowEditPage {
             None if delta < 0 => rows.len() - 1,
             None => 0,
         };
-        self.select(rows[next].key.clone(), window, cx);
+        let key = rows[next].key.clone();
+        self.select(key, window, cx);
     }
 
     fn select_edge(&mut self, last: bool, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows();
-        let row = if last { rows.last() } else { rows.first() };
-        if let Some(row) = row {
-            self.select(row.key.clone(), window, cx);
+        let key = if last {
+            rows.last().map(|r| r.key.clone())
+        } else {
+            rows.first().map(|r| r.key.clone())
+        };
+        if let Some(key) = key {
+            self.select(key, window, cx);
         }
     }
 
@@ -253,6 +340,7 @@ impl FlowEditPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.flush_description_for_undo(cx);
         let Some(steps) = flows::list_at_mut(&mut self.flow.steps, list) else {
             return;
         };
@@ -272,6 +360,7 @@ impl FlowEditPage {
         output: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.flush_description_for_undo(cx);
         if let Some(step) = flows::step_at_mut(&mut self.flow.steps, path) {
             kind.adopt_branches(&step.kind);
             step.kind = kind;
@@ -284,12 +373,13 @@ impl FlowEditPage {
         if self.refuse_while_running(window, cx) {
             return;
         }
+        self.flush_description_for_undo(cx);
         let Some((index, list)) = path.split_last() else {
             return;
         };
         // The line that takes the removed one's place keeps the keyboard.
-        let rows = self.rows();
-        let position = rows
+        let position = self
+            .rows()
             .iter()
             .position(|row| row.key == RowKey::Step(path.to_vec()));
         if let Some(steps) = flows::list_at_mut(&mut self.flow.steps, list)
@@ -297,10 +387,10 @@ impl FlowEditPage {
         {
             steps.remove(*index);
         }
-        let rows = self.rows();
+        let new_rows = rows(&self.flow.steps, &self.collapsed);
         self.selected = position
-            .map(|ix| ix.min(rows.len().saturating_sub(1)))
-            .and_then(|ix| rows.get(ix))
+            .map(|ix| ix.min(new_rows.len().saturating_sub(1)))
+            .and_then(|ix| new_rows.get(ix))
             .map(|row| row.key.clone());
         self.touch_steps(cx);
     }
@@ -315,6 +405,7 @@ impl FlowEditPage {
         if self.refuse_while_running(window, cx) {
             return;
         }
+        self.flush_description_for_undo(cx);
         let Some(moved) = flows::move_step(&mut self.flow.steps, path, down) else {
             return;
         };
@@ -332,6 +423,7 @@ impl FlowEditPage {
         if self.refuse_while_running(window, cx) {
             return;
         }
+        self.flush_description_for_undo(cx);
         if let Some(step) = flows::step_at_mut(&mut self.flow.steps, path) {
             step.enabled = !step.enabled;
             self.touch_steps(cx);
@@ -351,6 +443,103 @@ impl FlowEditPage {
         self.insert_step(list, index + 1, copy, window, cx);
     }
 
+    /// Wraps the step at `path` inside an `If` block (`then: [step]`).
+    pub(super) fn wrap_step_in_if(
+        &mut self,
+        path: &[usize],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.refuse_while_running(window, cx) {
+            return;
+        }
+        self.flush_description_for_undo(cx);
+        let Some((&index, list)) = path.split_last() else {
+            return;
+        };
+        let Some(target) = self.flow.step_at(path) else {
+            return;
+        };
+        let depth = list.len() / 2;
+        if depth + 1 + max_inner_block_depth(target) > flows::MAX_BLOCK_DEPTH {
+            notify::warning(
+                window,
+                format!(
+                    "Steps cannot be nested more than {} deep",
+                    flows::MAX_BLOCK_DEPTH
+                ),
+                cx,
+            );
+            return;
+        }
+        let known = self.flow.names_at(list, index);
+        let check_var = known.last().map(String::as_str).unwrap_or("clipboard");
+        let condition = Condition::Empty {
+            value: format!("{{{{{check_var}}}}}"),
+        };
+        let Some(steps) = flows::list_at_mut(&mut self.flow.steps, list) else {
+            return;
+        };
+        if index >= steps.len() {
+            return;
+        }
+        let inner = steps.remove(index);
+        let wrapped = Step::new(StepKind::If {
+            condition,
+            not: true,
+            then: vec![inner],
+            otherwise: Vec::new(),
+        });
+        steps.insert(index, wrapped);
+        self.touch_steps(cx);
+        self.select(RowKey::Step(path.to_vec()), window, cx);
+    }
+
+    /// Wraps the step at `path` inside a `Repeat` block (`times: 3, steps: [step]`).
+    pub(super) fn wrap_step_in_repeat(
+        &mut self,
+        path: &[usize],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.refuse_while_running(window, cx) {
+            return;
+        }
+        self.flush_description_for_undo(cx);
+        let Some((&index, list)) = path.split_last() else {
+            return;
+        };
+        let Some(target) = self.flow.step_at(path) else {
+            return;
+        };
+        let depth = list.len() / 2;
+        if depth + 1 + max_inner_block_depth(target) > flows::MAX_BLOCK_DEPTH {
+            notify::warning(
+                window,
+                format!(
+                    "Steps cannot be nested more than {} deep",
+                    flows::MAX_BLOCK_DEPTH
+                ),
+                cx,
+            );
+            return;
+        }
+        let Some(steps) = flows::list_at_mut(&mut self.flow.steps, list) else {
+            return;
+        };
+        if index >= steps.len() {
+            return;
+        }
+        let inner = steps.remove(index);
+        let wrapped = Step::new(StepKind::Repeat {
+            times: 3,
+            steps: vec![inner],
+        });
+        steps.insert(index, wrapped);
+        self.touch_steps(cx);
+        self.select(RowKey::Step(path.to_vec()), window, cx);
+    }
+
     /// Shows or hides what a block holds.
     fn set_collapsed(&mut self, path: &[usize], collapsed: bool, cx: &mut Context<Self>) {
         let Some(step) = self.flow.step_at(path) else {
@@ -364,6 +553,7 @@ impl FlowEditPage {
         } else {
             self.collapsed.remove(&step.uid);
         }
+        self.step_cache.rows = rows(&self.flow.steps, &self.collapsed);
         cx.notify();
     }
 
@@ -434,14 +624,13 @@ impl FlowEditPage {
         list: &[usize],
         label: String,
         selected: bool,
-        facts: &StepFacts,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
         let accent = StepGroup::Logic.accent(cx);
         let key = RowKey::Branch(list.to_vec());
         h_flex()
-            .id(branch_id("flow-branch", facts, list))
+            .id(branch_id("flow-branch", &self.step_cache.steps, list))
             .test_support()
             .relative()
             .my_0p5()
@@ -477,13 +666,12 @@ impl FlowEditPage {
         &self,
         list: &[usize],
         selected: bool,
-        facts: &StepFacts,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
         let target = list.to_vec();
         h_flex()
-            .id(branch_id("flow-add", facts, list))
+            .id(branch_id("flow-add", &self.step_cache.steps, list))
             .test_support()
             .relative()
             .my_0p5()
@@ -517,16 +705,19 @@ impl FlowEditPage {
         &self,
         path: &StepPath,
         step: &Step,
-        number: usize,
-        known: &[String],
-        summaries: &SummaryContext,
+        meta: &CachedStepMeta,
         selected: bool,
         connect: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let summary = summaries.summarize(&step.kind);
-        let missing_program = program_of(&step.kind).filter(|p| self.missing.contains(p));
+        let number = meta.number;
+        let summary = &meta.summary;
+        let missing_program = meta
+            .program
+            .as_ref()
+            .filter(|p| self.missing.contains(*p))
+            .cloned();
         let state = self
             .step_states
             .get(path)
@@ -534,45 +725,32 @@ impl FlowEditPage {
             .unwrap_or(StepState::Idle);
         let is_block = step.kind.is_block();
         let collapsed = self.collapsed.contains(&step.uid);
-        let inside = step
-            .kind
-            .branches()
-            .into_iter()
-            .map(|branch| flows::walk(branch).len())
-            .sum::<usize>();
+        let inside = meta.inside_count;
         let round = self.rounds.get(path).copied();
         let failure = match &state {
             StepState::Failed(error) => Some(error.clone()),
             _ => None,
         };
         // The first line of what the step produced, so a run shows what its
-        // variables will hold.
-        let produced = match &state {
+        // variables will hold; multi-line output offers an inline inspector link.
+        let (produced, has_multiline_output) = match &state {
             StepState::Done(Some(output)) => {
                 let first = output.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
                 let more = output.lines().filter(|l| !l.trim().is_empty()).count() > 1;
-                Some(if first.is_empty() {
-                    "Nothing printed".to_string()
-                } else if more {
-                    format!("{first} …")
-                } else {
-                    first.to_string()
-                })
+                (
+                    Some(if first.is_empty() {
+                        "Nothing printed".to_string()
+                    } else if more {
+                        format!("{first} …")
+                    } else {
+                        first.to_string()
+                    }),
+                    more,
+                )
             }
-            _ => None,
+            _ => (None, false),
         };
-        // A move or delete can leave a step using a name nothing before it
-        // saves; saving the flow refuses that, so point at the step now.
-        let unknown: Vec<String> = step
-            .kind
-            .references()
-            .into_iter()
-            .filter(|n| !vars::is_builtin(n) && !known.contains(n))
-            .collect();
-        let unknown = (!unknown.is_empty()).then(|| {
-            let names: Vec<String> = unknown.iter().map(|n| var_token::describe(n).0).collect();
-            format!("Nothing earlier saves {}", names.join(", "))
-        });
+        let unknown = meta.unknown_message.clone();
         let state_icon: Option<AnyElement> = match state {
             StepState::Idle => None,
             StepState::Running => Some(Spinner::new().small().into_any_element()),
@@ -611,7 +789,9 @@ impl FlowEditPage {
                 .child(text)
         };
 
-        let (p_click, p_up, p_down, p_edit, p_remove, p_toggle, p_fold, p_test) = (
+        let (p_click, p_up, p_down, p_edit, p_remove, p_toggle, p_fold, p_test, p_menu, p_inspect) = (
+            path.clone(),
+            path.clone(),
             path.clone(),
             path.clone(),
             path.clone(),
@@ -783,11 +963,30 @@ impl FlowEditPage {
                                 )
                                 .child(
                                     div()
+                                        .flex_1()
                                         .min_w_0()
                                         .truncate()
                                         .text_color(theme.foreground)
                                         .child(selectable(("step-output", number), produced)),
-                                ),
+                                )
+                                .when(has_multiline_output, |this| {
+                                    this.child(
+                                        Button::new(("step-inspect-output", number))
+                                            .ghost()
+                                            .xsmall()
+                                            .tab_stop(false)
+                                            .label("Inspect output…")
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.open_run_inspector(
+                                                    Some(p_inspect.clone()),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                }),
                         )
                     })
                     .when_some(failure, |this, error| {
@@ -905,6 +1104,34 @@ impl FlowEditPage {
                                 this.remove_step(&p_remove, window, cx);
                             })),
                     )
+                    .child({
+                        let has_step_output =
+                            matches!(state, StepState::Done(Some(_)) | StepState::Failed(_));
+                        Button::new(("step-more", number))
+                            .ghost()
+                            .xsmall()
+                            .tab_stop(false)
+                            .disabled(self.running)
+                            .icon(Icon::new(Icon::empty()).path("icons/ellipsis-vertical.svg"))
+                            .tooltip("More actions")
+                            .cursor_pointer()
+                            .dropdown_menu(move |menu, _, _| {
+                                let menu = menu
+                                    .menu("Wrap in If", Box::new(WrapStepInIf(p_menu.clone())))
+                                    .menu(
+                                        "Wrap in Repeat",
+                                        Box::new(WrapStepInRepeat(p_menu.clone())),
+                                    );
+                                if has_step_output {
+                                    menu.separator().menu(
+                                        "Inspect output…",
+                                        Box::new(InspectStepOutput(p_menu.clone())),
+                                    )
+                                } else {
+                                    menu
+                                }
+                            })
+                    })
                     .child(
                         div().ml_1().child(
                             Switch::new(("step-enabled", number))
@@ -932,16 +1159,124 @@ impl FlowEditPage {
             )
     }
 
+    fn render_run_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let trace = self.run_trace.read(cx);
+        if trace.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        let running = trace.running;
+        let ok = trace.ok;
+        let cancelled = trace.cancelled;
+        let total_ms = trace.total_ms;
+        let step_count = trace.steps.len();
+        let summary = trace.summary.clone();
+
+        let (icon_el, status_text, color): (AnyElement, String, Hsla) = if running {
+            (
+                Spinner::new().small().into_any_element(),
+                format!(
+                    "Running ({step_count} step{} started)…",
+                    if step_count == 1 { "" } else { "s" }
+                ),
+                theme.foreground,
+            )
+        } else if cancelled {
+            (
+                Icon::new(Icon::empty())
+                    .path("icons/ban.svg")
+                    .size_4()
+                    .flex_shrink_0()
+                    .text_color(theme.muted_foreground)
+                    .into_any_element(),
+                format!(
+                    "{} · {}",
+                    summary.unwrap_or_else(|| "Run cancelled".to_string()),
+                    history::took(total_ms)
+                ),
+                theme.muted_foreground,
+            )
+        } else if ok {
+            (
+                Icon::new(Icon::empty())
+                    .path("icons/circle-check.svg")
+                    .size_4()
+                    .flex_shrink_0()
+                    .text_color(theme.success)
+                    .into_any_element(),
+                format!(
+                    "{} · {}",
+                    summary.unwrap_or_else(|| "Run finished".to_string()),
+                    history::took(total_ms)
+                ),
+                theme.foreground,
+            )
+        } else {
+            (
+                Icon::new(Icon::empty())
+                    .path("icons/circle-x.svg")
+                    .size_4()
+                    .flex_shrink_0()
+                    .text_color(theme.danger)
+                    .into_any_element(),
+                format!(
+                    "{} · {}",
+                    summary.unwrap_or_else(|| "Run failed".to_string()),
+                    history::took(total_ms)
+                ),
+                theme.danger,
+            )
+        };
+
+        Some(
+            h_flex()
+                .id("flow-run-status-bar")
+                .test_support()
+                .gap_3()
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .px_3()
+                .py_2()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .items_center()
+                        .text_xs()
+                        .text_color(color)
+                        .child(icon_el)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(selectable("flow-run-status-text", status_text)),
+                        ),
+                )
+                .child(
+                    Button::new("flow-inspect-output")
+                        .outline()
+                        .small()
+                        .icon(Icon::new(Icon::empty()).path("icons/scan-text.svg"))
+                        .label("Inspect output…")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_run_inspector(None, window, cx);
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn render_steps(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let list_focused = self.steps_focus.is_focused(window);
         let ring = focus::focus_border(list_focused, theme.transparent, cx);
-        let summaries = SummaryContext {
-            apps: &self.apps,
-            flows: &self.flows,
-        };
-        let rows = self.rows();
-        let facts = step_facts(&self.flow);
+        let rows = &self.step_cache.rows;
         let mut list = v_flex()
             .id("flow-steps")
             .test_support()
@@ -988,6 +1323,16 @@ impl FlowEditPage {
                     this.duplicate_step(&path, window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &WrapInIf, window, cx| {
+                if let Some(path) = this.selected_step() {
+                    this.wrap_step_in_if(&path, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &WrapInRepeat, window, cx| {
+                if let Some(path) = this.selected_step() {
+                    this.wrap_step_in_repeat(&path, window, cx);
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &CollapseStep, window, cx| {
                     this.collapse_or_parent(window, cx)
@@ -1006,33 +1351,28 @@ impl FlowEditPage {
             let selected = list_focused && self.selected.as_ref() == Some(&row.key);
             let element = match &row.key {
                 RowKey::Step(path) => {
-                    let Some(step) = self.flow.step_at(path) else {
+                    let (Some(step), Some(meta)) =
+                        (self.flow.step_at(path), self.step_cache.steps.get(path))
+                    else {
                         continue;
                     };
-                    let (number, known) = facts
-                        .get(path)
-                        .map_or((0, &[][..]), |(number, known)| (*number, known.as_slice()));
                     // A stroke leads to the next step when that is the
                     // line right below, on the same level.
                     let connect = rows.get(ix + 1).is_some_and(|next| {
                         next.depth == row.depth && matches!(next.key, RowKey::Step(_))
                     });
-                    self.render_step_row(
-                        path, step, number, known, &summaries, selected, connect, cx,
-                    )
-                    .into_any_element()
+                    self.render_step_row(path, step, meta, selected, connect, cx)
+                        .into_any_element()
                 }
                 RowKey::Branch(branch) => {
                     let label = branch
                         .split_last()
                         .and_then(|(b, step)| branch_label(&self.flow.step_at(step)?.kind, *b))
                         .unwrap_or_default();
-                    self.render_branch_row(branch, label, selected, &facts, cx)
+                    self.render_branch_row(branch, label, selected, cx)
                         .into_any_element()
                 }
-                RowKey::Add(branch) => self
-                    .render_add_row(branch, selected, &facts, cx)
-                    .into_any_element(),
+                RowKey::Add(branch) => self.render_add_row(branch, selected, cx).into_any_element(),
             };
             list = list.child(Self::line(row.depth, element, cx));
         }
@@ -1051,6 +1391,7 @@ impl FlowEditPage {
         v_flex()
             .gap_3()
             .child(Self::section_title("STEPS", cx))
+            .children(self.render_run_bar(cx))
             .child(list)
             .child(
                 Button::new("flow-add-step")

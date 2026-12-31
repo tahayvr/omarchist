@@ -9,6 +9,7 @@ pub mod history_dialog;
 pub mod icon_dialog;
 pub mod option_picker;
 pub mod publish_dialog;
+pub mod run_inspector_dialog;
 pub mod share_ui;
 pub mod step_builder;
 pub mod step_dialog;

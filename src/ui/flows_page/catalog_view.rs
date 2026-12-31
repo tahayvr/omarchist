@@ -24,11 +24,11 @@ use crate::system::flows::store::load_flows;
 use crate::ui::app_view::ActivePage;
 use crate::ui::flows_page::catalog_detail::{Installed, open_catalog_detail};
 use crate::ui::flows_page::flow_card::icon_tile;
-use crate::ui::flows_page::step_summary::SummaryContext;
+use crate::ui::flows_page::step_summary::{StepSummary, SummaryContext};
 use crate::ui::focus;
 use crate::ui::keybinds_page::keybinds_view::{FILTERS_CONTEXT, keybinds_nav};
 use crate::ui::menu::app_menu;
-use crate::ui::text::{selectable, title_case};
+use crate::ui::text::{folds, selectable, title_case};
 use crate::ui::toolbar;
 
 const KEY_CONTEXT: &str = "FlowCatalogPage";
@@ -81,22 +81,29 @@ pub fn count_label(count: u64) -> String {
     }
 }
 
-/// The icons of a flow's top-level steps, drawn from their types alone.
-pub fn kinds_strip(kinds: &[String], cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
+/// More than this and the row says how many are left.
+const KINDS_SHOWN: usize = 8;
+
+/// Precomputes the top-level step summaries for an entry's `kinds` strip once.
+fn summarize_kinds(kinds: &[String]) -> (Vec<StepSummary>, usize) {
     let summaries = SummaryContext {
         apps: &[],
         flows: &[],
     };
-    /// More than this and the row says how many are left.
-    const SHOWN: usize = 8;
-    let mut row = h_flex().gap_1().items_center().flex_wrap();
-    for (ix, kind) in kinds
+    let strip: Vec<StepSummary> = kinds
         .iter()
         .filter_map(|tag| StepKind::from_type_tag(tag))
-        .take(SHOWN)
-        .enumerate()
-    {
+        .take(KINDS_SHOWN)
+        .map(|kind| summaries.summarize(&kind))
+        .collect();
+    let extra = kinds.len().saturating_sub(KINDS_SHOWN);
+    (strip, extra)
+}
+
+fn render_prepared_kinds_strip(strip: &[StepSummary], extra: usize, cx: &App) -> Div {
+    let theme = cx.theme();
+    let mut row = h_flex().gap_1().items_center().flex_wrap();
+    for (ix, summary) in strip.iter().enumerate() {
         if ix > 0 {
             row = row.child(
                 Icon::new(Icon::empty())
@@ -105,17 +112,64 @@ pub fn kinds_strip(kinds: &[String], cx: &App) -> impl IntoElement {
                     .text_color(theme.muted_foreground),
             );
         }
-        row = row.child(summaries.summarize(&kind).tile(px(22.), cx));
+        row = row.child(summary.tile(px(22.), cx));
     }
-    if kinds.len() > SHOWN {
+    if extra > 0 {
         row = row.child(
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(format!("+{}", kinds.len() - SHOWN)),
+                .child(format!("+{extra}")),
         );
     }
     row
+}
+
+/// The icons of a flow's top-level steps, drawn from their types alone.
+pub fn kinds_strip(kinds: &[String], cx: &App) -> Div {
+    let (strip, extra) = summarize_kinds(kinds);
+    render_prepared_kinds_strip(&strip, extra, cx)
+}
+
+/// Precomputed display and search data for one catalog entry, built once when
+/// the catalog loads rather than on every search keystroke or cursor blink.
+struct PreparedEntry {
+    title: SharedString,
+    name_lower: String,
+    name_folded: String,
+    desc_lower: String,
+    author_lower: String,
+    strip: Vec<StepSummary>,
+    extra_kinds: usize,
+}
+
+impl PreparedEntry {
+    fn of(entry: &Entry) -> Self {
+        let (strip, extra_kinds) = summarize_kinds(&entry.kinds);
+        Self {
+            title: title_case(&entry.name).into(),
+            name_lower: entry.name.to_lowercase(),
+            name_folded: folds(&entry.name),
+            desc_lower: entry.description.to_lowercase(),
+            author_lower: entry.author.to_lowercase(),
+            strip,
+            extra_kinds,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum CatalogRow {
+    Heading {
+        label: &'static str,
+        first: bool,
+    },
+    Cards {
+        /// Indices into `catalog.index.flows`.
+        entries: Vec<usize>,
+        /// Starting 0-based `("catalog-card", ix)` index for this row.
+        card_offset: usize,
+    },
 }
 
 pub struct CatalogView {
@@ -123,6 +177,8 @@ pub struct CatalogView {
     search: Entity<InputState>,
     query: String,
     catalog: Option<Catalog>,
+    /// Precomputed 1:1 with `catalog.index.flows`.
+    prepared: Vec<PreparedEntry>,
     /// Why there is nothing to show, when there is nothing.
     error: Option<String>,
     loading: bool,
@@ -137,6 +193,10 @@ pub struct CatalogView {
     /// Indices into the catalog's flows that the search, the filter and the
     /// sort leave, in order; worked out when one of them changes.
     listed: Vec<usize>,
+    columns: usize,
+    list: ListState,
+    rows: Vec<CatalogRow>,
+    rows_key: (usize, Vec<usize>, bool),
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -158,6 +218,7 @@ impl CatalogView {
             search,
             query: String::new(),
             catalog: None,
+            prepared: Vec::new(),
             error: None,
             loading: false,
             installed: HashMap::new(),
@@ -169,6 +230,10 @@ impl CatalogView {
             sort_focus: focus::tab_stop(cx),
             author: String::new(),
             listed: Vec::new(),
+            columns: 3,
+            list: ListState::new(0, ListAlignment::Top, px(600.)),
+            rows: Vec::new(),
+            rows_key: (0, Vec::new(), false),
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         };
@@ -214,7 +279,7 @@ impl CatalogView {
                 this.installed = installed;
                 this.author = author;
                 if this.catalog.is_none() {
-                    this.catalog = cached;
+                    this.set_catalog(cached);
                 }
                 this.relist();
                 cx.notify();
@@ -228,7 +293,7 @@ impl CatalogView {
                         if let Some(notice) = catalog.notice.clone() {
                             emit(cx, AppEvent::Warning(notice));
                         }
-                        this.catalog = Some(catalog);
+                        this.set_catalog(Some(catalog));
                         this.error = None;
                     }
                     Err(e) => this.error = Some(e.to_string()),
@@ -239,6 +304,15 @@ impl CatalogView {
             .ok();
         })
         .detach();
+    }
+
+    fn set_catalog(&mut self, catalog: Option<Catalog>) {
+        self.prepared = match &catalog {
+            Some(cat) => cat.index.flows.iter().map(PreparedEntry::of).collect(),
+            None => Vec::new(),
+        };
+        self.catalog = catalog;
+        self.rows_key = (0, Vec::new(), false);
     }
 
     fn back(&self, cx: &mut Context<Self>) {
@@ -288,6 +362,7 @@ impl CatalogView {
     fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         self.filter = filter;
         self.scroll.set_offset(point(px(0.), px(0.)));
+        self.list.scroll_to_reveal_item(0);
         self.relist();
         cx.notify();
     }
@@ -348,6 +423,7 @@ impl CatalogView {
             return;
         };
         let query = self.query.trim().to_lowercase();
+        let folded = folds(&query);
         let mut entries: Vec<(usize, &Entry)> = catalog
             .index
             .flows
@@ -360,12 +436,22 @@ impl CatalogView {
                 Filter::Installed => self.installed.contains_key(&entry.slug),
                 Filter::Mine => entry.author.eq_ignore_ascii_case(&self.author),
             })
-            .filter(|(_, entry)| {
-                query.is_empty()
-                    || entry.name.to_lowercase().contains(&query)
-                    || entry.description.to_lowercase().contains(&query)
-                    || entry.author.to_lowercase().contains(&query)
-                    || entry.tags.iter().any(|tag| tag.contains(&query))
+            .filter(|(ix, entry)| {
+                if query.is_empty() {
+                    return true;
+                }
+                if let Some(prep) = self.prepared.get(*ix) {
+                    prep.name_lower.contains(&query)
+                        || prep.desc_lower.contains(&query)
+                        || prep.author_lower.contains(&query)
+                        || (!folded.is_empty() && prep.name_folded.contains(&folded))
+                        || entry.tags.iter().any(|tag| tag.contains(&query))
+                } else {
+                    entry.name.to_lowercase().contains(&query)
+                        || entry.description.to_lowercase().contains(&query)
+                        || entry.author.to_lowercase().contains(&query)
+                        || entry.tags.iter().any(|tag| tag.contains(&query))
+                }
             })
             .collect();
         match self.sort {
@@ -398,7 +484,13 @@ impl CatalogView {
         );
     }
 
-    fn render_card(&self, ix: usize, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
+    fn render_card(
+        &self,
+        ix: usize,
+        entry_ix: usize,
+        entry: &Entry,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let verified = self
             .catalog
@@ -407,6 +499,14 @@ impl CatalogView {
         let installs = self.installs(&entry.slug);
         let standing = self.standing(entry);
         let slug = entry.slug.clone();
+        let prepared = self.prepared.get(entry_ix);
+        let title: SharedString = prepared
+            .map(|p| p.title.clone())
+            .unwrap_or_else(|| title_case(&entry.name).into());
+        let strip_el = match prepared {
+            Some(p) => render_prepared_kinds_strip(&p.strip, p.extra_kinds, cx).into_any_element(),
+            None => kinds_strip(&entry.kinds, cx).into_any_element(),
+        };
         let card = Button::new(("catalog-card", ix))
             .outline()
             .flex_1()
@@ -433,9 +533,10 @@ impl CatalogView {
                                     .min_w_0()
                                     .gap_0p5()
                                     .child(
-                                        div().font_weight(FontWeight::SEMIBOLD).truncate().child(
-                                            selectable("catalog-name", title_case(&entry.name)),
-                                        ),
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .truncate()
+                                            .child(selectable("catalog-name", title)),
                                     )
                                     .child(
                                         h_flex()
@@ -490,7 +591,7 @@ impl CatalogView {
                             .gap_2()
                             .items_center()
                             .justify_between()
-                            .child(kinds_strip(&entry.kinds, cx))
+                            .child(strip_el)
                             .when(installs > 0, |this| {
                                 this.child(
                                     h_flex()
@@ -519,32 +620,116 @@ impl CatalogView {
             .into_any_element()
     }
 
-    fn render_grid(
-        &self,
-        entries: &[&Entry],
-        offset: usize,
-        columns: usize,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn sync_rows(&mut self, columns: usize) {
         let columns = columns.max(1);
-        let mut cards: Vec<AnyElement> = entries
-            .iter()
-            .enumerate()
-            .map(|(ix, entry)| self.render_card(offset + ix, entry, cx))
-            .collect();
-        while !cards.len().is_multiple_of(columns) {
-            cards.push(div().flex_1().min_w_0().into_any_element());
+        self.columns = columns;
+        let browsing = self.filter == Filter::All && self.query.trim().is_empty();
+        let key = (columns, self.listed.clone(), browsing);
+        if self.rows_key == key {
+            return;
         }
-        let mut rows = Vec::new();
-        let mut cards = cards.into_iter();
-        loop {
-            let row: Vec<AnyElement> = cards.by_ref().take(columns).collect();
-            if row.is_empty() {
-                break;
+        self.rows.clear();
+        if let Some(catalog) = &self.catalog
+            && !self.listed.is_empty()
+        {
+            let featured: Vec<usize> = if browsing {
+                catalog
+                    .index
+                    .featured
+                    .iter()
+                    .filter_map(|slug| {
+                        self.listed.iter().copied().find(|&ix| {
+                            catalog.index.flows.get(ix).is_some_and(|e| &e.slug == slug)
+                        })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let rest: Vec<usize> = self
+                .listed
+                .iter()
+                .copied()
+                .filter(|ix| !featured.contains(ix))
+                .collect();
+
+            let mut card_offset = 0usize;
+            if !featured.is_empty() {
+                self.rows.push(CatalogRow::Heading {
+                    label: "Featured",
+                    first: true,
+                });
+                for chunk in featured.chunks(columns) {
+                    self.rows.push(CatalogRow::Cards {
+                        entries: chunk.to_vec(),
+                        card_offset,
+                    });
+                    card_offset += chunk.len();
+                }
             }
-            rows.push(h_flex().gap_4().items_stretch().children(row));
+            if !rest.is_empty() {
+                if !featured.is_empty() {
+                    self.rows.push(CatalogRow::Heading {
+                        label: "All flows",
+                        first: false,
+                    });
+                }
+                for chunk in rest.chunks(columns) {
+                    self.rows.push(CatalogRow::Cards {
+                        entries: chunk.to_vec(),
+                        card_offset,
+                    });
+                    card_offset += chunk.len();
+                }
+            }
         }
-        v_flex().gap_4().children(rows)
+        self.list.reset(self.rows.len());
+        self.rows_key = key;
+    }
+
+    fn render_list_row(
+        &mut self,
+        row_ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(row) = self.rows.get(row_ix).cloned() else {
+            return div().into_any_element();
+        };
+        let last = row_ix + 1 == self.rows.len();
+        match row {
+            CatalogRow::Heading { label, first } => div()
+                .pb_3()
+                .when(!first, |this| this.pt_4())
+                .child(heading::section(label, cx))
+                .into_any_element(),
+            CatalogRow::Cards {
+                entries,
+                card_offset,
+            } => {
+                let columns = self.columns.max(1);
+                let mut cells: Vec<AnyElement> = entries
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(col_ix, &entry_ix)| {
+                        let entry = self.catalog.as_ref()?.index.flows.get(entry_ix)?;
+                        Some(self.render_card(card_offset + col_ix, entry_ix, entry, cx))
+                    })
+                    .collect();
+                while cells.len() < columns {
+                    cells.push(div().flex_1().min_w_0().into_any_element());
+                }
+                div()
+                    .flex()
+                    .flex_row()
+                    .w_full()
+                    .gap_4()
+                    .pb_4()
+                    .when(last, |this| this.pb_8())
+                    .children(cells)
+                    .into_any_element()
+            }
+        }
     }
 
     fn render_filters(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -667,25 +852,9 @@ impl Render for CatalogView {
         } else {
             3
         };
-        let entries = self.shown();
-        // The picks sit on top only while nothing narrows the list.
-        let browsing = self.filter == Filter::All && self.query.trim().is_empty();
-        let featured: Vec<&Entry> = match &self.catalog {
-            Some(catalog) if browsing => catalog
-                .index
-                .featured
-                .iter()
-                .filter_map(|slug| entries.iter().find(|entry| &entry.slug == slug).copied())
-                .collect(),
-            _ => Vec::new(),
-        };
-        let rest: Vec<&Entry> = entries
-            .iter()
-            .filter(|entry| !featured.iter().any(|f| f.slug == entry.slug))
-            .copied()
-            .collect();
+        self.sync_rows(columns);
+        let has_entries = !self.listed.is_empty();
         let nothing_loaded = self.catalog.is_none();
-        let label = |text: &'static str, cx: &App| heading::section(text, cx);
 
         v_flex()
             .id("catalog-page")
@@ -767,9 +936,9 @@ impl Render for CatalogView {
                             .id("catalog-scroll")
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .pb_8()
+                            .when(!has_entries, |this| {
+                                this.overflow_y_scroll().track_scroll(&self.scroll).pb_8()
+                            })
                             .when(nothing_loaded && self.loading, |this| {
                                 this.child(
                                     div().text_sm().text_color(muted).child(selectable(
@@ -803,7 +972,7 @@ impl Render for CatalogView {
                                         ),
                                 )
                             })
-                            .when(!nothing_loaded && entries.is_empty(), |this| {
+                            .when(!nothing_loaded && !has_entries, |this| {
                                 this.child(
                                     div()
                                         .id("catalog-none")
@@ -813,37 +982,15 @@ impl Render for CatalogView {
                                         .child(selectable("catalog-no-match", "No flow matches")),
                                 )
                             })
-                            .when(!entries.is_empty(), |this| {
+                            .when(has_entries, |this| {
                                 this.child(
-                                    focus::scroll_area(&self.scroll).child(
-                                        v_flex()
-                                            .gap_8()
-                                            .when(!featured.is_empty(), |this| {
-                                                this.child(
-                                                    v_flex()
-                                                        .gap_3()
-                                                        .child(label("Featured", cx))
-                                                        .child(self.render_grid(
-                                                            &featured, 0, columns, cx,
-                                                        )),
-                                                )
-                                            })
-                                            .when(!rest.is_empty(), |this| {
-                                                this.child(
-                                                    v_flex()
-                                                        .gap_3()
-                                                        .when(!featured.is_empty(), |this| {
-                                                            this.child(label("All flows", cx))
-                                                        })
-                                                        .child(self.render_grid(
-                                                            &rest,
-                                                            featured.len(),
-                                                            columns,
-                                                            cx,
-                                                        )),
-                                                )
-                                            }),
-                                    ),
+                                    list(
+                                        self.list.clone(),
+                                        cx.processor(|this, row_ix, window, cx| {
+                                            this.render_list_row(row_ix, window, cx)
+                                        }),
+                                    )
+                                    .size_full(),
                                 )
                             }),
                     ),

@@ -1,10 +1,12 @@
 // The Flows page: every flow as a card, with search, run, and the way into
 // the editor. Cards form one tab stop with a roving index.
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::time::Duration;
 
 use crate::ui::app_events::{AppEvent, emit};
 use crate::ui::notify;
+use ::notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::{
@@ -33,7 +35,7 @@ use crate::ui::app_view::ActivePage;
 use crate::ui::dialogs::confirm_dialog::{ConfirmDialog, open_confirm_dialog};
 use crate::ui::flows_page::catalog_detail::{Installed, open_catalog_detail};
 use crate::ui::flows_page::flow_card::{
-    LastRun, StripStep, TemplateCard, icon_tile, last_run, running_mark, step_count_label,
+    LastRun, StripStep, TemplateCard, icon_tile, last_run_at, running_mark, step_count_label,
     step_strip, strip_steps, template_card, trigger_chips,
 };
 use crate::ui::flows_page::history_dialog::open_history_dialog;
@@ -41,8 +43,9 @@ use crate::ui::flows_page::share_ui::{export_flow, import_flow_from_dialog, impo
 use crate::ui::flows_page::step_summary::SummaryContext;
 use crate::ui::focus;
 use crate::ui::menu::app_menu;
-use crate::ui::text::{selectable, title_case};
+use crate::ui::text::{folds, selectable, title_case};
 use crate::ui::toolbar;
+use gpui_kit::TestSupportExt;
 
 const KEY_CONTEXT: &str = "FlowsPage";
 /// Wraps the search box so Down and Escape hand off from inside the input.
@@ -129,6 +132,9 @@ fn last_runs(flows: &[Flow]) -> HashMap<String, LastRun> {
 struct CardModel {
     title: SharedString,
     description: SharedString,
+    name_lower: String,
+    name_folded: String,
+    desc_lower: String,
     steps: Vec<StripStep>,
     from_catalog: bool,
     standing: Option<Standing>,
@@ -143,6 +149,9 @@ impl CardModel {
             } else {
                 flow.description.trim().to_string().into()
             },
+            name_lower: flow.name.to_lowercase(),
+            name_folded: folds(&flow.name),
+            desc_lower: flow.description.to_lowercase(),
             steps: strip_steps(flow, summaries),
             from_catalog: catalog::source_of(flow).is_some(),
             standing: catalog.and_then(|catalog| catalog::standing(flow, &catalog.index)),
@@ -218,11 +227,18 @@ pub struct FlowsView {
     grid_focus: FocusHandle,
     focused: Option<usize>,
     columns: usize,
-    /// Id of the flow running from this page, if any.
-    running: Option<String>,
+    /// Ids of flows currently running from this page, allowing multiple
+    /// distinct flows to run concurrently without blocking one another.
+    running_local: HashSet<String>,
     /// Every flow running anywhere (a keybind, the bar, an automation,
-    /// the editor), read from the run registry every other second.
+    /// the editor), updated from the run registry.
     running_ids: HashSet<String>,
+    /// Virtualized row list for the cards grid.
+    list: ListState,
+    rows_key: (usize, Vec<usize>),
+    content_key: u64,
+    /// Timestamp sampled once per render pass for all visible cards.
+    now_ts: i64,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -257,8 +273,12 @@ impl FlowsView {
             grid_focus: focus::tab_stop(cx),
             focused: None,
             columns: 1,
-            running: None,
+            running_local: HashSet::new(),
             running_ids: HashSet::new(),
+            list: ListState::new(0, ListAlignment::Top, px(600.)),
+            rows_key: (0, Vec::new()),
+            content_key: 0,
+            now_ts: chrono::Local::now().timestamp(),
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         };
@@ -266,19 +286,70 @@ impl FlowsView {
         view
     }
 
-    /// Keeps `running_ids` current: the registry is a handful of small
-    /// files, read off the UI thread, and the cards only redraw on a change.
-    /// Started from `main.rs`, like every loop that never ends: a headless
-    /// test window has none, so its scheduler sees only the test's own work.
+    /// Keeps `running_ids` current via inotify on the run registry (falling
+    /// back to a 2 s timer only if the watcher cannot be initialized), so
+    /// cards redraw on change with zero idle CPU wakeups.
     pub fn watch_runs(&self, cx: &mut Context<Self>) {
+        let Some(runs_dir) = running::runs_dir() else {
+            return;
+        };
         cx.spawn(async move |this, cx| {
+            let (tx, rx) = smol::channel::bounded::<()>(1);
+            let target = runs_dir.clone();
+            let mut watcher =
+                ::notify::recommended_watcher(move |event: ::notify::Result<::notify::Event>| {
+                    let Ok(event) = event else { return };
+                    if matches!(event.kind, EventKind::Access(_)) {
+                        return;
+                    }
+                    if event
+                        .paths
+                        .iter()
+                        .any(|p| p.starts_with(&target) || target.starts_with(p))
+                    {
+                        let _ = tx.try_send(());
+                    }
+                })
+                .ok();
+            let mut watching_dir = false;
+            let mut rearm = |watcher: &mut Option<RecommendedWatcher>| {
+                let Some(w) = watcher.as_mut() else { return };
+                if runs_dir.is_dir() {
+                    if !watching_dir {
+                        watching_dir = w.watch(&runs_dir, RecursiveMode::NonRecursive).is_ok();
+                    }
+                } else {
+                    watching_dir = false;
+                    if let Some(ancestor) = runs_dir.ancestors().skip(1).find(|a| a.is_dir()) {
+                        let _ = w.watch(ancestor, RecursiveMode::NonRecursive);
+                    }
+                }
+            };
+            rearm(&mut watcher);
+            let mut first = true;
             loop {
+                if !first {
+                    if watcher.is_some() {
+                        if rx.recv().await.is_err() {
+                            break;
+                        }
+                        rearm(&mut watcher);
+                        cx.background_executor()
+                            .timer(Duration::from_millis(60))
+                            .await;
+                        while rx.try_recv().is_ok() {}
+                        rearm(&mut watcher);
+                    } else {
+                        cx.background_executor().timer(Duration::from_secs(2)).await;
+                    }
+                }
+                first = false;
+
                 let Ok(shown) = this.update(cx, |_, cx| crate::ui::visibility::window_shown(cx))
                 else {
                     break;
                 };
                 if !shown {
-                    cx.background_executor().timer(Duration::from_secs(2)).await;
                     continue;
                 }
                 let ids: HashSet<String> = cx
@@ -297,7 +368,6 @@ impl FlowsView {
                 if !alive {
                     break;
                 }
-                cx.background_executor().timer(Duration::from_secs(2)).await;
             }
         })
         .detach();
@@ -433,15 +503,18 @@ impl FlowsView {
 
     fn apply_filter(&mut self, cx: &mut Context<Self>) {
         let query = self.query.trim().to_lowercase();
+        let folded = folds(&query);
         self.filtered = self
             .flows
             .iter()
+            .zip(&self.cards)
             .enumerate()
-            .filter(|(_, flow)| {
+            .filter(|(_, (flow, card))| {
                 query.is_empty()
-                    || flow.name.to_lowercase().contains(&query)
-                    || flow.description.to_lowercase().contains(&query)
+                    || card.name_lower.contains(&query)
+                    || card.desc_lower.contains(&query)
                     || flow.id.contains(&query)
+                    || (!folded.is_empty() && card.name_folded.contains(&folded))
             })
             .map(|(ix, _)| ix)
             .collect();
@@ -476,8 +549,7 @@ impl FlowsView {
         }
         let ix = ix.min(self.filtered.len() - 1);
         self.focused = Some(ix);
-        // Rows are the scroll container's children.
-        self.scroll.scroll_to_item(ix / self.columns.max(1));
+        self.list.scroll_to_reveal_item(ix / self.columns.max(1));
         cx.notify();
     }
 
@@ -534,26 +606,25 @@ impl FlowsView {
         };
         // The card shows Stop while the flow runs, from here or anywhere
         // else: the same key stops it rather than starting a second run.
-        if self.running_ids.contains(&flow.id) {
+        if self.running_ids.contains(&flow.id) || self.running_local.contains(&flow.id) {
             self.stop(filtered_ix, window, cx);
-            return;
-        }
-        if self.running.is_some() {
-            notify::warning(window, "A flow is already running", cx);
             return;
         }
         if flow.enabled_steps() == 0 {
             notify::warning(window, "This flow has no steps to run", cx);
             return;
         }
-        self.running = Some(flow.id.clone());
+        let id = flow.id.clone();
+        self.running_local.insert(id.clone());
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let outcome = run_in_thread(flow.clone()).await;
-            let id = flow.id.clone();
-            let last = cx.background_spawn(async move { history::last(&id) }).await;
+            let last_id = id.clone();
+            let last = cx
+                .background_spawn(async move { history::last(&last_id) })
+                .await;
             this.update_in(cx, |this, window, cx| {
-                this.running = None;
+                this.running_local.remove(&id);
                 if let Some(run) = last {
                     this.last_runs
                         .insert(flow.id.clone(), (run.started, run.result));
@@ -753,8 +824,7 @@ impl FlowsView {
     ) -> impl IntoElement {
         let theme = cx.theme();
         let focused = grid_focused && self.focused == Some(filtered_ix);
-        let running =
-            self.running.as_deref() == Some(&flow.id) || self.running_ids.contains(&flow.id);
+        let running = self.running_local.contains(&flow.id) || self.running_ids.contains(&flow.id);
         let on_click_ix = filtered_ix;
         let from_catalog = card.from_catalog;
         let pinned = self.pinned.contains(&flow.id);
@@ -915,43 +985,76 @@ impl FlowsView {
                     .child(if running {
                         running_mark(filtered_ix, cx).into_any_element()
                     } else {
+                        let now_ts = self.now_ts;
                         div()
                             .children(
                                 self.last_runs
                                     .get(&flow.id)
-                                    .map(|last| last_run(filtered_ix, *last, cx)),
+                                    .map(|last| last_run_at(filtered_ix, *last, now_ts, cx)),
                             )
                             .into_any_element()
                     }),
             )
     }
 
-    fn render_grid(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let grid_focused = self.grid_focus.is_focused(window);
+    fn sync_list(&mut self) {
         let columns = self.columns.max(1);
-        let rows: Vec<AnyElement> = self
-            .filtered
-            .chunks(columns)
-            .enumerate()
-            .map(|(row_ix, chunk)| {
-                let mut row = h_flex().gap_4().items_stretch();
-                for (col_ix, &flow_ix) in chunk.iter().enumerate() {
-                    let filtered_ix = row_ix * columns + col_ix;
-                    row = row.child(self.render_card(
-                        filtered_ix,
-                        &self.flows[flow_ix],
-                        &self.cards[flow_ix],
-                        grid_focused,
-                        cx,
-                    ));
-                }
-                for _ in chunk.len()..columns {
-                    row = row.child(div().flex_1().min_w_0());
-                }
-                row.into_any_element()
-            })
-            .collect();
-        rows
+        let row_count = self.filtered.len().div_ceil(columns);
+        let key = (columns, self.filtered.clone());
+        if self.rows_key != key {
+            self.list.reset(row_count);
+            self.rows_key = key;
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.focused.hash(&mut hasher);
+        self.pinned.hash(&mut hasher);
+        self.running_local.len().hash(&mut hasher);
+        self.running_ids.len().hash(&mut hasher);
+        self.last_runs.len().hash(&mut hasher);
+        self.chords.len().hash(&mut hasher);
+        let content_key = hasher.finish();
+        if self.content_key != content_key {
+            self.content_key = content_key;
+            self.list.remeasure_items(0..row_count);
+        }
+    }
+
+    fn render_list_row(
+        &mut self,
+        row_ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let columns = self.columns.max(1);
+        let row_count = self.filtered.len().div_ceil(columns);
+        let start = row_ix * columns;
+        let end = (start + columns).min(self.filtered.len());
+        if start >= end {
+            return div().into_any_element();
+        }
+        let grid_focused = self.grid_focus.is_focused(window);
+        let last = row_ix + 1 == row_count;
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .w_full()
+            .gap_4()
+            .pb_4()
+            .when(last, |this| this.pb_8());
+        for (col_ix, &flow_ix) in self.filtered[start..end].iter().enumerate() {
+            let filtered_ix = start + col_ix;
+            row = row.child(self.render_card(
+                filtered_ix,
+                &self.flows[flow_ix],
+                &self.cards[flow_ix],
+                grid_focused,
+                cx,
+            ));
+        }
+        for _ in (end - start)..columns {
+            row = row.child(div().flex_1().min_w_0());
+        }
+        row.into_any_element()
     }
 
     /// Files that could not be read, named above the grid so a typo in a
@@ -1081,6 +1184,8 @@ const PAGE_WIDTH: f32 = 1400.;
 
 impl Render for FlowsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Sample wall-clock time once per render pass for all visible cards.
+        self.now_ts = chrono::Local::now().timestamp();
         // Columns from the width the grid gets, never more than the page.
         let width = window.viewport_size().width.min(px(PAGE_WIDTH));
         self.columns = if width < px(700.) {
@@ -1092,6 +1197,7 @@ impl Render for FlowsView {
         } else {
             4
         };
+        self.sync_list();
 
         v_flex()
             .id("flows-page")
@@ -1208,27 +1314,38 @@ impl Render for FlowsView {
                     .child(self.render_toolbar(cx))
                     .children(self.render_problems(cx))
                     .map(|this| {
-                        let scroll = div()
-                            .id("flows-grid")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .pb_8();
                         if self.filtered.is_empty() {
                             // The empty state's buttons are ordinary tab stops,
                             // so it stays outside the grid's roving focus
                             // container.
-                            this.child(scroll.child(self.render_empty(cx)))
+                            this.child(
+                                div()
+                                    .id("flows-grid")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.scroll)
+                                    .pb_8()
+                                    .child(self.render_empty(cx)),
+                            )
                         } else {
                             this.child(
-                                scroll
+                                div()
+                                    .id("flows-grid")
+                                    .test_support()
                                     .key_context(GRID_CONTEXT)
                                     .track_focus(&self.grid_focus)
-                                    .flex()
-                                    .flex_col()
-                                    .gap_4()
-                                    .children(self.render_grid(window, cx)),
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(
+                                        list(
+                                            self.list.clone(),
+                                            cx.processor(|this, row_ix, window, cx| {
+                                                this.render_list_row(row_ix, window, cx)
+                                            }),
+                                        )
+                                        .size_full(),
+                                    ),
                             )
                         }
                     }),

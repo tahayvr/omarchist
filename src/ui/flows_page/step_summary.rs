@@ -420,6 +420,8 @@ mod tests {
             wm_class: "obsidian".into(),
             terminal: false,
             webapp_url: None,
+            tui_command: None,
+            user_owned: false,
         }];
         let flows = vec![Flow::new("focus".into(), "Focus mode".into())];
         let ctx = SummaryContext {
