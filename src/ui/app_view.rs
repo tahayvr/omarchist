@@ -135,6 +135,14 @@ impl ActivePage {
     }
 }
 
+struct EmptyPage;
+
+impl Render for EmptyPage {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
 pub struct MainWindowView {
     /// Whether the Flows page polls the run registry; `main.rs` turns it
     /// on, headless tests leave it off.
@@ -144,11 +152,13 @@ pub struct MainWindowView {
     watch_settings: bool,
     title_bar: Entity<MainTitleBar>,
     active_page: ActivePage,
-    // The landing page and Themes are always present.
-    dashboard_root: AnyView,
-    dashboard_view: Entity<DashboardView>,
-    themes_root: AnyView,
-    themes_view: Entity<ThemesPage>,
+    empty_root: AnyView,
+    // Pages are created lazily on first visit so launching into one page
+    // never pays the disk/subprocess cost of loading unused pages.
+    dashboard_root: Option<AnyView>,
+    dashboard_view: Option<Entity<DashboardView>>,
+    themes_root: Option<AnyView>,
+    themes_view: Option<Entity<ThemesPage>>,
     // ThemeEdit is created on first navigation to a given theme
     theme_edit_root: Option<AnyView>,
     theme_edit_view: Option<Entity<ThemeEditPage>>,
@@ -191,14 +201,7 @@ impl MainWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // The Dashboard is the landing page and Themes the fallback for a
-        // page not created yet; both are created eagerly.
-        let updates = title_bar.read(cx).updates().clone();
-        let dashboard_view = cx.new(|cx| DashboardView::new(updates, cx));
-        let dashboard_root = dashboard_view.clone().into();
-        let themes_view = cx.new(|cx| ThemesPage::new(window, cx));
-        let themes_root = themes_view.clone().into();
-
+        let empty_root = cx.new(|_| EmptyPage).into();
         let focus_handle = cx.focus_handle();
         let sidebar_focus = focus::tab_stop(cx);
         let initial_sidebar_index = Self::sidebar_index_for(&initial_page).unwrap_or(0);
@@ -208,10 +211,11 @@ impl MainWindowView {
             watch_settings: false,
             title_bar,
             active_page: ActivePage::Dashboard,
-            dashboard_root,
-            dashboard_view,
-            themes_root,
-            themes_view,
+            empty_root,
+            dashboard_root: None,
+            dashboard_view: None,
+            themes_root: None,
+            themes_view: None,
             theme_edit_root: None,
             theme_edit_view: None,
             config_root: None,
@@ -307,19 +311,33 @@ impl MainWindowView {
         });
 
         // A page requested on the command line gets focus; otherwise the
-        // sidebar does.
+        // sidebar does. Only the initial page is instantiated at startup.
         if initial_page != ActivePage::Dashboard {
-            view.navigate_to(initial_page, window, cx);
+            let resolved = match initial_page {
+                ActivePage::ThemeEdit(ref name) if !is_omarchist_theme(name) => {
+                    let message = crate::error::Error::NotOmarchistTheme(name.clone()).to_string();
+                    window.defer(cx, move |window, cx| notify::error(window, message, cx));
+                    ActivePage::Themes
+                }
+                page => page,
+            };
+            view.ensure_page_created(&resolved, window, cx);
+            view.active_page = resolved;
+            if let Some(ix) = Self::sidebar_index_for(&view.active_page) {
+                view.sidebar_index = ix;
+            }
+            view.focus_page_entry(window, cx);
         } else {
+            view.ensure_page_created(&ActivePage::Dashboard, window, cx);
             view.sidebar_focus.focus(window, cx);
         }
 
         view
     }
 
-    /// Quits unless the flow editor holds unsaved changes, in which case it
-    /// asks first. Pending Designer saves are written either way. Returns
-    /// whether the window may close now.
+    /// Quits unless the flow editor holds unsaved changes or an in-app flow
+    /// is actively running, in which case it asks first. Pending Designer and
+    /// Config saves are written either way.
     fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(editor) = &self.theme_edit_view {
             editor.update(cx, |editor, cx| editor.flush_pending_saves(cx));
@@ -327,6 +345,12 @@ impl MainWindowView {
         if let Some(config) = &self.config_view {
             config.update(cx, |config, _| config.flush_pending_save());
         }
+        let my_pid = std::process::id();
+        let active_local_runs: Vec<String> = crate::system::flows::running::list()
+            .into_iter()
+            .filter(|r| r.in_app && r.pid == my_pid)
+            .map(|r| r.id)
+            .collect();
         let dirty = matches!(
             self.active_page,
             ActivePage::FlowEdit(_)
@@ -337,19 +361,45 @@ impl MainWindowView {
             .flow_edit_view
             .as_ref()
             .is_some_and(|editor| editor.read(cx).is_dirty(cx));
-        if !dirty {
+        if !dirty && active_local_runs.is_empty() {
             return true;
         }
         let editor = self.flow_edit_view.clone();
+        let (title, message, confirm_label) = if dirty && !active_local_runs.is_empty() {
+            (
+                "Stop running flow and discard changes?",
+                "A flow is currently running in this window, and the editor has unsaved changes."
+                    .to_string(),
+                "Stop, discard, and quit",
+            )
+        } else if !active_local_runs.is_empty() {
+            (
+                "Stop running flow and quit?",
+                "A flow started in this window is still running. Quitting will stop it."
+                    .to_string(),
+                "Stop and quit",
+            )
+        } else {
+            (
+                "Discard changes and quit?",
+                "This flow has changes that are not saved.".to_string(),
+                "Discard and quit",
+            )
+        };
         open_confirm_dialog(
             ConfirmDialog {
-                title: "Discard changes and quit?",
-                message: "This flow has changes that are not saved.".to_string(),
-                confirm_label: "Discard and quit",
+                title,
+                message,
+                confirm_label,
                 danger: true,
             },
             move |_, cx| {
-                if let Some(editor) = &editor {
+                for id in &active_local_runs {
+                    crate::system::flows::running::stop_local(id);
+                }
+                if dirty
+                    && let Some(editor) = &editor
+                {
                     editor.update(cx, |editor, _| editor.discard());
                 }
                 cx.quit();
@@ -412,7 +462,11 @@ impl MainWindowView {
                 // no file changed).
                 Some(view) => view.update(cx, |view, cx| view.visit(window, cx)),
                 None => {
+                    let collapsed = self.sidebar_should_be_collapsed(window);
                     let keybinds_view = cx.new(|cx| KeybindsView::new(window, cx));
+                    keybinds_view.update(cx, |view, cx| {
+                        view.set_sidebar_collapsed(collapsed, cx);
+                    });
                     self.keybinds_root = Some(keybinds_view.clone().into());
                     self.keybinds_view = Some(keybinds_view);
                 }
@@ -492,14 +546,30 @@ impl MainWindowView {
                     self.about_view = Some(about_view);
                 }
             }
-            // Always present; a visit reads its cards again.
-            ActivePage::Dashboard => self.dashboard_view.update(cx, |view, cx| view.refresh(cx)),
-            // Themes is always present; a visit rescans, because the editor,
-            // the CLI and Omarchy itself change the folder behind its back.
-            ActivePage::Themes => {
-                self.themes_view
-                    .update(cx, |view, cx| view.refresh_themes(window, cx));
-            }
+            ActivePage::Dashboard => match &self.dashboard_view {
+                Some(view) => view.update(cx, |view, cx| view.refresh(cx)),
+                None => {
+                    let updates = self.title_bar.read(cx).updates().clone();
+                    let dashboard_view = cx.new(|cx| DashboardView::new(updates, cx));
+                    if self.watch_runs {
+                        dashboard_view.update(cx, |view, cx| view.watch_runs(cx));
+                    }
+                    self.dashboard_root = Some(dashboard_view.clone().into());
+                    self.dashboard_view = Some(dashboard_view);
+                }
+            },
+            ActivePage::Themes => match &self.themes_view {
+                Some(view) => view.update(cx, |view, cx| view.refresh_themes(window, cx)),
+                None => {
+                    let collapsed = self.sidebar_should_be_collapsed(window);
+                    let themes_view = cx.new(|cx| ThemesPage::new(window, cx));
+                    themes_view.update(cx, |view, cx| {
+                        view.set_sidebar_collapsed(collapsed, cx);
+                    });
+                    self.themes_root = Some(themes_view.clone().into());
+                    self.themes_view = Some(themes_view);
+                }
+            },
         }
     }
 
@@ -615,12 +685,16 @@ impl MainWindowView {
     /// Focuses the active page's entry control (search box, tab strip, …).
     fn focus_page_entry(&self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.active_page {
-            ActivePage::Dashboard => self
-                .dashboard_view
-                .update(cx, |v, cx| v.focus_entry(window, cx)),
-            ActivePage::Themes => self
-                .themes_view
-                .update(cx, |v, cx| v.focus_entry(window, cx)),
+            ActivePage::Dashboard => {
+                if let Some(view) = &self.dashboard_view {
+                    view.update(cx, |v, cx| v.focus_entry(window, cx));
+                }
+            }
+            ActivePage::Themes => {
+                if let Some(view) = &self.themes_view {
+                    view.update(cx, |v, cx| v.focus_entry(window, cx));
+                }
+            }
             ActivePage::ThemeEdit(_) => {
                 if let Some(view) = &self.theme_edit_view {
                     view.update(cx, |v, cx| v.focus_entry(window, cx));
@@ -685,10 +759,15 @@ impl MainWindowView {
     /// Ctrl+R: reload whatever the active page shows.
     fn reload_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.active_page {
-            ActivePage::Dashboard => self.dashboard_view.update(cx, |view, cx| view.refresh(cx)),
+            ActivePage::Dashboard => {
+                if let Some(view) = &self.dashboard_view {
+                    view.update(cx, |view, cx| view.refresh(cx));
+                }
+            }
             ActivePage::Themes | ActivePage::ThemeEdit(_) => {
-                self.themes_view
-                    .update(cx, |page, cx| page.refresh_themes(window, cx));
+                if let Some(view) = &self.themes_view {
+                    view.update(cx, |page, cx| page.refresh_themes(window, cx));
+                }
             }
             ActivePage::Keybinds => {
                 if let Some(view) = &self.keybinds_view {
@@ -780,12 +859,16 @@ impl MainWindowView {
             AppEvent::OpenSettings => self.open_settings(window, cx),
             AppEvent::OpenOmarchy => self.open_omarchy(window, cx),
             AppEvent::RefreshThemes => {
-                self.themes_view.update(cx, |themes_page, cx| {
-                    themes_page.refresh_themes(window, cx);
-                });
+                if let Some(view) = &self.themes_view {
+                    view.update(cx, |themes_page, cx| {
+                        themes_page.refresh_themes(window, cx);
+                    });
+                }
             }
             AppEvent::RefreshDashboard => {
-                self.dashboard_view.update(cx, |view, cx| view.refresh(cx));
+                if let Some(view) = &self.dashboard_view {
+                    view.update(cx, |view, cx| view.refresh(cx));
+                }
             }
             AppEvent::OpenConfiguration(item_id) => {
                 self.navigate_to(ActivePage::Configuration, window, cx);
@@ -811,6 +894,9 @@ impl MainWindowView {
                     view.update(cx, |view, cx| view.open_add(window, cx));
                 }
             }
+            AppEvent::ApplyTheme(theme_dir) => {
+                crate::ui::theme_apply::apply_theme(theme_dir, window, cx);
+            }
             AppEvent::ToggleSidebar => {
                 self.toggle_sidebar(window, cx);
             }
@@ -825,48 +911,24 @@ impl MainWindowView {
     }
 
     fn current_page_view(&self) -> AnyView {
+        let fallback = || self.empty_root.clone();
         match &self.active_page {
-            ActivePage::Dashboard => self.dashboard_root.clone(),
-            ActivePage::Themes => self.themes_root.clone(),
-            ActivePage::ThemeEdit(_) => self
-                .theme_edit_root
-                .clone()
-                .unwrap_or_else(|| self.themes_root.clone()),
-            ActivePage::Configuration => self
-                .config_root
-                .clone()
-                .unwrap_or_else(|| self.themes_root.clone()),
-            ActivePage::Keybinds => self
-                .keybinds_root
-                .clone()
-                .unwrap_or_else(|| self.themes_root.clone()),
-            ActivePage::Flows => self
-                .flows_root
-                .clone()
-                .unwrap_or_else(|| self.themes_root.clone()),
+            ActivePage::Dashboard => self.dashboard_root.clone().unwrap_or_else(fallback),
+            ActivePage::Themes => self.themes_root.clone().unwrap_or_else(fallback),
+            ActivePage::ThemeEdit(_) => self.theme_edit_root.clone().unwrap_or_else(fallback),
+            ActivePage::Configuration => self.config_root.clone().unwrap_or_else(fallback),
+            ActivePage::Keybinds => self.keybinds_root.clone().unwrap_or_else(fallback),
+            ActivePage::Flows => self.flows_root.clone().unwrap_or_else(fallback),
             ActivePage::FlowEdit(_)
             | ActivePage::FlowNew(_)
             | ActivePage::FlowImport(_)
-            | ActivePage::FlowUpdate(..) => self
-                .flow_edit_root
-                .clone()
-                .unwrap_or_else(|| self.themes_root.clone()),
-            ActivePage::FlowTemplates => self
-                .flow_templates_root
-                .clone()
-                .unwrap_or_else(|| self.themes_root.clone()),
-            ActivePage::FlowCatalog => self
-                .flow_catalog_root
-                .clone()
-                .unwrap_or_else(|| self.themes_root.clone()),
-            ActivePage::Software => self
-                .software_root
-                .clone()
-                .unwrap_or_else(|| self.themes_root.clone()),
-            ActivePage::About => self
-                .about_root
-                .clone()
-                .unwrap_or_else(|| self.themes_root.clone()),
+            | ActivePage::FlowUpdate(..) => self.flow_edit_root.clone().unwrap_or_else(fallback),
+            ActivePage::FlowTemplates => {
+                self.flow_templates_root.clone().unwrap_or_else(fallback)
+            }
+            ActivePage::FlowCatalog => self.flow_catalog_root.clone().unwrap_or_else(fallback),
+            ActivePage::Software => self.software_root.clone().unwrap_or_else(fallback),
+            ActivePage::About => self.about_root.clone().unwrap_or_else(fallback),
         }
     }
 
@@ -941,8 +1003,9 @@ impl MainWindowView {
     /// Flows page made later. `main.rs` calls it; tests never do.
     pub fn watch_runs(&mut self, cx: &mut Context<Self>) {
         self.watch_runs = true;
-        self.dashboard_view
-            .update(cx, |view, cx| view.watch_runs(cx));
+        if let Some(view) = &self.dashboard_view {
+            view.update(cx, |view, cx| view.watch_runs(cx));
+        }
         if let Some(view) = &self.flows_view {
             view.update(cx, |view, cx| view.watch_runs(cx));
         }
@@ -961,7 +1024,9 @@ impl MainWindowView {
     fn on_window_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_page {
             ActivePage::Dashboard if self.watch_runs => {
-                self.dashboard_view.update(cx, |view, cx| view.poll(cx));
+                if let Some(view) = &self.dashboard_view {
+                    view.update(cx, |view, cx| view.poll(cx));
+                }
             }
             ActivePage::Configuration if self.watch_settings => {
                 if let Some(view) = &self.config_view {
@@ -975,8 +1040,9 @@ impl MainWindowView {
     /// The Configuration page watches only while it is the page shown.
     fn sync_settings_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let on_dashboard = self.active_page == ActivePage::Dashboard;
-        self.dashboard_view
-            .update(cx, |view, cx| view.set_shown(on_dashboard, cx));
+        if let Some(view) = &self.dashboard_view {
+            view.update(cx, |view, cx| view.set_shown(on_dashboard, cx));
+        }
         let shown = self.active_page == ActivePage::Configuration;
         let allowed = self.watch_settings;
         if let Some(view) = &self.config_view {
@@ -1042,10 +1108,18 @@ impl MainWindowView {
     /// outlives the window's width.
     fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
         let collapsed = self.sidebar_should_be_collapsed(window);
+        let new_collapsed = !collapsed;
         self.sidebar_expanded = Some(collapsed);
-        self.themes_view.update(cx, |themes_page, cx| {
-            themes_page.set_sidebar_collapsed(!collapsed, cx);
-        });
+        if let Some(view) = &self.themes_view {
+            view.update(cx, |themes_page, cx| {
+                themes_page.set_sidebar_collapsed(new_collapsed, cx);
+            });
+        }
+        if let Some(view) = &self.keybinds_view {
+            view.update(cx, |view, cx| {
+                view.set_sidebar_collapsed(new_collapsed, cx);
+            });
+        }
         cx.notify();
     }
 }
@@ -1116,15 +1190,6 @@ impl SidebarItem for SidebarNav {
 impl Render for MainWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sidebar_should_be_collapsed = self.sidebar_should_be_collapsed(window);
-
-        self.themes_view.update(cx, |themes_page, cx| {
-            themes_page.set_sidebar_collapsed(sidebar_should_be_collapsed, cx);
-        });
-        if let Some(view) = &self.keybinds_view {
-            view.update(cx, |view, cx| {
-                view.set_sidebar_collapsed(sidebar_should_be_collapsed, cx)
-            });
-        }
 
         div()
             .id("main-window-root")

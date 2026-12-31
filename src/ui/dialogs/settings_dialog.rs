@@ -892,7 +892,13 @@ impl SettingsPanel {
         )
     }
 
-    fn render_nav(&self, query: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_nav(
+        &self,
+        query: &str,
+        compact: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let nav_focused = self.nav_focus.is_focused(window);
         let radius = cx.theme().radius;
         let transparent = cx.theme().transparent;
@@ -939,7 +945,12 @@ impl SettingsPanel {
                     .child(item.render(("settings-page-item", ix), window, cx))
             })
             .collect::<Vec<_>>();
-        v_flex()
+        let container = if compact {
+            h_flex().w_full().flex_wrap().gap_1().pb_2()
+        } else {
+            v_flex().w(px(200.)).flex_none().gap_1().pr_4()
+        };
+        container
             .id("settings-nav")
             .test_support()
             .key_context(NAV_CONTEXT)
@@ -959,10 +970,6 @@ impl SettingsPanel {
             .on_action(cx.listener(|this, _: &settings_nav::Activate, window, cx| {
                 focus::focus_first_in(&this.content_focus, window, cx);
             }))
-            .w(px(200.))
-            .flex_none()
-            .gap_1()
-            .pr_4()
             .cursor_pointer()
             .children(items)
             .into_any_element()
@@ -971,6 +978,7 @@ impl SettingsPanel {
 
 impl Render for SettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let compact = window.viewport_size().width < px(640.);
         let query = self.query(cx);
         let pages: Vec<AnyElement> = if query.is_empty() {
             self.render_page(self.page, "", cx).into_iter().collect()
@@ -981,7 +989,41 @@ impl Render for SettingsPanel {
         };
         let empty = pages.is_empty();
         let muted = cx.theme().muted_foreground;
-        let nav = self.render_nav(&query, window, cx);
+        let nav = self.render_nav(&query, compact, window, cx);
+        let content = div()
+            .id("settings-content")
+            .flex_1()
+            .min_w_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .child(
+                focus::scroll_area(&self.scroll)
+                    .track_focus(&self.content_focus)
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap_6()
+                            .pb_4()
+                            .pr_3()
+                            .when(empty, |this| {
+                                this.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(muted)
+                                        .child("No settings match your search."),
+                                )
+                            })
+                            .children(pages),
+                    ),
+            )
+            .vertical_scrollbar(&self.scroll);
+        let body = if compact {
+            div().flex().flex_col().flex_1().min_h_0().child(nav).child(content)
+        } else {
+            // Not `h_flex`: its `items_center` would stop the content
+            // from filling the row's height, which it needs to scroll.
+            div().flex().flex_row().flex_1().min_h_0().child(nav).child(content)
+        };
         v_flex()
             .id("settings-panel")
             .h(focus::dialog_height(540., window))
@@ -989,39 +1031,7 @@ impl Render for SettingsPanel {
             .child(toolbar::search(
                 toolbar::search_input(&self.search).id("settings-search"),
             ))
-            .child(
-                // Not `h_flex`: its `items_center` would stop the content
-                // from filling the row's height, which it needs to scroll.
-                div().flex().flex_row().flex_1().min_h_0().child(nav).child(
-                    div()
-                        .id("settings-content")
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll)
-                        .child(
-                            focus::scroll_area(&self.scroll)
-                                .track_focus(&self.content_focus)
-                                .child(
-                                    v_flex()
-                                        .w_full()
-                                        .gap_6()
-                                        .pb_4()
-                                        .pr_3()
-                                        .when(empty, |this| {
-                                            this.child(
-                                                div()
-                                                    .text_sm()
-                                                    .text_color(muted)
-                                                    .child("No settings match your search."),
-                                            )
-                                        })
-                                        .children(pages),
-                                ),
-                        )
-                        .vertical_scrollbar(&self.scroll),
-                ),
-            )
+            .child(body)
     }
 }
 

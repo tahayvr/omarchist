@@ -1,4 +1,6 @@
 // The keyboard shortcuts help dialog, generated from the shortcut table.
+use std::rc::Rc;
+
 use gpui::*;
 use gpui_component::{ActiveTheme, WindowExt, h_flex, scroll::ScrollableElement, v_flex};
 
@@ -8,9 +10,11 @@ use crate::ui::focus;
 use crate::ui::heading;
 use crate::ui::shortcuts;
 
-/// Renders a keystroke such as `ctrl-shift-r` as keycaps.
-fn key_caps(keys: &str, cx: &App) -> AnyElement {
-    let theme = cx.theme();
+type ParsedRow = (&'static str, Vec<Vec<String>>);
+type ParsedGroup = (&'static str, Vec<ParsedRow>);
+
+/// Parses a keystroke string such as `ctrl-shift-r` into display keycap labels once.
+fn parse_key_caps(keys: &str) -> Vec<String> {
     let mut parts: Vec<String> = Vec::new();
     for stroke in keys.split_whitespace() {
         let Ok(keystroke) = Keystroke::parse_with_os(stroke, OperatingSystem::Linux) else {
@@ -32,9 +36,14 @@ fn key_caps(keys: &str, cx: &App) -> AnyElement {
         }
         parts.push(key_label(&keystroke.key));
     }
+    parts
+}
 
+/// Renders pre-parsed keycap labels.
+fn render_key_caps(parts: &[String], cx: &App) -> AnyElement {
+    let theme = cx.theme();
     let mut row = h_flex().gap_1().items_center();
-    for (ix, part) in parts.into_iter().enumerate() {
+    for (ix, part) in parts.iter().enumerate() {
         if ix > 0 {
             row = row.child(
                 div()
@@ -52,8 +61,7 @@ fn key_caps(keys: &str, cx: &App) -> AnyElement {
                 .border_color(theme.border)
                 .bg(theme.secondary)
                 .text_xs()
-                .font_family("JetBrainsMono Nerd Font Mono")
-                .child(part),
+                .child(part.clone()),
         );
     }
     row.into_any_element()
@@ -86,39 +94,64 @@ pub fn open_shortcuts_dialog(window: &mut Window, cx: &mut App) {
     let list_focus = focus::tab_stop(cx);
     let focus_list = list_focus.clone();
     let scroll = ScrollHandle::new();
+
+    // Precompute all parsed shortcut groups once outside the per-frame dialog closure.
+    let precomputed: Rc<Vec<ParsedGroup>> = Rc::new(
+        shortcuts::help_rows()
+            .into_iter()
+            .map(|(group, rows)| {
+                let parsed_rows = rows
+                    .into_iter()
+                    .map(|(label, keys)| {
+                        let bindings = keys.iter().map(|k| parse_key_caps(k)).collect();
+                        (label, bindings)
+                    })
+                    .collect();
+                (group, parsed_rows)
+            })
+            .collect(),
+    );
+
     window.open_dialog(cx, move |dialog, window, cx| {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let border = theme.border;
 
-        let groups = shortcuts::help_rows().into_iter().map(|(group, rows)| {
-            v_flex()
-                .gap_1p5()
-                .child(heading::section(group, cx))
-                .children(rows.into_iter().map(|(label, keys)| {
-                    h_flex()
-                        .justify_between()
-                        .items_center()
-                        .gap_4()
-                        .py_0p5()
-                        .child(div().text_sm().child(label))
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .items_center()
-                                .children(keys.iter().enumerate().flat_map(|(ix, keys)| {
-                                    let mut items = Vec::new();
-                                    if ix > 0 {
-                                        items.push(
-                                            div().text_xs().text_color(muted).child("or").into_any_element(),
-                                        );
-                                    }
-                                    items.push(key_caps(keys, cx));
-                                    items
-                                })),
-                        )
-                })).into_any_element()
-        }).collect::<Vec<_>>();
+        let groups = precomputed
+            .iter()
+            .map(|(group, rows)| {
+                v_flex()
+                    .gap_1p5()
+                    .child(heading::section(*group, cx))
+                    .children(rows.iter().map(|(label, bindings)| {
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .gap_4()
+                            .py_0p5()
+                            .child(div().text_sm().child(*label))
+                            .child(
+                                h_flex().gap_2().items_center().children(
+                                    bindings.iter().enumerate().flat_map(|(ix, parts)| {
+                                        let mut items = Vec::new();
+                                        if ix > 0 {
+                                            items.push(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(muted)
+                                                    .child("or")
+                                                    .into_any_element(),
+                                            );
+                                        }
+                                        items.push(render_key_caps(parts, cx));
+                                        items
+                                    }),
+                                ),
+                            )
+                    }))
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
 
         dialog
             .title("Keyboard shortcuts")

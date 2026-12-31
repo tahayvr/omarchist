@@ -125,10 +125,17 @@ impl Render for AboutView {
                             .outline()
                             .cursor_pointer()
                             .tooltip("Versions to paste into a bug report")
-                            .on_click(|_, window, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(debug_info()));
-                                notify::success(window, "Debug info copied", cx);
-                            }),
+                            .on_click(cx.listener(|_, _, window, cx| {
+                                cx.spawn_in(window, async move |_, cx| {
+                                    let info = cx.background_spawn(async { debug_info() }).await;
+                                    cx.update(|window, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(info));
+                                        notify::success(window, "Debug info copied", cx);
+                                    })
+                                    .ok();
+                                })
+                                .detach();
+                            })),
                     ),
             )
             .child(

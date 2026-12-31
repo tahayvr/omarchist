@@ -53,8 +53,7 @@ struct FlowsMenu {
 }
 
 impl FlowsMenu {
-    fn current(&mut self) -> Vec<MenuFlow> {
-        // Taken before the read: a change made during it is read next time.
+    fn refresh_blocking(&mut self) {
         let stamp = folder_stamp();
         if self.read_at.as_ref() != Some(&stamp) {
             self.flows = load_flows()
@@ -68,6 +67,9 @@ impl FlowsMenu {
                 .collect();
             self.read_at = Some(stamp);
         }
+    }
+
+    fn snapshot(&self) -> Vec<MenuFlow> {
         self.flows.clone()
     }
 }
@@ -85,12 +87,11 @@ impl MainTitleBar {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let updates = cx.new(|_| OmarchyUpdates::new());
         let observer = cx.observe(&updates, |_, _, cx| cx.notify());
-        // Read once off the UI thread, so the first open lists the folder
-        // without parsing it.
+        // Read once off the UI thread, so opening the menu never blocks on TOML I/O.
         let flows_menu = Arc::new(Mutex::new(FlowsMenu::default()));
         let warm = flows_menu.clone();
         cx.background_spawn(async move {
-            warm.lock().unwrap_or_else(|e| e.into_inner()).current();
+            warm.lock().unwrap_or_else(|e| e.into_inner()).refresh_blocking();
         })
         .detach();
         Self {
@@ -172,8 +173,14 @@ impl Render for MainTitleBar {
                             .ghost()
                             .cursor_pointer()
                             .dropdown_menu(move |menu: PopupMenu, window, cx| {
-                                // Checked on every open so the list matches the flows folder.
-                                let flows = flows_menu.lock().unwrap_or_else(|e| e.into_inner()).current();
+                                // Use the cached snapshot immediately and schedule a background
+                                // folder check so opening the menu never blocks the UI thread.
+                                let flows = flows_menu.lock().unwrap_or_else(|e| e.into_inner()).snapshot();
+                                let refresh = flows_menu.clone();
+                                cx.background_spawn(async move {
+                                    refresh.lock().unwrap_or_else(|e| e.into_inner()).refresh_blocking();
+                                })
+                                .detach();
                                 let menu = menu.menu("New flow", Box::new(app_menu::NewFlow))
                                     .menu("New from template", Box::new(app_menu::NewFlowFromTemplate))
                                     .menu("Catalog", Box::new(app_menu::OpenCatalog))

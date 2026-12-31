@@ -29,6 +29,8 @@ pub enum AppEvent {
     OpenKeybinds(String),
     /// Open Keybinds with the dialog that adds a bind.
     AddKeybind,
+    /// Apply a theme by folder name (e.g. from the Omnibox command palette).
+    ApplyTheme(String),
     ToggleSidebar,
     ReloadUiTheme,
     /// A failure to report as an error toast, from code without a window.
