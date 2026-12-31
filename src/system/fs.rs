@@ -7,8 +7,11 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::{Error, Result};
+
+static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
 
 /// Writes `contents` to `path` by writing a temporary sibling and renaming it
 /// over the target. Follows a symlinked target to its real file and keeps the
@@ -22,9 +25,10 @@ pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>, what: &str) -> Resu
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or(Error::UnknownDirectory("file name"))?;
-    // A dotfile: `omarchy-theme-set` copies theme folders with `*`, which
-    // skips it, so a stray temp file never ends up in a staged theme.
-    let tmp = dir.join(format!(".{name}.tmp"));
+    // A dotfile with pid + counter: `omarchy-theme-set` copies theme folders
+    // with `*`, which skips dotfiles, and concurrent writers never collide.
+    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{name}.{}-{seq}.tmp", std::process::id()));
     fs::write(&tmp, contents).map_err(|e| Error::io(format!("Failed to write {what}"), e))?;
     if let Ok(metadata) = fs::metadata(&target) {
         let _ = fs::set_permissions(&tmp, metadata.permissions());

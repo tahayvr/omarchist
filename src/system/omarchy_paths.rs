@@ -94,6 +94,11 @@ pub fn current_theme_name_file() -> Option<PathBuf> {
     omarchy_state_dir().map(|d| d.join("current").join("theme.name"))
 }
 
+// `~/.local/state/omarchy/current/icons.revision` — bumped whenever themed app icons redraw.
+pub fn icons_revision_file() -> Option<PathBuf> {
+    omarchy_state_dir().map(|d| d.join("current").join("icons.revision"))
+}
+
 // `~/.local/state/omarchy/current/next-theme` — theme-switch staging directory.
 pub fn next_theme_dir() -> Option<PathBuf> {
     omarchy_state_dir().map(|d| d.join("current").join("next-theme"))
@@ -127,15 +132,21 @@ mod command_audit {
         // Commands of the release after 4.6, looked for but never run.
         "omarchy-install-progress",
         "omarchy-remove-app",
+        // Package names and icon assets in `more_apps.rs`.
+        "omarchy-billboard-generator",
+        "omarchy-control",
+        "omarchy-meeting-recorder-bin",
+        "omarchy-task-manager",
         // Element ids in the UI.
         "omarchy-btn",
         "omarchy-dialog",
         "omarchy-notes",
         "omarchy-notes-content",
         "omarchy-panel",
-        // Names tests make up: a fake checkout, a misspelt command.
+        // Names tests make up: a fake checkout, a misspelt command, a fixture script.
         "omarchy-dev-checkout",
         "omarchy-launch-browserr",
+        "omarchy-install-strata-theme",
     ];
 
     fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -170,7 +181,11 @@ mod command_audit {
                 .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_'))
                 .unwrap_or(tail.len());
             let word = tail[..end].trim_end_matches(['.', '-']);
-            if !preceded && word.len() > "omarchy-".len() {
+            if !preceded
+                && word.len() > "omarchy-".len()
+                && !word.ends_with(".png")
+                && !word.ends_with(".svg")
+            {
                 words.push(word.to_string());
             }
             rest = &tail[end.max(1)..];

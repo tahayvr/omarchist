@@ -27,7 +27,7 @@ include = [
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
 gpui-base = "=1.0.0"
-gpui-component = { version = "=1.0.0", features = ["tree-sitter-lua"] }
+gpui-component = "=1.0.0"
 gpui-kit-assets = "=1.0.0"
 # gpui's macros resolve their paths through gpui_kit whenever it is in the
 # dependency graph, so it must be a normal dependency.

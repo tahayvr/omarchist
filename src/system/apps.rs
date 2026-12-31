@@ -1,6 +1,9 @@
 //! Installed applications, read from freedesktop `.desktop` entries.
 use std::collections::HashSet;
+use std::ffi::OsString;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopApp {
@@ -16,11 +19,19 @@ pub struct DesktopApp {
     pub terminal: bool,
     /// Set for Omarchy web apps (`omarchy-launch-webapp <url>`).
     pub webapp_url: Option<String>,
+    /// Set for Omarchy TUI launchers (`xdg-terminal-exec ... -e <cmd>`).
+    pub tui_command: Option<String>,
+    /// True when the `.desktop` entry lives in the user's `XDG_DATA_HOME/applications`.
+    pub user_owned: bool,
 }
 
 impl DesktopApp {
     pub fn is_webapp(&self) -> bool {
         self.webapp_url.is_some()
+    }
+
+    pub fn is_tui_launcher(&self) -> bool {
+        self.tui_command.is_some()
     }
 }
 
@@ -32,6 +43,78 @@ const ICON_SIZES: &[&str] = &[
     "scalable", "64x64", "96x96", "128x128", "48x48", "192x192", "256x256", "512x512",
 ];
 const ICON_THEMES: &[&str] = &["hicolor", "Yaru", "Papirus", "Adwaita", "breeze"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    path: PathBuf,
+    ino: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    len: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AppsStamp {
+    home: Option<OsString>,
+    xdg_data_home: Option<OsString>,
+    xdg_data_dirs: Option<OsString>,
+    dirs: Vec<FileStamp>,
+    icons_revision: Option<FileStamp>,
+}
+
+static APPS_CACHE: OnceLock<Mutex<Option<(AppsStamp, Vec<DesktopApp>)>>> = OnceLock::new();
+
+/// Clears the cached `.desktop` scan so a newly written or removed launcher
+/// shows up on the very next read, even within the same filesystem timestamp.
+pub fn invalidate_apps_cache() {
+    if let Some(cache) = APPS_CACHE.get() {
+        *cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        path: path.to_path_buf(),
+        ino: meta.ino(),
+        mtime: meta.mtime(),
+        mtime_nsec: meta.mtime_nsec(),
+        len: meta.len(),
+    })
+}
+
+fn collect_dir_stamps(root: &Path, out: &mut Vec<FileStamp>) {
+    if let Some(stamp) = file_stamp(root) {
+        out.push(stamp);
+        if let Ok(entries) = std::fs::read_dir(root) {
+            let mut subdirs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            subdirs.sort();
+            for sub in subdirs {
+                collect_dir_stamps(&sub, out);
+            }
+        }
+    }
+}
+
+fn current_apps_stamp(dirs: &[PathBuf]) -> AppsStamp {
+    let mut dir_stamps = Vec::new();
+    for dir in dirs {
+        collect_dir_stamps(&dir.join("applications"), &mut dir_stamps);
+    }
+    let icons_revision =
+        crate::system::omarchy_paths::icons_revision_file().and_then(|p| file_stamp(&p));
+    AppsStamp {
+        home: std::env::var_os("HOME"),
+        xdg_data_home: std::env::var_os("XDG_DATA_HOME"),
+        xdg_data_dirs: std::env::var_os("XDG_DATA_DIRS"),
+        dirs: dir_stamps,
+        icons_revision,
+    }
+}
 
 fn home() -> Option<PathBuf> {
     dirs::home_dir()
@@ -59,25 +142,62 @@ fn data_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+fn existing_icon_dirs() -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(data) = data_home() {
+        candidates.push(data.join("applications/icons"));
+        for theme in ICON_THEMES {
+            for size in ICON_SIZES {
+                candidates.push(data.join(format!("icons/{theme}/{size}/apps")));
+            }
+        }
+    }
+    for base in ["/usr/share/icons", "/usr/local/share/icons"] {
+        for theme in ICON_THEMES {
+            for size in ICON_SIZES {
+                candidates.push(PathBuf::from(format!("{base}/{theme}/{size}/apps")));
+            }
+        }
+    }
+    candidates.push(PathBuf::from("/usr/share/pixmaps"));
+    candidates.retain(|dir| dir.is_dir());
+    candidates
+}
+
 /// Every launchable application visible in menus, user entries first,
 /// sorted by name. Later directories never override an earlier id.
 pub fn installed_apps() -> Vec<DesktopApp> {
+    let dirs = data_dirs();
+    let stamp = current_apps_stamp(&dirs);
+    let cache = APPS_CACHE.get_or_init(|| Mutex::new(None));
+    if let Some((cached_stamp, cached_apps)) =
+        &*cache.lock().unwrap_or_else(|e| e.into_inner())
+        && *cached_stamp == stamp
+    {
+        return cached_apps.clone();
+    }
+
+    let user_apps_root = data_home().map(|d| d.join("applications"));
+    let icon_dirs = existing_icon_dirs();
     let mut seen = HashSet::new();
     let mut apps = Vec::new();
-    for dir in data_dirs() {
+    for dir in dirs {
         let root = dir.join("applications");
+        let is_user_dir = user_apps_root.as_ref() == Some(&root);
         for (id, path) in desktop_files(&root) {
             if !seen.insert(id.clone()) {
                 continue;
             }
             if let Ok(content) = std::fs::read_to_string(&path)
-                && let Some(app) = parse_desktop_entry(&id, &content)
+                && let Some(mut app) = parse_desktop_entry_with_dirs(&id, &content, &icon_dirs)
             {
+                app.user_owned = is_user_dir;
                 apps.push(app);
             }
         }
     }
     apps.sort_by_key(|a| a.name.to_lowercase());
+    *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((stamp, apps.clone()));
     apps
 }
 
@@ -104,9 +224,30 @@ fn desktop_files(root: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
+fn extract_tui_command(exec: &str) -> Option<String> {
+    let words = crate::system::keybinds::action::shell_split(exec);
+    let first = words.first()?.as_str();
+    let first_base = first.rsplit('/').next().unwrap_or(first);
+    if first_base != "xdg-terminal-exec" && first != "$TERMINAL" {
+        return None;
+    }
+    let pos = words.iter().position(|w| w == "-e")?;
+    let tail = &words[pos + 1..];
+    (!tail.is_empty()).then(|| tail.join(" "))
+}
+
 /// Parses the `[Desktop Entry]` group. Returns `None` for entries that
 /// should not appear in a launcher.
 pub fn parse_desktop_entry(id: &str, content: &str) -> Option<DesktopApp> {
+    let icon_dirs = existing_icon_dirs();
+    parse_desktop_entry_with_dirs(id, content, &icon_dirs)
+}
+
+fn parse_desktop_entry_with_dirs(
+    id: &str,
+    content: &str,
+    icon_dirs: &[PathBuf],
+) -> Option<DesktopApp> {
     let mut in_entry = false;
     let mut name = None;
     let mut exec = None;
@@ -155,11 +296,13 @@ pub fn parse_desktop_entry(id: &str, content: &str) -> Option<DesktopApp> {
     let exec = exec.filter(|e| !e.is_empty())?;
     let webapp_url = exec
         .strip_prefix("omarchy-launch-webapp ")
+        .or_else(|| exec.strip_prefix("omarchy-webapp-handler "))
         .and_then(|rest| {
             crate::system::keybinds::action::shell_split(rest)
                 .into_iter()
                 .next()
         });
+    let tui_command = extract_tui_command(&exec);
     let wm_class = wm_class
         .filter(|c| !c.is_empty() && !c.starts_with("@@"))
         .unwrap_or_else(|| id.to_string());
@@ -168,10 +311,12 @@ pub fn parse_desktop_entry(id: &str, content: &str) -> Option<DesktopApp> {
         id: id.to_string(),
         name,
         exec,
-        icon: icon.and_then(|i| resolve_icon(&i)),
+        icon: icon.and_then(|i| resolve_icon_in(&i, icon_dirs)),
         wm_class,
         terminal,
         webapp_url,
+        tui_command,
+        user_owned: false,
     })
 }
 
@@ -193,28 +338,15 @@ pub fn strip_field_codes(exec: &str) -> String {
 
 /// Finds an icon file for a desktop entry's `Icon=` value.
 pub fn resolve_icon(icon: &str) -> Option<PathBuf> {
+    let dirs = existing_icon_dirs();
+    resolve_icon_in(icon, &dirs)
+}
+
+fn resolve_icon_in(icon: &str, candidates: &[PathBuf]) -> Option<PathBuf> {
     if icon.starts_with('/') {
         let path = PathBuf::from(icon);
         return path.is_file().then_some(path);
     }
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(data) = data_home() {
-        candidates.push(data.join("applications/icons"));
-        for theme in ICON_THEMES {
-            for size in ICON_SIZES {
-                candidates.push(data.join(format!("icons/{theme}/{size}/apps")));
-            }
-        }
-    }
-    for base in ["/usr/share/icons", "/usr/local/share/icons"] {
-        for theme in ICON_THEMES {
-            for size in ICON_SIZES {
-                candidates.push(PathBuf::from(format!("{base}/{theme}/{size}/apps")));
-            }
-        }
-    }
-    candidates.push(PathBuf::from("/usr/share/pixmaps"));
-
     for dir in candidates {
         for ext in ["svg", "png"] {
             let path = dir.join(format!("{icon}.{ext}"));
@@ -248,6 +380,7 @@ mod tests {
         assert_eq!(app.wm_class, "chromium");
         assert!(!app.terminal);
         assert!(app.webapp_url.is_none());
+        assert!(app.tui_command.is_none());
     }
 
     #[test]
@@ -269,6 +402,14 @@ mod tests {
         .unwrap();
         assert!(tui.terminal);
         assert_eq!(tui.wm_class, "btop");
+
+        let omarchy_tui = parse_desktop_entry(
+            "Disk Usage",
+            "[Desktop Entry]\nType=Application\nName=Disk Usage\nExec=xdg-terminal-exec --app-id=TUI.float -e dust\nTerminal=false\n",
+        )
+        .unwrap();
+        assert!(omarchy_tui.is_tui_launcher());
+        assert_eq!(omarchy_tui.tui_command.as_deref(), Some("dust"));
     }
 
     #[test]

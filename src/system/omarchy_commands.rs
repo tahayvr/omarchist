@@ -2,6 +2,10 @@
 //! name that was right when they were written, so a command goes through
 //! [`current`] before it is run, looked for, or compared: whichever of the
 //! two names is installed is the one used, in either direction.
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::sync::{Mutex, OnceLock};
+
 use crate::system::flows::requirements::is_installed;
 
 /// What starts an app in a scope of its own, as `<launcher> -- <command>`:
@@ -62,12 +66,34 @@ const RENAMES: &[Rename] = &[
         "omarchy-setup-security-sudoless-docker",
         "omarchy-security-sudoless-docker",
     ),
+    rename("omarchy-toggle-touchpad", "omarchy-device-touchpad"),
+    rename("omarchy-toggle-touchscreen", "omarchy-device-touchscreen"),
+    rename("omarchy-toggle-hybrid-gpu", "omarchy-device-gpu-hybrid"),
+    rename("omarchy-launch-nautilus-cwd", "omarchy-launch-files-cwd"),
+    rename("omarchy-launch-nautilus", "omarchy-launch-files"),
 ];
+
+fn cached_is_installed(program: &str) -> bool {
+    static CACHE: OnceLock<Mutex<(Option<OsString>, HashMap<String, bool>)>> = OnceLock::new();
+    let path_env = std::env::var_os("PATH");
+    let mutex = CACHE.get_or_init(|| Mutex::new((None, HashMap::new())));
+    let mut guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.0 != path_env {
+        guard.0 = path_env;
+        guard.1.clear();
+    }
+    if let Some(&present) = guard.1.get(program) {
+        return present;
+    }
+    let present = is_installed(program);
+    guard.1.insert(program.to_string(), present);
+    present
+}
 
 /// The launcher to write into a new shortcut or step.
 pub fn app_launcher() -> &'static str {
     let [new, old] = APP_LAUNCHERS;
-    if is_installed(new) || !is_installed(old) {
+    if cached_is_installed(new) || !cached_is_installed(old) {
         new
     } else {
         old
@@ -77,7 +103,7 @@ pub fn app_launcher() -> &'static str {
 /// `command` with every renamed command under the name installed here. A
 /// command neither of whose names is installed is left as written.
 pub fn current(command: &str) -> String {
-    current_with(command, is_installed)
+    current_with(command, cached_is_installed)
 }
 
 /// The other names of a program that was renamed.
