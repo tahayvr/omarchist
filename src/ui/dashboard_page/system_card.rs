@@ -296,6 +296,37 @@ pub struct SystemCard {
     list: RowList,
 }
 
+/// Lays `items` out into rows of `cols` strictly equal-width, equal-height
+/// cells (`flex_basis(0)` so long labels never nudge column edges).
+fn pack_rows(mut items: Vec<AnyElement>, cols: usize) -> Vec<Div> {
+    let cols = cols.max(1);
+    let mut rows = Vec::new();
+    while !items.is_empty() {
+        let rest = items.split_off(cols.min(items.len()));
+        let row = std::mem::replace(&mut items, rest);
+        let fillers = cols - row.len();
+        rows.push(
+            // A plain flex row stretches every cell to the row's tallest box.
+            div()
+                .flex()
+                .flex_row()
+                .w_full()
+                .gap_2()
+                .children(row.into_iter().map(|item| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .flex_basis(px(0.))
+                        .min_w_0()
+                        .child(item)
+                }))
+                .children((0..fillers).map(|_| div().flex_1().flex_basis(px(0.)).min_w_0())),
+        );
+    }
+    rows
+}
+
 impl SystemCard {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let mut card = Self {
@@ -423,17 +454,6 @@ pub(crate) fn meter_of(label: &str, value: &str) -> Option<f32> {
     Some(ratio.clamp(0.0, 1.0))
 }
 
-/// How many tiles go in a row: no more than `fit`, and the rows as even as
-/// they can be (8 tiles where 6 fit make two rows of 4).
-pub(crate) fn per_row(count: usize, fit: usize) -> usize {
-    let fit = fit.max(1);
-    if count == 0 {
-        return fit;
-    }
-    let rows = count.div_ceil(fit);
-    count.div_ceil(rows)
-}
-
 impl SystemCard {
     /// One figure of the strip: its name, its value, a meter when it is a
     /// share, and a chevron when it opens the place that changes it.
@@ -475,6 +495,7 @@ impl SystemCard {
         let ringed = link.is_some_and(|(nth, len)| self.list.ringed(nth, len, window));
         let tile = v_flex()
             .id(("system-tile", ix))
+            .w_full()
             .flex_1()
             .min_w_0()
             .gap_1()
@@ -541,7 +562,7 @@ impl SystemCard {
         }
     }
 
-    fn telemetry_strip(&self, cx: &App) -> Option<AnyElement> {
+    fn telemetry_strip(&self, cols: usize, cx: &App) -> Vec<Div> {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let radius = theme.radius;
@@ -564,8 +585,9 @@ impl SystemCard {
                     "sys-gauge-card-{}",
                     label.to_lowercase()
                 )))
+                .w_full()
                 .flex_1()
-                .min_w(px(140.))
+                .min_w_0()
                 .gap_3()
                 .items_center()
                 .px_3()
@@ -635,8 +657,9 @@ impl SystemCard {
                 let latest = samples.back().map(|s| s.value).unwrap_or(0.0);
                 let data: Vec<Sample> = samples.iter().cloned().collect();
                 v_flex()
+                    .w_full()
                     .flex_1()
-                    .min_w(px(160.))
+                    .min_w_0()
                     .px_3()
                     .py_2()
                     .gap_1()
@@ -693,97 +716,84 @@ impl SystemCard {
             ));
         }
 
-        (!gauges.is_empty()).then(|| {
-            h_flex()
-                .w_full()
-                .gap_2()
-                .flex_wrap()
-                .children(gauges)
-                .into_any_element()
-        })
+        pack_rows(gauges, cols)
     }
 }
 
 impl Render for SystemCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body =
-            if !self.loaded {
-                v_flex()
-                    .p_3()
-                    .gap_2()
-                    .child(h_flex().gap_2().flex_wrap().children(
-                        (0..3).map(|_| Skeleton::new().flex_1().min_w(px(140.)).h(px(62.))),
-                    ))
-                    .child(h_flex().gap_2().flex_wrap().children(
-                        (0..4).map(|_| Skeleton::new().flex_1().min_w(px(140.)).h(px(48.))),
-                    ))
-                    .into_any_element()
-            } else if self.facts.is_empty() {
-                card::empty("Nothing could be read", cx).into_any_element()
-            } else {
-                let telemetry = self.telemetry_strip(cx);
-                // Gauges already present Memory, Disk, and Battery above; keep
-                // the remaining specs in the lower tile grid without duplication.
-                let links = self.links();
-                let len = links.len();
-                let mut tiles: Vec<AnyElement> = self
-                    .facts
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, fact)| {
-                        !matches!(fact.label, "Memory" | "Disk" | "Battery")
-                            || meter_of(fact.label, &fact.value).is_none()
-                    })
-                    .map(|(ix, _)| {
-                        let link = links
-                            .iter()
-                            .position(|(at, _)| *at == ix)
-                            .map(|nth| (nth, len));
-                        self.tile(ix, link, window, cx)
-                    })
-                    .collect();
-                // Rows of equal tiles, as many to a row as fit, spread evenly so
-                // the last row is never two stretched tiles under six.
-                let fit = (f32::from(card_width(3, window, cx)) / 180.0)
-                    .floor()
-                    .max(1.0) as usize;
-                let per_row = per_row(tiles.len(), fit);
-                let mut grid = Vec::new();
-                while !tiles.is_empty() {
-                    let rest = tiles.split_off(per_row.min(tiles.len()));
-                    let row = std::mem::replace(&mut tiles, rest);
-                    let fillers = per_row - row.len();
-                    grid.push(
-                        // A plain flex row stretches its tiles to one height.
-                        div()
-                            .flex()
-                            .flex_row()
-                            .w_full()
-                            .gap_2()
-                            .children(row)
-                            .children((0..fillers).map(|_| div().flex_1().min_w_0())),
-                    );
-                }
-                // The strip is one tab stop over the figures that open a page,
-                // like every list of the Dashboard.
-                let _ = self.list.focus_handle().clone().tab_stop(len > 0);
-                card::with_keys(
-                    v_flex()
-                        .id("dashboard-system-list")
-                        .test_support()
-                        .key_context(card::LIST_CONTEXT)
-                        .track_focus(self.list.focus_handle())
-                        .gap_2()
-                        .p_3(),
-                    len,
-                    cx,
-                    |this| &mut this.list,
-                    Self::open,
-                )
-                .children(telemetry)
-                .children(grid)
+        let width = card_width(3, window, cx);
+        let cols = if width < px(460.) {
+            1
+        } else if width < px(860.) {
+            2
+        } else {
+            4
+        };
+        let body = if !self.loaded {
+            let top = pack_rows(
+                (0..cols)
+                    .map(|_| Skeleton::new().w_full().h(px(68.)).into_any_element())
+                    .collect(),
+                cols,
+            );
+            let bottom = pack_rows(
+                (0..cols)
+                    .map(|_| Skeleton::new().w_full().h(px(52.)).into_any_element())
+                    .collect(),
+                cols,
+            );
+            v_flex()
+                .p_3()
+                .gap_2()
+                .children(top)
+                .children(bottom)
                 .into_any_element()
-            };
+        } else if self.facts.is_empty() {
+            card::empty("Nothing could be read", cx).into_any_element()
+        } else {
+            let telemetry_rows = self.telemetry_strip(cols, cx);
+            // Gauges already present Memory, Disk, and Battery above; keep
+            // the remaining specs in the lower tile grid without duplication.
+            let links = self.links();
+            let len = links.len();
+            let tiles: Vec<AnyElement> = self
+                .facts
+                .iter()
+                .enumerate()
+                .filter(|(_, fact)| {
+                    !matches!(fact.label, "Memory" | "Disk" | "Battery")
+                        || meter_of(fact.label, &fact.value).is_none()
+                })
+                .map(|(ix, _)| {
+                    let link = links
+                        .iter()
+                        .position(|(at, _)| *at == ix)
+                        .map(|nth| (nth, len));
+                    self.tile(ix, link, window, cx)
+                })
+                .collect();
+            let grid = pack_rows(tiles, cols);
+            // The strip is one tab stop over the figures that open a page,
+            // like every list of the Dashboard.
+            let _ = self.list.focus_handle().clone().tab_stop(len > 0);
+            card::with_keys(
+                v_flex()
+                    .id("dashboard-system-list")
+                    .test_support()
+                    .key_context(card::LIST_CONTEXT)
+                    .track_focus(self.list.focus_handle())
+                    .gap_2()
+                    .p_3(),
+                len,
+                cx,
+                |this| &mut this.list,
+                Self::open,
+            )
+            .children(telemetry_rows)
+            .children(grid)
+            .into_any_element()
+        };
         card::frame(
             Head {
                 id: "dashboard-system",
@@ -801,7 +811,7 @@ impl Render for SystemCard {
 
 #[cfg(test)]
 mod tests {
-    use super::{disk_text, displays_text, memory_text, meter_of, per_row, target_of, uptime_text};
+    use super::{disk_text, displays_text, memory_text, meter_of, target_of, uptime_text};
     use crate::ui::app_events::AppEvent;
     use crate::ui::config_page::pages::items;
 
@@ -816,16 +826,6 @@ mod tests {
             };
             assert!(items().any(|item| item.id == id), "{label}: {id}");
         }
-    }
-
-    #[test]
-    fn tiles_spread_evenly_over_rows() {
-        assert_eq!(per_row(8, 6), 4);
-        assert_eq!(per_row(9, 6), 5);
-        assert_eq!(per_row(6, 6), 6);
-        assert_eq!(per_row(7, 3), 3);
-        assert_eq!(per_row(3, 1), 1);
-        assert_eq!(per_row(0, 4), 4);
     }
 
     #[test]
