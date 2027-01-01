@@ -468,7 +468,7 @@ impl BarLayoutView {
             SettingKind::Text => match self.form.as_ref().and_then(|f| f.inputs.get(&def.key)) {
                 Some(input) => div()
                     .w(px(260.))
-                    .flex_none()
+                    .max_w_full()
                     .child(Input::new(input).small())
                     .into_any_element(),
                 None => div().into_any_element(),
@@ -593,7 +593,7 @@ impl BarLayoutView {
             .flex_wrap()
             .justify_between()
             .child(div().flex_1().min_w(px(160.)).child(label))
-            .child(div().flex_none().child(control))
+            .child(div().min_w_0().max_w_full().child(control))
             .into_any_element()
     }
 

@@ -337,8 +337,9 @@ impl Render for OmarchyPanel {
                 // The Omarchy logo's own proportions.
                 div()
                     .w(px(280.))
+                    .max_w_full()
                     .h(px(66.))
-                    .child(img("logo/omarchy-logo.svg").h(relative(1.)).max_w(px(280.))),
+                    .child(img("logo/omarchy-logo.svg").h(relative(1.)).max_w_full()),
             )
             .child(status)
             .child(notes)

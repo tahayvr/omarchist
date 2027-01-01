@@ -1186,13 +1186,13 @@ impl Render for FlowsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Sample wall-clock time once per render pass for all visible cards.
         self.now_ts = chrono::Local::now().timestamp();
-        // Columns from the width the grid gets, never more than the page.
-        let width = window.viewport_size().width.min(px(PAGE_WIDTH));
-        self.columns = if width < px(700.) {
+        // Columns from the real sidebar-aware width, never more than the page.
+        let width = crate::ui::breakpoints::content_width(window, cx).min(px(PAGE_WIDTH));
+        self.columns = if width < px(560.) {
             1
-        } else if width < px(1100.) {
+        } else if width < px(900.) {
             2
-        } else if width < px(1500.) {
+        } else if width < px(1240.) {
             3
         } else {
             4

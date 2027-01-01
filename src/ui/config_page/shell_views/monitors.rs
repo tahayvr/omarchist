@@ -411,8 +411,13 @@ impl MonitorsView {
         let span_w = (max_x - min_x).max(1) as f32;
         let span_h = (max_y - min_y).max(1) as f32;
 
-        let viewport_w: f32 = window.viewport_size().width.into();
-        let canvas_w = (viewport_w - 320.0).clamp(260.0, 680.0);
+        let content_w: f32 = crate::ui::breakpoints::content_width(window, cx).into();
+        let nav_w = if content_w >= crate::ui::breakpoints::COMPACT {
+            220.0
+        } else {
+            0.0
+        };
+        let canvas_w = (content_w - nav_w - 48.0).clamp(240.0, 880.0);
         let canvas_h = 196.0_f32;
         let pad = 16.0_f32;
         let fit = ((canvas_w - pad * 2.0) / span_w)
@@ -502,7 +507,7 @@ impl MonitorsView {
             })
             .collect();
 
-        div()
+        let canvas_box = div()
             .id("monitors-canvas")
             .test_support()
             .key_context(BAR_SECTION_CONTEXT)
@@ -520,14 +525,19 @@ impl MonitorsView {
                 this.select_index(usize::MAX, cx);
             }))
             .relative()
-            .w_full()
+            .w(px(canvas_w))
+            .max_w_full()
             .h(px(canvas_h))
             .rounded(theme.radius_lg)
             .border_1()
             .border_color(focus::focus_border(focused, theme.border, cx))
             .bg(theme.secondary.opacity(0.45))
             .overflow_hidden()
-            .children(tiles)
+            .children(tiles);
+        h_flex()
+            .w_full()
+            .justify_center()
+            .child(canvas_box)
             .into_any_element()
     }
 

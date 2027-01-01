@@ -3,10 +3,13 @@ use gpui::*;
 use gpui_component::{
     ActiveTheme, Icon, Sizable,
     button::{Button, ButtonVariants},
-    h_flex, v_flex,
+    h_flex,
+    kbd::Kbd,
+    v_flex,
 };
 
 use crate::system::config::config_setup::settings;
+use crate::ui::breakpoints;
 use crate::ui::dashboard_page::attention_card::AttentionCard;
 use crate::ui::dashboard_page::flows_card::FlowsCard;
 use crate::ui::dashboard_page::keybinds_card::KeybindsCard;
@@ -61,11 +64,11 @@ pub(crate) fn rows<'a>(order: &[&'a str], columns: usize) -> Vec<Vec<(&'a str, u
 }
 
 /// How many columns the page has at `width`: one on a narrow window, two
-/// from 640 px, three from 1024.
+/// from `breakpoints::COMPACT`, three from `breakpoints::WIDE`.
 pub(crate) fn columns_at(width: Pixels) -> usize {
-    if width < px(640.0) {
+    if width < px(breakpoints::COMPACT) {
         1
-    } else if width < px(1024.0) {
+    } else if width < px(breakpoints::WIDE) {
         2
     } else {
         3
@@ -73,13 +76,12 @@ pub(crate) fn columns_at(width: Pixels) -> usize {
 }
 
 /// Roughly how wide a card of `span` columns is on this window (the
-/// sidebar and the page's padding taken off), for a card that lays its
-/// parts side by side only when they fit.
-pub(crate) fn card_width(span: usize, window: &Window) -> Pixels {
-    let width = window.viewport_size().width;
-    let columns = columns_at(width);
-    let page = (width - px(120.0)).max(px(320.0));
-    page * (span.min(columns) as f32 / columns as f32)
+/// sidebar, page padding, and `PAGE_WIDTH` cap taken into account), for a
+/// card that lays its parts side by side only when they fit.
+pub(crate) fn card_width(span: usize, window: &Window, cx: &App) -> Pixels {
+    let available = breakpoints::content_width(window, cx).min(px(breakpoints::PAGE_WIDTH));
+    let columns = columns_at(available);
+    available * (span.min(columns) as f32 / columns as f32)
 }
 
 /// The words the page opens with, for the hour of the day.
@@ -173,6 +175,11 @@ impl DashboardView {
         });
     }
 
+    /// Number of active attention notices, for the sidebar badge.
+    pub fn attention_count(&self, cx: &App) -> usize {
+        self.attention.read(cx).len()
+    }
+
     /// Starts the cards' polls; see `MainWindowView::watch_runs`. The Flows
     /// card follows the run registry; the others are read again every few
     /// seconds while the Dashboard is shown, because what they show (the
@@ -235,7 +242,8 @@ impl DashboardView {
 
 impl Render for DashboardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let columns = columns_at(window.viewport_size().width);
+        let available = breakpoints::content_width(window, cx).min(px(breakpoints::PAGE_WIDTH));
+        let columns = columns_at(available);
         let attention = (!self.attention.read(cx).is_empty()).then(|| {
             FocusSection::new("dashboard-section-attention", &self.scroll)
                 .child(self.attention.clone())
@@ -264,6 +272,7 @@ impl Render for DashboardView {
             .collect();
         let now = chrono::Local::now();
         let muted = cx.theme().muted_foreground;
+        let palette_focus = self.focus_handle.clone();
         let header = toolbar::bar()
             .child(
                 h_flex()
@@ -280,16 +289,59 @@ impl Render for DashboardView {
             )
             .child(toolbar::spacer())
             .child(
-                Button::new("dashboard-customize")
-                    .label("Customize")
-                    .icon(Icon::new(Icon::empty()).path("icons/settings-2.svg"))
-                    .small()
-                    .ghost()
-                    .cursor_pointer()
-                    .tooltip("Choose and order the cards")
-                    .on_click(|_, window, cx| {
-                        settings_dialog::open_settings_dialog_at(Some("Dashboard"), window, cx)
-                    }),
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        Button::new("dashboard-search")
+                            .outline()
+                            .small()
+                            .cursor_pointer()
+                            .tooltip("Open Omnibox command palette")
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        Icon::new(Icon::empty())
+                                            .path("icons/search.svg")
+                                            .size_3p5()
+                                            .text_color(muted),
+                                    )
+                                    .child(div().text_xs().text_color(muted).child("Search…"))
+                                    .child(
+                                        h_flex()
+                                            .gap_0p5()
+                                            .items_center()
+                                            .child(Kbd::label("Ctrl"))
+                                            .child(Kbd::label("K")),
+                                    ),
+                            )
+                            .on_click(move |_, window, cx| {
+                                crate::ui::dialogs::command_palette::open_command_palette(
+                                    palette_focus.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    )
+                    .child(
+                        Button::new("dashboard-customize")
+                            .label("Customize")
+                            .icon(Icon::new(Icon::empty()).path("icons/settings-2.svg"))
+                            .small()
+                            .ghost()
+                            .cursor_pointer()
+                            .tooltip("Choose and order the cards")
+                            .on_click(|_, window, cx| {
+                                settings_dialog::open_settings_dialog_at(
+                                    Some("Dashboard"),
+                                    window,
+                                    cx,
+                                )
+                            }),
+                    ),
             );
         div()
             .id("dashboard-view")
@@ -300,12 +352,15 @@ impl Render for DashboardView {
             .track_scroll(&self.scroll)
             .child(
                 focus::scroll_area(&self.scroll).child(
-                    v_flex()
-                        .w_full()
-                        .gap_4()
-                        .child(header)
-                        .children(attention)
-                        .children(rows),
+                    v_flex().w_full().items_center().child(
+                        v_flex()
+                            .w_full()
+                            .max_w(px(breakpoints::PAGE_WIDTH))
+                            .gap_4()
+                            .child(header)
+                            .children(attention)
+                            .children(rows),
+                    ),
                 ),
             )
     }

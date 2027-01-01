@@ -4,12 +4,14 @@ use gpui::*;
 use gpui_component::{ActiveTheme, Icon, Sizable, button::Button, h_flex, v_flex};
 
 use crate::system::config::hypr_setup;
+use crate::system::keybinds::conflicts::find_conflicts;
 use crate::system::keybinds::overrides::Override;
 use crate::system::keybinds::replay::scan_keybinds;
 use crate::system::keybinds::store::load_overrides;
 use crate::ui::app_events::{AppEvent, emit};
 use crate::ui::app_view::ActivePage;
 use crate::ui::dashboard_page::card::{self, Head, Link, RowList};
+use crate::ui::keybinds_page::chord_chips::chips;
 use crate::ui::palette::Area;
 use crate::ui::text::selectable;
 
@@ -33,6 +35,8 @@ pub(crate) struct Change {
 struct Loaded {
     /// Binds in effect, when the Hyprland config could be scanned.
     total: Option<usize>,
+    /// Active keybind chords bound more than once.
+    conflicts: usize,
     /// Every change the person made.
     changed: usize,
     /// The latest changes, newest first.
@@ -110,13 +114,20 @@ fn load() -> Loaded {
     let overrides = load_overrides().map(|o| o.overrides).unwrap_or_default();
     // Without a Hyprland config (a test home, a machine without Omarchy)
     // there is nothing to scan.
-    let total = hypr_setup::hypr_config_path()
+    let scan = hypr_setup::hypr_config_path()
         .ok()
         .filter(|path| path.is_file())
-        .and_then(|_| scan_keybinds().ok())
+        .and_then(|_| scan_keybinds().ok());
+    let total = scan
+        .as_ref()
         .map(|scan| scan.binds.iter().filter(|bind| bind.is_active()).count());
+    let conflicts = scan
+        .as_ref()
+        .filter(|scan| scan.complete)
+        .map_or(0, |scan| find_conflicts(&scan.binds).len());
     Loaded {
         total,
+        conflicts,
         changed: overrides.len(),
         latest: overrides.iter().rev().take(ROWS).map(change_of).collect(),
     }
@@ -167,8 +178,8 @@ impl Render for KeybindsCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let border = theme.border;
-        let radius = theme.radius;
+        let warning = theme.warning;
+        let conflicts = self.loaded.conflicts;
         let note = match (self.loaded.total, self.loaded.changed) {
             (Some(total), 0) => Some(format!("· {total} binds")),
             (Some(total), changed) => Some(format!("· {total} binds · {changed} yours")),
@@ -193,6 +204,12 @@ impl Render for KeybindsCard {
                 .iter()
                 .enumerate()
                 .map(|(ix, change)| {
+                    let key_parts: Vec<SharedString> = change
+                        .keys
+                        .split('+')
+                        .map(|part| SharedString::from(part.trim().to_string()))
+                        .filter(|part| !part.is_empty())
+                        .collect();
                     card::list_row(
                         ("keybind-change", ix),
                         self.list.ringed(ix, len, window),
@@ -218,14 +235,10 @@ impl Render for KeybindsCard {
                     )
                     .child(
                         div()
+                            .id(("keybind-change-keys", ix))
                             .flex_none()
-                            .max_w(relative(0.5))
-                            .px_2()
-                            .rounded(radius)
-                            .border_1()
-                            .border_color(border)
-                            .text_xs()
-                            .child(selectable(("keybind-change-keys", ix), change.keys.clone())),
+                            .max_w(relative(0.55))
+                            .child(chips(&key_parts, false, cx)),
                     )
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.open(ix, false, window, cx)),
@@ -242,7 +255,34 @@ impl Render for KeybindsCard {
                 Self::open,
             )
         };
-        let body = v_flex().child(list).child(
+        let conflict_banner = (conflicts > 0).then(|| {
+            div().px_4().pt_2().child(
+                Button::new("dashboard-keybinds-conflicts")
+                    .small()
+                    .outline()
+                    .cursor_pointer()
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .text_xs()
+                            .text_color(warning)
+                            .child(
+                                Icon::new(Icon::empty())
+                                    .path("icons/triangle-alert.svg")
+                                    .size_3p5()
+                                    .text_color(warning),
+                            )
+                            .child(if conflicts == 1 {
+                                "1 keybind conflict".to_string()
+                            } else {
+                                format!("{conflicts} keybind conflicts")
+                            }),
+                    )
+                    .on_click(|_, _, cx| emit(cx, AppEvent::Navigate(ActivePage::Keybinds))),
+            )
+        });
+        let body = v_flex().children(conflict_banner).child(list).child(
             h_flex().px_4().pt_1().pb_3().child(
                 Button::new("dashboard-add-keybind")
                     .label("Add keybind")

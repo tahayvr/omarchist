@@ -201,15 +201,17 @@ impl RunInspectorDialog {
                 .test_support()
                 .px_3()
                 .py_1()
-                .rounded(theme.radius)
+                .rounded(theme.radius - px(2.))
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .when(selected, |this| {
-                    this.bg(theme.primary).text_color(theme.primary_foreground)
+                    this.bg(theme.background)
+                        .shadow_xs()
+                        .text_color(theme.foreground)
                 })
                 .when(!selected, |this| {
                     this.text_color(theme.muted_foreground)
-                        .hover(|this| this.bg(theme.secondary).text_color(theme.foreground))
+                        .hover(|this| this.text_color(theme.foreground))
                 })
                 .cursor_pointer()
                 .child(label)
@@ -236,6 +238,8 @@ impl RunInspectorDialog {
                 this.set_tab(InspectorTab::Variables, cx);
             }))
             .p_0p5()
+            .rounded(theme.radius)
+            .bg(theme.muted)
             .child(
                 h_flex()
                     .gap_1()

@@ -454,23 +454,53 @@ impl Render for TemplatesView {
                             })
                             .when(!self.loaded, |this| {
                                 this.child(
-                                    div().text_sm().text_color(muted).child(selectable(
-                                        "templates-loading",
-                                        "Loading templates…",
-                                    )),
+                                    v_flex().id("templates-loading").w_full().gap_3().children(
+                                        (0..2).map(|_| {
+                                            gpui_component::h_flex()
+                                                .w_full()
+                                                .gap_3()
+                                                .flex_wrap()
+                                                .children((0..3).map(|_| {
+                                                    gpui_component::skeleton::Skeleton::new()
+                                                        .flex_1()
+                                                        .min_w(px(200.))
+                                                        .h(px(110.))
+                                                }))
+                                        }),
+                                    ),
                                 )
                             })
                             .when(nothing, |this| {
+                                use gpui_component::empty::{
+                                    Empty, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
+                                };
                                 this.child(
                                     div()
                                         .id("templates-none")
                                         .test_support()
-                                        .text_sm()
-                                        .text_color(muted)
-                                        .child(selectable(
-                                            "templates-no-match",
-                                            "No template matches",
-                                        )),
+                                        .w_full()
+                                        .py_6()
+                                        .child(
+                                            Empty::new().header(
+                                                EmptyHeader::new()
+                                                    .media(
+                                                        EmptyMedia::new()
+                                                            .with_variant(EmptyMediaVariant::Icon)
+                                                            .child(
+                                                                Icon::new(Icon::empty())
+                                                                    .path(
+                                                                        "icons/layout-template.svg",
+                                                                    )
+                                                                    .size_5()
+                                                                    .text_color(muted),
+                                                            ),
+                                                    )
+                                                    .title(EmptyTitle::new().child(selectable(
+                                                        "templates-no-match",
+                                                        "No template matches",
+                                                    ))),
+                                            ),
+                                        ),
                                 )
                             })
                             .when(self.loaded && !nothing, |this| {

@@ -489,16 +489,14 @@ impl BackgroundsTab {
         .detach();
     }
 
-    fn images_per_row(&self, window: &mut Window) -> usize {
+    fn images_per_row(&self, window: &mut Window, cx: &App) -> usize {
         // Each image card is approximately 216px wide (192px card + 24px gap)
-        // Calculate how many fit in the current window width
-        let window_width_f32: f32 = window.viewport_size().width.into();
-        let window_width = window_width_f32 as usize;
+        let available: f32 = crate::ui::breakpoints::content_width(window, cx).into();
         let card_width = 216;
-        let min_cards = 2;
+        let min_cards = 1;
         let max_cards = 6;
 
-        ((window_width / card_width).max(min_cards)).min(max_cards)
+        (((available as usize) / card_width).max(min_cards)).min(max_cards)
     }
 
     /// One background's card: a still's thumbnail, or a film icon for a video
@@ -645,6 +643,7 @@ impl BackgroundsTab {
             .axis(Axis::Vertical)
             .large()
             .w(px(192.))
+            .max_w_full()
             .media(media)
             .content(content)
             .tooltip(filename.clone());
@@ -663,7 +662,7 @@ impl BackgroundsTab {
 impl Render for BackgroundsTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_loading = self.is_loading;
-        let images_per_row = self.images_per_row(window);
+        let images_per_row = self.images_per_row(window, cx);
 
         let grid = if is_loading {
             v_flex()

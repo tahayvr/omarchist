@@ -1040,6 +1040,15 @@ impl FlowsCard {
                 .pb_1()
                 .child(heading::section("Recent runs", cx)),
         );
+        if !self.running.is_empty() {
+            column = column.child(
+                div().px_4().pb_1().child(
+                    gpui_component::progress::Progress::new("dashboard-flow-running")
+                        .w_full()
+                        .loading(true),
+                ),
+            );
+        }
         if let Some(e) = &self.load_error {
             column = column.child(Self::empty_line(
                 "dashboard-runs-error",
@@ -1148,7 +1157,8 @@ impl Render for FlowsCard {
         };
         // Side by side when there is room for two columns of rows, one
         // above the other otherwise.
-        let stacked = crate::ui::dashboard_page::dashboard_view::card_width(2, window) < px(760.);
+        let stacked =
+            crate::ui::dashboard_page::dashboard_view::card_width(2, window, cx) < px(760.);
         let runs = self.render_runs(window, cx).flex_1();
         let automations = self.render_automations(window, cx).flex_1();
 

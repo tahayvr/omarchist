@@ -60,7 +60,7 @@ fn qualifies(item: &ItemDef) -> bool {
         (&item.source, &item.field),
         (
             Source::Omarchy(_),
-            FieldDef::Switch | FieldDef::DynamicDropdown { .. }
+            FieldDef::Switch | FieldDef::Dropdown { .. } | FieldDef::DynamicDropdown { .. }
         )
     )
 }
@@ -99,9 +99,10 @@ pub(crate) fn items_for<S: AsRef<str>>(ids: &[S]) -> Vec<(&'static ItemDef, Back
     ids.iter()
         .filter_map(|id| pages::items().find(|item| item.id == id.as_ref()))
         .filter_map(|item| match (&item.source, &item.field) {
-            (Source::Omarchy(backing), FieldDef::Switch | FieldDef::DynamicDropdown { .. }) => {
-                Some((item, *backing))
-            }
+            (
+                Source::Omarchy(backing),
+                FieldDef::Switch | FieldDef::Dropdown { .. } | FieldDef::DynamicDropdown { .. },
+            ) => Some((item, *backing)),
             _ => None,
         })
         .collect()
@@ -133,6 +134,15 @@ fn load(
             id: item.id,
             value,
             choices: match &item.field {
+                FieldDef::Dropdown { options } => options
+                    .iter()
+                    .map(|(value, label)| Choice {
+                        value: (*value).to_string(),
+                        reads_as: (*value).to_string(),
+                        label: (*label).to_string(),
+                        available: true,
+                    })
+                    .collect(),
                 FieldDef::DynamicDropdown { options } => {
                     if options_cacheable_across_polls(options)
                         && let Some(cached) = cached_choices.get(item.id)

@@ -403,7 +403,7 @@ impl KeyboardMap {
                     .test_support()
                     .flex_grow(cap.width_units)
                     .flex_basis(basis)
-                    .min_w(px(32.))
+                    .min_w(px(26.))
                     .h(height)
                     .p_1p5()
                     .justify_between()
@@ -487,7 +487,7 @@ impl KeyboardMap {
                     .test_support()
                     .flex_grow(cap.width_units)
                     .flex_basis(basis)
-                    .min_w(px(30.))
+                    .min_w(px(24.))
                     .h(height)
                     .p_1p5()
                     .justify_between()
@@ -598,62 +598,67 @@ impl KeyboardMap {
         let grid_border = focus::focus_border(focused, border_col, cx);
         let modifier_bar = self.render_modifier_bar(cx).into_any_element();
 
+        let narrow_board =
+            crate::ui::breakpoints::content_width(window, cx) < px(crate::ui::breakpoints::COMPACT);
+        let board = v_flex()
+            .id("kb-keyboard-grid")
+            .test_support()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.modifiers.control
+                    || event.keystroke.modifiers.alt
+                    || event.keystroke.modifiers.platform
+                {
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "left" => {
+                        cx.stop_propagation();
+                        this.move_horiz(-1, cx);
+                    }
+                    "right" => {
+                        cx.stop_propagation();
+                        this.move_horiz(1, cx);
+                    }
+                    "up" => {
+                        cx.stop_propagation();
+                        this.move_vert(-1, cx);
+                    }
+                    "down" => {
+                        cx.stop_propagation();
+                        this.move_vert(1, cx);
+                    }
+                    "enter" => {
+                        cx.stop_propagation();
+                        this.activate_cap(this.cursor_row, this.cursor_col, &index_for_keys, cx);
+                    }
+                    _ => {}
+                }
+            }))
+            .w_full()
+            .when(narrow_board, |d| d.min_w(px(460.)))
+            .p_3()
+            .gap_1p5()
+            .rounded(radius_lg)
+            .border_1()
+            .border_color(grid_border)
+            .bg(secondary.opacity(0.25))
+            .children(rendered_rows);
+
         v_flex()
             .id("kb-keyboard-view")
             .w_full()
             .flex_1()
             .min_h_0()
             .gap_3()
+            .overflow_y_scroll()
             .child(modifier_bar)
             .child(
-                v_flex()
-                    .id("kb-keyboard-grid")
-                    .test_support()
-                    .track_focus(&self.focus_handle)
-                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                        if event.keystroke.modifiers.control
-                            || event.keystroke.modifiers.alt
-                            || event.keystroke.modifiers.platform
-                        {
-                            return;
-                        }
-                        match event.keystroke.key.as_str() {
-                            "left" => {
-                                cx.stop_propagation();
-                                this.move_horiz(-1, cx);
-                            }
-                            "right" => {
-                                cx.stop_propagation();
-                                this.move_horiz(1, cx);
-                            }
-                            "up" => {
-                                cx.stop_propagation();
-                                this.move_vert(-1, cx);
-                            }
-                            "down" => {
-                                cx.stop_propagation();
-                                this.move_vert(1, cx);
-                            }
-                            "enter" => {
-                                cx.stop_propagation();
-                                this.activate_cap(
-                                    this.cursor_row,
-                                    this.cursor_col,
-                                    &index_for_keys,
-                                    cx,
-                                );
-                            }
-                            _ => {}
-                        }
-                    }))
+                div()
+                    .id("kb-keyboard-scroll")
                     .w_full()
-                    .p_3()
-                    .gap_1p5()
-                    .rounded(radius_lg)
-                    .border_1()
-                    .border_color(grid_border)
-                    .bg(secondary.opacity(0.25))
-                    .children(rendered_rows),
+                    .overflow_x_scroll()
+                    .child(board),
             )
             .child(
                 div()

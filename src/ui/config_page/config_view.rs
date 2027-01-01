@@ -415,6 +415,8 @@ pub struct ConfigView {
     long_selects: HashMap<&'static str, Entity<SelectState<SearchableVec<KeyboardLayoutItem>>>>,
     /// One text state per number field, keyed by the item id.
     number_inputs: HashMap<&'static str, Entity<InputState>>,
+    /// Paired slider for bounded visual number fields (max - min <= 100).
+    sliders: HashMap<&'static str, Entity<gpui_component::slider::SliderState>>,
     search: Entity<InputState>,
     search_generation: u64,
     active_page: usize,
@@ -527,6 +529,7 @@ impl ConfigView {
             keyboard_layout_select,
             long_selects: HashMap::new(),
             number_inputs: HashMap::new(),
+            sliders: HashMap::new(),
             search,
             search_generation: 0,
             active_page: 0,
@@ -637,7 +640,45 @@ impl ConfigView {
                     InputEvent::Focus => {}
                 },
             ));
-            this.number_inputs.insert(item.id, input);
+            this.number_inputs.insert(item.id, input.clone());
+            if matches!(item.field, FieldDef::Number { .. })
+                && max > min
+                && (max - min) <= 100.0
+                && step > 0.0
+            {
+                let slider = cx.new(|_| {
+                    gpui_component::slider::SliderState::new()
+                        .min(min as f32)
+                        .max(max as f32)
+                        .step(step as f32)
+                        .default_value(initial.clamp(min, max) as f32)
+                });
+                let paired_input = input.clone();
+                this._subscriptions.push(cx.subscribe_in(
+                    &slider,
+                    window,
+                    move |this, _, event: &gpui_component::slider::SliderEvent, window, cx| {
+                        use gpui_component::slider::{SliderEvent, SliderValue};
+                        let value = match event {
+                            SliderEvent::Change(SliderValue::Single(v))
+                            | SliderEvent::Release(SliderValue::Single(v)) => *v as f64,
+                            _ => return,
+                        };
+                        let clamped = value.clamp(min, max);
+                        let next_value = this.number_value_for(item, clamped);
+                        let text = format_number(clamped);
+                        paired_input.update(cx, |input, cx| {
+                            if input.value() != text {
+                                input.set_value(text, window, cx);
+                            }
+                        });
+                        if matches!(event, SliderEvent::Release(_)) {
+                            this.write_item(item, next_value, cx);
+                        }
+                    },
+                ));
+                this.sliders.insert(item.id, slider);
+            }
         }
 
         this.load_page(this.active_page, window, cx);
@@ -1097,9 +1138,17 @@ impl ConfigView {
                 }
                 // Only the fields whose value moved: a reload changes a few
                 // of them, and setting a field's text re-lays it out.
-                let text = format_number(self.number_at(item));
+                let num = self.number_at(item);
+                let text = format_number(num);
                 if input.read(cx).value() != text {
                     input.update(cx, |input, cx| input.set_value(text, window, cx));
+                }
+                if let Some(slider) = self.sliders.get(item.id) {
+                    let target = num as f32;
+                    let current = slider.read(cx).value().end();
+                    if (current - target).abs() > 1e-4 {
+                        slider.update(cx, |s, cx| s.set_value(target, window, cx));
+                    }
                 }
             }
         }
@@ -1302,20 +1351,29 @@ impl ConfigView {
     /// fields, the keyboard layout, long selects) up to the values of `ids`,
     /// except a number field someone is typing in.
     fn sync_controls(&mut self, ids: &[&'static str], window: &mut Window, cx: &mut Context<Self>) {
-        let updates: Vec<(Entity<InputState>, String)> = ids
+        let updates: Vec<_> = ids
             .iter()
             .filter_map(|id| items().find(|item| item.id == *id))
             .filter(|item| matches!(item.field, FieldDef::Number { .. }))
             .filter_map(|item| {
                 let input = self.number_inputs.get(item.id)?.clone();
-                Some((input, format_number(self.number_at(item))))
+                let slider = self.sliders.get(item.id).cloned();
+                let num = self.number_at(item);
+                Some((input, slider, num, format_number(num)))
             })
             .collect();
-        for (input, text) in updates {
+        for (input, slider, num, text) in updates {
             if input.read(cx).focus_handle(cx).is_focused(window) {
                 continue;
             }
             input.update(cx, |input, cx| input.set_value(text, window, cx));
+            if let Some(slider) = slider {
+                let target = num as f32;
+                let current = slider.read(cx).value().end();
+                if (current - target).abs() > 1e-4 {
+                    slider.update(cx, |s, cx| s.set_value(target, window, cx));
+                }
+            }
         }
         if ids.contains(&"kb-layout")
             && let Some(layout) = self
@@ -1970,14 +2028,28 @@ impl ConfigView {
         let control: AnyElement = match &item.field {
             FieldDef::Number { .. } | FieldDef::Pair { .. } => {
                 match self.number_inputs.get(item.id) {
-                    Some(input) => wrap_tooltip(
-                        NumberInput::new(input)
+                    Some(input) => {
+                        let number = NumberInput::new(input)
                             .small()
                             .disabled(disabled)
-                            .w(px(140.))
-                            .into_any_element(),
-                        gate_tooltip,
-                    ),
+                            .w(px(140.));
+                        let control = match self.sliders.get(item.id) {
+                            Some(slider) => h_flex()
+                                .gap_3()
+                                .items_center()
+                                .flex_wrap()
+                                .child(
+                                    gpui_component::slider::Slider::new(slider)
+                                        .w(px(120.))
+                                        .disabled(disabled)
+                                        .tab_stop(false),
+                                )
+                                .child(number)
+                                .into_any_element(),
+                            None => number.into_any_element(),
+                        };
+                        wrap_tooltip(control, gate_tooltip)
+                    }
                     None => div().into_any_element(),
                 }
             }
@@ -2274,40 +2346,34 @@ impl ConfigView {
 
     /// Load and save errors, the restored require line, and what Hyprland
     /// rejected after the last save.
-    fn render_banners(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let theme = cx.theme();
+    fn render_banners(&self, _cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        use gpui_component::alert::Alert;
         let mut lines: Vec<AnyElement> = Vec::new();
         if let Some(error) = &self.error {
             lines.push(
-                div()
-                    .text_sm()
-                    .text_color(theme.danger)
-                    .child(selectable("config-error", error.clone()))
+                Alert::error("config-error", error.clone())
+                    .small()
                     .into_any_element(),
             );
         }
         if self.hook_restored {
             lines.push(
-                div()
-                    .text_sm()
-                    .text_color(theme.warning)
-                    .child(selectable("config-hook-restored", HOOK_RESTORED_MESSAGE))
+                Alert::warning("config-hook-restored", HOOK_RESTORED_MESSAGE)
+                    .small()
                     .into_any_element(),
             );
         }
         if let Some(errors) = &self.config_errors {
             lines.push(
-                div()
-                    .text_sm()
-                    .text_color(theme.danger)
-                    .child(selectable(
-                        "config-errors",
-                        format!("Hyprland rejected part of its config: {errors}"),
-                    ))
-                    .into_any_element(),
+                Alert::error(
+                    "config-errors",
+                    format!("Hyprland rejected part of its config: {errors}"),
+                )
+                .small()
+                .into_any_element(),
             );
         }
-        (!lines.is_empty()).then(|| v_flex().gap_1().children(lines))
+        (!lines.is_empty()).then(|| v_flex().gap_2().children(lines))
     }
 
     fn render_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2443,7 +2509,8 @@ impl Render for ConfigView {
         if std::mem::take(&mut self.stale_after_terminal) {
             self.refresh_omarchy_values(window, cx);
         }
-        let compact_nav = window.viewport_size().width < px(640.);
+        let compact_nav =
+            crate::ui::breakpoints::content_width(window, cx) < px(crate::ui::breakpoints::COMPACT);
         let body: AnyElement = if compact_nav {
             v_flex()
                 .flex_1()

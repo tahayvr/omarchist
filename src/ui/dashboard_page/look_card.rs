@@ -9,7 +9,9 @@ use gpui::*;
 use gpui_component::{
     ActiveTheme, Disableable, Icon, Sizable,
     button::{Button, ButtonVariants},
-    h_flex, v_flex,
+    h_flex,
+    skeleton::Skeleton,
+    v_flex,
 };
 use gpui_kit::TestSupportExt;
 
@@ -23,8 +25,10 @@ use crate::ui::color_utils::hex_to_hsla;
 use crate::ui::dashboard_page::card::{self, Head, Link};
 use crate::ui::dashboard_page::dashboard_view::card_width;
 use crate::ui::dialogs::theme_picker_dialog::open_theme_picker;
+use crate::ui::notify;
 use crate::ui::palette::Area;
 use crate::ui::text::selectable;
+use crate::ui::themes_page::theme_card::open_duplicate_theme_dialog;
 
 /// The palette keys shown as swatches, in this order.
 const SWATCHES: &[&str] = &[
@@ -354,9 +358,9 @@ impl Render for LookCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Wide enough for the picture beside the theme (two columns of
         // the page), or the picture above it.
-        let width = card_width(2, window);
+        let width = card_width(2, window, cx);
         let side_by_side = width >= px(560.);
-        let picture_width = ((width - px(40.)) * 0.46).max(px(200.));
+        let picture_width = ((width - px(40.)) * 0.46).clamp(px(200.), px(360.));
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let border = theme.border;
@@ -372,8 +376,10 @@ impl Render for LookCard {
         let swatches = h_flex().gap_1().flex_wrap().children(
             look.palette
                 .iter()
-                .filter_map(|(key, hex)| Some((key, hex_to_hsla(hex)?)))
-                .map(|(key, color)| {
+                .filter_map(|(key, hex)| Some((key, hex, hex_to_hsla(hex)?)))
+                .map(|(key, hex, color)| {
+                    let hex_copy = hex.clone();
+                    let tip = format!("{} · {} — click to copy", key.replace('_', " "), hex);
                     div()
                         .id(SharedString::from(format!("look-swatch-{key}")))
                         .size_6()
@@ -381,16 +387,22 @@ impl Render for LookCard {
                         .border_1()
                         .border_color(border)
                         .bg(color)
-                        .tooltip({
-                            let key = key.replace('_', " ");
-                            move |window, cx| {
-                                gpui_component::tooltip::Tooltip::new(key.clone()).build(window, cx)
-                            }
+                        .cursor_pointer()
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                        })
+                        .on_click(move |_, window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(hex_copy.clone()));
+                            notify::info(window, format!("Copied {hex_copy}"), cx);
                         })
                 }),
         );
 
         let edit_target = look.theme.clone().filter(|_| look.editable);
+        let dup_target = look.theme.clone().filter(|_| !look.editable).map(|dir| {
+            let title = dir_to_title(&dir);
+            (dir, title)
+        });
         let details = v_flex()
             .flex_1()
             .min_w_0()
@@ -490,9 +502,42 @@ impl Render for LookCard {
                                     AppEvent::Navigate(ActivePage::ThemeEdit(theme_name.clone())),
                                 )
                             })
+                    }))
+                    .children(dup_target.map(|(dir, title)| {
+                        Button::new("look-duplicate-theme")
+                            .label("Duplicate…")
+                            .small()
+                            .outline()
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                open_duplicate_theme_dialog(dir.clone(), title.clone(), window, cx);
+                            })
                     })),
             );
-        let body = if side_by_side {
+        let body = if !self.loaded {
+            h_flex()
+                .p_4()
+                .gap_5()
+                .items_start()
+                .when(side_by_side, |this| {
+                    this.child(
+                        Skeleton::new()
+                            .w(picture_width)
+                            .h(picture_width * (9. / 16.))
+                            .flex_none(),
+                    )
+                })
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .gap_3()
+                        .child(Skeleton::new().w(px(160.)).h(px(22.)))
+                        .child(Skeleton::new().w(px(220.)).h(px(24.)))
+                        .child(Skeleton::new().w_full().h(px(16.)))
+                        .child(Skeleton::new().w(px(200.)).h(px(28.))),
+                )
+                .into_any_element()
+        } else if side_by_side {
             h_flex()
                 .p_4()
                 .gap_5()

@@ -1550,10 +1550,22 @@ impl SoftwareView {
         let theme = cx.theme();
         match &self.load {
             Load::Loading => Some(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(selectable("software-loading", "Reading Omarchy's menu…"))
+                v_flex()
+                    .id("software-loading")
+                    .w_full()
+                    .gap_3()
+                    .children((0..2).map(|_| {
+                        h_flex()
+                            .w_full()
+                            .gap_3()
+                            .flex_wrap()
+                            .children((0..3).map(|_| {
+                                gpui_component::skeleton::Skeleton::new()
+                                    .flex_1()
+                                    .min_w(px(200.))
+                                    .h(px(120.))
+                            }))
+                    }))
                     .into_any_element(),
             ),
             Load::Failed(error) => Some(
@@ -1561,10 +1573,13 @@ impl SoftwareView {
                     .id("software-unavailable")
                     .gap_3()
                     .items_start()
-                    .child(div().text_sm().text_color(theme.danger).child(selectable(
-                        "software-error",
-                        format!("Could not read Omarchy's menu: {error}"),
-                    )))
+                    .child(
+                        gpui_component::alert::Alert::error(
+                            "software-error",
+                            format!("Could not read Omarchy's menu: {error}"),
+                        )
+                        .small(),
+                    )
                     .child(
                         Button::new("software-retry")
                             .label("Try again")
@@ -1589,17 +1604,36 @@ impl SoftwareView {
                 } else {
                     "Nothing to show here"
                 };
+                use gpui_component::empty::{
+                    Empty, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
+                };
                 Some(
                     div()
                         .id("software-none")
                         .test_support()
-                        .py_8()
+                        .py_6()
                         .w_full()
-                        .flex()
-                        .justify_center()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(selectable("software-no-match", text))
+                        .child(
+                            Empty::new().header(
+                                EmptyHeader::new()
+                                    .media(
+                                        EmptyMedia::new()
+                                            .with_variant(EmptyMediaVariant::Icon)
+                                            .child(
+                                                gpui_component::Icon::new(
+                                                    gpui_component::Icon::empty(),
+                                                )
+                                                    .path("icons/package.svg")
+                                                    .size_5()
+                                                    .text_color(theme.muted_foreground),
+                                            ),
+                                    )
+                                    .title(
+                                        EmptyTitle::new()
+                                            .child(selectable("software-no-match", text)),
+                                    ),
+                            ),
+                        )
                         .into_any_element(),
                 )
             }
@@ -1768,17 +1802,17 @@ fn app_icon(
 
 impl Render for SoftwareView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let viewport_width = window.viewport_size().width;
-        let compact_nav = viewport_width < px(640.);
+        let available = crate::ui::breakpoints::content_width(window, cx);
+        let compact_nav = available < px(crate::ui::breakpoints::COMPACT);
         // The pane's width in the last frame; before the first, a guess
-        // from the window's.
+        // from the sidebar-aware available width.
         let measured = self.pane_width.get();
         let width = if measured > px(0.) {
             measured
         } else if compact_nav {
-            viewport_width.min(px(PAGE_WIDTH))
+            available.min(px(PAGE_WIDTH))
         } else {
-            viewport_width.min(px(PAGE_WIDTH)) - px(NAV_WIDTH * 2.)
+            (available.min(px(PAGE_WIDTH)) - px(NAV_WIDTH * 2.)).max(px(240.))
         };
         self.columns = columns_for(width);
         let shown = self.shown();

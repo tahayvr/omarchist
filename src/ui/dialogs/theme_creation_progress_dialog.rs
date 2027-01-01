@@ -64,7 +64,8 @@ impl Render for ThemeCreationProgressDialog {
         let theme = cx.theme();
 
         v_flex()
-            .w(px(400.0))
+            .w_full()
+            .max_w(px(400.0))
             .p_6()
             .gap_4()
             .items_center()
@@ -72,7 +73,7 @@ impl Render for ThemeCreationProgressDialog {
             .child(
                 Spinner::new()
                     .icon(Icon::new(IconName::Loader))
-                    .with_size(px(48.0))
+                    .with_size(px(40.0))
                     .color(theme.primary),
             )
             .child(
@@ -81,6 +82,11 @@ impl Render for ThemeCreationProgressDialog {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.foreground)
                     .child("Creating Theme from Image"),
+            )
+            .child(
+                gpui_component::progress::Progress::new("theme-create-progress")
+                    .w_full()
+                    .loading(true),
             )
             .child(
                 div()
@@ -120,8 +126,9 @@ pub fn open_theme_creation_progress_dialog(
         })
         .detach();
 
-    window.open_dialog(cx, move |dialog_builder, _, _| {
+    window.open_dialog(cx, move |dialog_builder, window, _| {
         dialog_builder
+            .w(crate::ui::focus::dialog_width(400., window))
             .overlay(true)
             .keyboard(false)
             .close_button(false)

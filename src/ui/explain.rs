@@ -30,10 +30,12 @@ pub fn explain(
         .anchor(Anchor::BottomLeft)
         .open_delay(Duration::from_millis(400))
         .close_delay(Duration::from_millis(150))
-        .w(px(320.))
         .trigger(trigger)
-        .content(move |_, _, cx| {
+        .content(move |_, window, cx| {
+            let max_w = px(320.).min((window.viewport_size().width - px(32.)).max(px(220.)));
             div()
+                .w(max_w)
+                .max_w_full()
                 .text_sm()
                 .text_color(cx.theme().foreground)
                 .child(text.clone())

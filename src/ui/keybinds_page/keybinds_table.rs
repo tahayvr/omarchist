@@ -185,17 +185,23 @@ impl KeybindsTableDelegate {
     /// column folds into the Action cell so nothing is clipped. `true`
     /// when the columns changed and the header needs a re-layout.
     pub fn fit_width(&mut self, available: Pixels) -> bool {
-        let available = available.max(px(480.));
+        let available = available.max(px(280.));
         if self.fitted == available {
             return false;
         }
         self.fitted = available;
         let narrow = available < px(900.);
         let edit = px(36.);
-        let keys = if narrow { px(190.) } else { px(230.) };
+        let keys = if available < px(520.) {
+            px(140.)
+        } else if narrow {
+            px(190.)
+        } else {
+            px(230.)
+        };
         let source = if narrow { px(0.) } else { px(230.) };
         // The scrollbar and borders take a little of the width.
-        let rest = (available - edit - keys - source - px(24.)).max(px(300.));
+        let rest = (available - edit - keys - source - px(24.)).max(px(120.));
         let action = rest * if narrow { 0.45 } else { 0.4 };
         let command = rest - action;
         self.narrow = narrow;

@@ -909,6 +909,7 @@ impl Render for CatalogView {
                     .when(!nothing_loaded, |this| {
                         this.child(
                             h_flex()
+                                .flex_wrap()
                                 .gap_3()
                                 .items_start()
                                 .justify_between()
@@ -973,13 +974,34 @@ impl Render for CatalogView {
                                 )
                             })
                             .when(!nothing_loaded && !has_entries, |this| {
+                                use gpui_component::empty::{
+                                    Empty, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
+                                };
                                 this.child(
                                     div()
                                         .id("catalog-none")
                                         .test_support()
-                                        .text_sm()
-                                        .text_color(muted)
-                                        .child(selectable("catalog-no-match", "No flow matches")),
+                                        .w_full()
+                                        .py_6()
+                                        .child(
+                                            Empty::new().header(
+                                                EmptyHeader::new()
+                                                    .media(
+                                                        EmptyMedia::new()
+                                                            .with_variant(EmptyMediaVariant::Icon)
+                                                            .child(
+                                                                Icon::new(Icon::empty())
+                                                                    .path("icons/workflow.svg")
+                                                                    .size_5()
+                                                                    .text_color(muted),
+                                                            ),
+                                                    )
+                                                    .title(EmptyTitle::new().child(selectable(
+                                                        "catalog-no-match",
+                                                        "No flow matches",
+                                                    ))),
+                                            ),
+                                        ),
                                 )
                             })
                             .when(has_entries, |this| {

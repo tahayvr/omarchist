@@ -1,20 +1,91 @@
 //! The Dashboard's System card: what the machine is running, read from
 //! files and Omarchy's own commands. Nothing here changes anything.
+use std::collections::VecDeque;
 use std::process::{Command, Stdio};
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use gpui_component::{ActiveTheme, Icon, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme, Icon, chart::AreaChart, h_flex, progress::ProgressCircle, skeleton::Skeleton,
+    v_flex,
+};
 use gpui_kit::TestSupportExt;
 
+use crate::system::apps::installed_apps;
 use crate::system::flows::automations::wifi_in;
 use crate::system::flows::condition::power;
 use crate::system::omarchy::updates::installed_version;
+use crate::system::omarchy_paths::omarchist_hyprland_dir;
 use crate::ui::app_events::{AppEvent, emit};
+use crate::ui::app_view::ActivePage;
 use crate::ui::dashboard_page::card::{self, Head, Link, RowList};
 use crate::ui::dashboard_page::dashboard_view::card_width;
 use crate::ui::palette::Area;
 use crate::ui::text::selectable;
+
+/// Maximum telemetry samples kept for live sparklines (~96 s at 4 s poll).
+const MAX_SAMPLES: usize = 24;
+
+#[derive(Debug, Clone)]
+struct Sample {
+    tick: SharedString,
+    value: f64,
+}
+
+/// Counts leaf override keys in a JSON value (skipping empty objects).
+fn count_leaf_keys(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Object(map) => map.values().map(count_leaf_keys).sum(),
+        serde_json::Value::Array(items) => items.len(),
+        serde_json::Value::Null => 0,
+        _ => 1,
+    }
+}
+
+/// Reads `(idle, total)` jiffies from the aggregate `cpu` line of `/proc/stat`.
+fn read_cpu_times() -> Option<(u64, u64)> {
+    let text = std::fs::read_to_string("/proc/stat").ok()?;
+    let line = text.lines().find(|l| l.starts_with("cpu "))?;
+    let nums: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|n| n.parse::<u64>().ok())
+        .collect();
+    if nums.len() < 4 {
+        return None;
+    }
+    let idle = nums[3].saturating_add(*nums.get(4).unwrap_or(&0));
+    let total: u64 = nums.iter().sum();
+    Some((idle, total))
+}
+
+fn read_overrides_count() -> Option<String> {
+    let path = omarchist_hyprland_dir()?.join("state.json");
+    let text = std::fs::read_to_string(path).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let count = count_leaf_keys(&json);
+    (count > 0).then(|| {
+        if count == 1 {
+            "1 override".to_string()
+        } else {
+            format!("{count} overrides")
+        }
+    })
+}
+
+fn read_apps_summary() -> Option<String> {
+    let apps = installed_apps();
+    if apps.is_empty() {
+        return None;
+    }
+    let web = apps.iter().filter(|a| a.is_webapp()).count();
+    let tui = apps.iter().filter(|a| a.is_tui_launcher()).count();
+    if web > 0 || tui > 0 {
+        Some(format!("{} total · {web} web · {tui} TUI", apps.len()))
+    } else {
+        Some(format!("{} installed", apps.len()))
+    }
+}
 
 /// One line of the card.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +102,8 @@ pub(crate) fn target_of(label: &str) -> Option<AppEvent> {
         "Battery" => Some(AppEvent::OpenConfiguration("profile-ac")),
         "Wi-Fi" => Some(AppEvent::OpenConfiguration("dns")),
         "Displays" => Some(AppEvent::OpenConfiguration("monitor-scale")),
+        "Overrides" => Some(AppEvent::Navigate(ActivePage::Configuration)),
+        "Apps" => Some(AppEvent::Navigate(ActivePage::Software)),
         _ => None,
     }
 }
@@ -160,7 +233,7 @@ fn load_steady() -> Steady {
 }
 
 /// Every fact, the steady ones as last read and the changing ones now.
-fn load(steady: &Steady) -> Vec<Fact> {
+fn load(steady: &Steady) -> (Vec<Fact>, Option<(u64, u64)>) {
     let mut facts = Vec::new();
     let mut add = |label: &'static str, value: Option<String>| {
         if let Some(value) = value {
@@ -203,7 +276,9 @@ fn load(steady: &Steady) -> Vec<Fact> {
             .and_then(|uptime| uptime.split('.').next()?.parse::<u64>().ok())
             .map(uptime_text),
     );
-    facts
+    add("Overrides", read_overrides_count());
+    add("Apps", read_apps_summary());
+    (facts, read_cpu_times())
 }
 
 pub struct SystemCard {
@@ -212,6 +287,11 @@ pub struct SystemCard {
     steady: Steady,
     /// A read is on its way; a slow `hyprctl` never piles reads up.
     reading: bool,
+    /// Previous `/proc/stat` aggregate `(idle, total)` for CPU % delta.
+    last_cpu: Option<(u64, u64)>,
+    sample_seq: u64,
+    cpu_samples: VecDeque<Sample>,
+    mem_samples: VecDeque<Sample>,
     /// Over the facts that open a page, in their order.
     list: RowList,
 }
@@ -223,6 +303,10 @@ impl SystemCard {
             loaded: false,
             steady: Steady::default(),
             reading: false,
+            last_cpu: None,
+            sample_seq: 0,
+            cpu_samples: VecDeque::with_capacity(MAX_SAMPLES),
+            mem_samples: VecDeque::with_capacity(MAX_SAMPLES),
             list: RowList::new(cx),
         };
         card.refresh(cx);
@@ -264,17 +348,54 @@ impl SystemCard {
         self.reading = true;
         let steady = (!steady_too).then(|| self.steady.clone());
         cx.spawn(async move |this, cx| {
-            let (steady, facts) = cx
+            let (steady, (facts, cpu_times)) = cx
                 .background_spawn(async move {
                     let steady = steady.unwrap_or_else(load_steady);
-                    let facts = load(&steady);
-                    (steady, facts)
+                    let result = load(&steady);
+                    (steady, result)
                 })
                 .await;
             this.update(cx, |this, cx| {
                 this.reading = false;
                 this.steady = steady;
-                if this.facts != facts || !this.loaded {
+                let mut changed = this.facts != facts || !this.loaded;
+
+                this.sample_seq = this.sample_seq.wrapping_add(1);
+                let tick = SharedString::from(this.sample_seq.to_string());
+                if let Some((idle, total)) = cpu_times {
+                    if let Some((prev_idle, prev_total)) = this.last_cpu {
+                        let d_total = total.saturating_sub(prev_total);
+                        let d_idle = idle.saturating_sub(prev_idle);
+                        if d_total > 0 {
+                            let pct = (((d_total.saturating_sub(d_idle)) as f64 / d_total as f64)
+                                * 100.0)
+                                .clamp(0.0, 100.0);
+                            if this.cpu_samples.len() >= MAX_SAMPLES {
+                                this.cpu_samples.pop_front();
+                            }
+                            this.cpu_samples.push_back(Sample {
+                                tick: tick.clone(),
+                                value: pct,
+                            });
+                            changed = true;
+                        }
+                    }
+                    this.last_cpu = Some((idle, total));
+                }
+                if let Some(mem_fact) = facts.iter().find(|f| f.label == "Memory")
+                    && let Some(ratio) = meter_of("Memory", &mem_fact.value)
+                {
+                    if this.mem_samples.len() >= MAX_SAMPLES {
+                        this.mem_samples.pop_front();
+                    }
+                    this.mem_samples.push_back(Sample {
+                        tick,
+                        value: (ratio as f64 * 100.0).clamp(0.0, 100.0),
+                    });
+                    changed = true;
+                }
+
+                if changed {
                     this.facts = facts;
                     this.loaded = true;
                     cx.notify();
@@ -355,7 +476,7 @@ impl SystemCard {
         let tile = v_flex()
             .id(("system-tile", ix))
             .flex_1()
-            .min_w(px(160.))
+            .min_w_0()
             .gap_1()
             .px_3()
             .py_2p5()
@@ -400,71 +521,269 @@ impl SystemCard {
             None => tile.into_any_element(),
         }
     }
+    fn gauge_color(label: &str, ratio: f32, cx: &App) -> Hsla {
+        let theme = cx.theme();
+        let low_is_bad = label == "Battery";
+        if low_is_bad {
+            if ratio <= 0.15 {
+                theme.danger
+            } else if ratio <= 0.3 {
+                theme.warning
+            } else {
+                theme.success
+            }
+        } else if ratio >= 0.92 {
+            theme.danger
+        } else if ratio >= 0.8 {
+            theme.warning
+        } else {
+            theme.info
+        }
+    }
+
+    fn telemetry_strip(&self, cx: &App) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let radius = theme.radius;
+        let secondary = theme.secondary.opacity(0.35);
+        let border = theme.border;
+
+        let mut gauges: Vec<AnyElement> = Vec::new();
+        for label in ["Memory", "Disk", "Battery"] {
+            let Some(fact) = self.facts.iter().find(|f| f.label == label) else {
+                continue;
+            };
+            let Some(ratio) = meter_of(label, &fact.value) else {
+                continue;
+            };
+            let pct = (ratio * 100.0).round();
+            let color = Self::gauge_color(label, ratio, cx);
+            let gauge_target = target_of(label);
+            let card = h_flex()
+                .id(SharedString::from(format!(
+                    "sys-gauge-card-{}",
+                    label.to_lowercase()
+                )))
+                .flex_1()
+                .min_w(px(140.))
+                .gap_3()
+                .items_center()
+                .px_3()
+                .py_2()
+                .rounded(radius)
+                .bg(secondary)
+                .border_1()
+                .border_color(border)
+                .child(
+                    ProgressCircle::new(SharedString::from(format!(
+                        "sys-gauge-{}",
+                        label.to_lowercase()
+                    )))
+                    .value(pct)
+                    .color(color)
+                    .size(px(44.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{pct:.0}%")),
+                    ),
+                )
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .items_center()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(label)
+                                .when(gauge_target.is_some(), |this| {
+                                    this.child(
+                                        Icon::new(Icon::empty())
+                                            .path("icons/chevron-right.svg")
+                                            .size_3()
+                                            .text_color(muted),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(fact.value.clone()),
+                        ),
+                );
+            gauges.push(match gauge_target {
+                Some(event) => {
+                    let hover = theme.secondary.opacity(0.8);
+                    card.cursor_pointer()
+                        .hover(move |this| this.bg(hover))
+                        .on_click(move |_, _, cx| emit(cx, event.clone()))
+                        .into_any_element()
+                }
+                None => card.into_any_element(),
+            });
+        }
+
+        let sparkline =
+            |id: &'static str, title: &'static str, samples: &VecDeque<Sample>, color: Hsla| {
+                let latest = samples.back().map(|s| s.value).unwrap_or(0.0);
+                let data: Vec<Sample> = samples.iter().cloned().collect();
+                v_flex()
+                    .flex_1()
+                    .min_w(px(160.))
+                    .px_3()
+                    .py_2()
+                    .gap_1()
+                    .rounded(radius)
+                    .bg(secondary)
+                    .border_1()
+                    .border_color(border)
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .text_xs()
+                            .child(div().text_color(muted).child(title))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(color)
+                                    .child(format!("{latest:.0}%")),
+                            ),
+                    )
+                    .child(
+                        div().w_full().h(px(36.)).child(
+                            AreaChart::new(data)
+                                .id(id)
+                                .x(|s| s.tick.clone())
+                                .y(|s| s.value)
+                                .stroke(color)
+                                .fill(color.opacity(0.22))
+                                .natural()
+                                .x_axis(false)
+                                .grid(false)
+                                .y_domain(0.0, 100.0)
+                                .interactive(false)
+                                .appear(false),
+                        ),
+                    )
+                    .into_any_element()
+            };
+
+        if self.cpu_samples.len() >= 2 {
+            gauges.push(sparkline(
+                "sys-cpu-chart",
+                "CPU trend",
+                &self.cpu_samples,
+                theme.info,
+            ));
+        }
+        if self.mem_samples.len() >= 2 {
+            gauges.push(sparkline(
+                "sys-mem-chart",
+                "Memory trend",
+                &self.mem_samples,
+                theme.success,
+            ));
+        }
+
+        (!gauges.is_empty()).then(|| {
+            h_flex()
+                .w_full()
+                .gap_2()
+                .flex_wrap()
+                .children(gauges)
+                .into_any_element()
+        })
+    }
 }
 
 impl Render for SystemCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if self.facts.is_empty() {
-            card::empty(
-                if self.loaded {
-                    "Nothing could be read"
-                } else {
-                    "Reading…"
-                },
-                cx,
-            )
-            .into_any_element()
-        } else {
-            let links = self.links();
-            let len = links.len();
-            let mut tiles: Vec<AnyElement> = (0..self.facts.len())
-                .map(|ix| {
-                    let link = links
-                        .iter()
-                        .position(|(at, _)| *at == ix)
-                        .map(|nth| (nth, len));
-                    self.tile(ix, link, window, cx)
-                })
-                .collect();
-            // Rows of equal tiles, as many to a row as fit, spread evenly so
-            // the last row is never two stretched tiles under six.
-            let fit = (f32::from(card_width(3, window)) / 180.0).floor().max(1.0) as usize;
-            let per_row = per_row(tiles.len(), fit);
-            let mut grid = Vec::new();
-            while !tiles.is_empty() {
-                let rest = tiles.split_off(per_row.min(tiles.len()));
-                let row = std::mem::replace(&mut tiles, rest);
-                let fillers = per_row - row.len();
-                grid.push(
-                    // A plain flex row stretches its tiles to one height.
-                    div()
-                        .flex()
-                        .flex_row()
-                        .w_full()
-                        .gap_2()
-                        .children(row)
-                        .children((0..fillers).map(|_| div().flex_1().min_w(px(160.)))),
-                );
-            }
-            // The strip is one tab stop over the figures that open a page,
-            // like every list of the Dashboard.
-            let _ = self.list.focus_handle().clone().tab_stop(len > 0);
-            card::with_keys(
+        let body =
+            if !self.loaded {
                 v_flex()
-                    .id("dashboard-system-list")
-                    .test_support()
-                    .key_context(card::LIST_CONTEXT)
-                    .track_focus(self.list.focus_handle())
+                    .p_3()
                     .gap_2()
-                    .p_3(),
-                len,
-                cx,
-                |this| &mut this.list,
-                Self::open,
-            )
-            .children(grid)
-            .into_any_element()
-        };
+                    .child(h_flex().gap_2().flex_wrap().children(
+                        (0..3).map(|_| Skeleton::new().flex_1().min_w(px(140.)).h(px(62.))),
+                    ))
+                    .child(h_flex().gap_2().flex_wrap().children(
+                        (0..4).map(|_| Skeleton::new().flex_1().min_w(px(140.)).h(px(48.))),
+                    ))
+                    .into_any_element()
+            } else if self.facts.is_empty() {
+                card::empty("Nothing could be read", cx).into_any_element()
+            } else {
+                let telemetry = self.telemetry_strip(cx);
+                // Gauges already present Memory, Disk, and Battery above; keep
+                // the remaining specs in the lower tile grid without duplication.
+                let links = self.links();
+                let len = links.len();
+                let mut tiles: Vec<AnyElement> = self
+                    .facts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, fact)| {
+                        !matches!(fact.label, "Memory" | "Disk" | "Battery")
+                            || meter_of(fact.label, &fact.value).is_none()
+                    })
+                    .map(|(ix, _)| {
+                        let link = links
+                            .iter()
+                            .position(|(at, _)| *at == ix)
+                            .map(|nth| (nth, len));
+                        self.tile(ix, link, window, cx)
+                    })
+                    .collect();
+                // Rows of equal tiles, as many to a row as fit, spread evenly so
+                // the last row is never two stretched tiles under six.
+                let fit = (f32::from(card_width(3, window, cx)) / 180.0)
+                    .floor()
+                    .max(1.0) as usize;
+                let per_row = per_row(tiles.len(), fit);
+                let mut grid = Vec::new();
+                while !tiles.is_empty() {
+                    let rest = tiles.split_off(per_row.min(tiles.len()));
+                    let row = std::mem::replace(&mut tiles, rest);
+                    let fillers = per_row - row.len();
+                    grid.push(
+                        // A plain flex row stretches its tiles to one height.
+                        div()
+                            .flex()
+                            .flex_row()
+                            .w_full()
+                            .gap_2()
+                            .children(row)
+                            .children((0..fillers).map(|_| div().flex_1().min_w_0())),
+                    );
+                }
+                // The strip is one tab stop over the figures that open a page,
+                // like every list of the Dashboard.
+                let _ = self.list.focus_handle().clone().tab_stop(len > 0);
+                card::with_keys(
+                    v_flex()
+                        .id("dashboard-system-list")
+                        .test_support()
+                        .key_context(card::LIST_CONTEXT)
+                        .track_focus(self.list.focus_handle())
+                        .gap_2()
+                        .p_3(),
+                    len,
+                    cx,
+                    |this| &mut this.list,
+                    Self::open,
+                )
+                .children(telemetry)
+                .children(grid)
+                .into_any_element()
+            };
         card::frame(
             Head {
                 id: "dashboard-system",

@@ -242,6 +242,7 @@ impl MainWindowView {
 
         // Cross-component requests (dialogs, cards, title bar, background
         // tasks) arrive through the AppEvents global.
+        cx.set_global(crate::ui::breakpoints::SidebarState(true));
         cx.observe_global_in::<AppEvents>(window, |this, window, cx| {
             for event in AppEvents::drain(cx) {
                 this.handle_app_event(event, window, cx);
@@ -1078,6 +1079,14 @@ impl MainWindowView {
             ),
         };
         let icon = icon.text_color(area.accent(cx));
+        let attention_count = if ix == 0 {
+            self.dashboard_view
+                .as_ref()
+                .map_or(0, |view| view.read(cx).attention_count(cx))
+        } else {
+            0
+        };
+        let warning = cx.theme().warning;
         let focused = self.sidebar_focus.is_focused(window) && self.sidebar_index == ix;
         let border = focus::focus_border(focused, cx.theme().transparent, cx);
 
@@ -1086,7 +1095,24 @@ impl MainWindowView {
             .border_1()
             .border_color(border)
             .active(self.is_page_active(page.clone()))
-            .suffix(move |_, _| Kbd::new(Keystroke::parse(keys).unwrap()))
+            .suffix(move |_, _| {
+                if attention_count > 0 {
+                    h_flex()
+                        .gap_1p5()
+                        .items_center()
+                        .child({
+                            use gpui_component::Sizable;
+                            gpui_component::badge::Badge::new()
+                                .count(attention_count)
+                                .color(warning)
+                                .xsmall()
+                        })
+                        .child(Kbd::new(Keystroke::parse(keys).unwrap()))
+                        .into_any_element()
+                } else {
+                    Kbd::new(Keystroke::parse(keys).unwrap()).into_any_element()
+                }
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.sidebar_index = ix;
                 this.navigate_to(page.clone(), window, cx);
@@ -1106,6 +1132,7 @@ impl MainWindowView {
         let collapsed = self.sidebar_should_be_collapsed(window);
         let new_collapsed = !collapsed;
         self.sidebar_expanded = Some(collapsed);
+        cx.set_global(crate::ui::breakpoints::SidebarState(new_collapsed));
         if let Some(view) = &self.themes_view {
             view.update(cx, |themes_page, cx| {
                 themes_page.set_sidebar_collapsed(new_collapsed, cx);
@@ -1383,6 +1410,7 @@ impl Render for MainWindowView {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .size_full()
                             .overflow_hidden()
                             .p_4()

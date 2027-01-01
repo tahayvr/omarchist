@@ -2118,7 +2118,8 @@ impl FlowEditPage {
 impl Render for FlowEditPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let background = cx.theme().background;
-        let wide = window.viewport_size().width >= px(1024.);
+        let wide =
+            crate::ui::breakpoints::content_width(window, cx) >= px(crate::ui::breakpoints::WIDE);
 
         let details = v_flex()
             .gap_4()

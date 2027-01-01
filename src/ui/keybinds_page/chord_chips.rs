@@ -1,9 +1,10 @@
 // Keycap-style chips for a chord: [Super] + [Shift] + [K].
 //
-// gpui-component's `Kbd` labels the platform modifier "Win" on Linux, which
-// is wrong for Hyprland, so chords get their own renderer.
+// Uses `Kbd::label` so Hyprland keeps Linux "Super" naming while sharing
+// gpui-component's exact keycap styling everywhere in the app.
+use gpui::prelude::FluentBuilder;
 use gpui::*;
-use gpui_component::{ActiveTheme, h_flex};
+use gpui_component::{ActiveTheme, h_flex, kbd::Kbd};
 
 use crate::system::keybinds::chord::{Chord, ModMask};
 use crate::system::keybinds::keymap::chord_display_parts;
@@ -35,11 +36,6 @@ pub fn modifier_chips(mods: ModMask, cx: &App) -> AnyElement {
 /// Chips for labels made ahead (the Keybinds table keeps each row's).
 pub fn chips(labels: &[SharedString], muted: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let text_color = if muted {
-        theme.muted_foreground
-    } else {
-        theme.foreground
-    };
     let count = labels.len();
 
     h_flex()
@@ -47,19 +43,8 @@ pub fn chips(labels: &[SharedString], muted: bool, cx: &App) -> AnyElement {
         .items_center()
         .flex_wrap()
         .children(labels.iter().enumerate().flat_map(|(ix, label)| {
-            let chip = div()
-                .px_1p5()
-                .py_0p5()
-                .min_w(px(22.))
-                .text_center()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(text_color)
-                .child(label.clone())
+            let chip = Kbd::label(label.clone())
+                .when(muted, |k| k.text_color(theme.muted_foreground))
                 .into_any_element();
             let separator = (ix + 1 < count).then(|| {
                 div()

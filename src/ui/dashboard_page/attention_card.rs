@@ -12,6 +12,7 @@ use crate::system::flows::catalog::{self, Standing};
 use crate::system::flows::requirements::missing_programs;
 use crate::system::flows::service;
 use crate::system::flows::store::load_flows_with_broken;
+use crate::system::keybinds::conflicts::find_conflicts;
 use crate::system::keybinds::replay::scan_keybinds;
 use crate::system::keybinds::store::load_overrides;
 use crate::system::omarchy_paths::{
@@ -69,6 +70,8 @@ pub struct Facts {
     pub keybinds_unreadable: bool,
     /// Overrides whose bind Omarchy no longer ships.
     pub stale_binds: usize,
+    /// Active keybind chords bound more than once.
+    pub keybind_conflicts: usize,
     /// The keybind scan stopped part-way.
     pub scan_incomplete: bool,
     /// Flow files that could not be read.
@@ -150,6 +153,21 @@ pub fn notices(facts: &Facts) -> Vec<Notice> {
         add(
             Area::Keybinds,
             "Your Hyprland config stopped loading part-way, so some keybinds are not listed".into(),
+            "Open",
+            Target::Page(ActivePage::Keybinds),
+        );
+    }
+    if facts.keybind_conflicts > 0 {
+        add(
+            Area::Keybinds,
+            format!(
+                "{} detected",
+                plural(
+                    facts.keybind_conflicts,
+                    "keybind conflict",
+                    "keybind conflicts"
+                )
+            ),
             "Open",
             Target::Page(ActivePage::Keybinds),
         );
@@ -308,6 +326,7 @@ fn gather(live: bool) -> Facts {
                 // make every override past that point look stale.
                 if scan.complete {
                     facts.stale_binds = overrides.stale(&scan.binds).len();
+                    facts.keybind_conflicts = find_conflicts(&scan.binds).len();
                 }
             }
         }
@@ -430,6 +449,11 @@ impl AttentionCard {
     /// Nothing needs the person: the card is not drawn.
     pub fn is_empty(&self) -> bool {
         self.notices.is_empty()
+    }
+
+    /// Number of active notices, for the sidebar badge.
+    pub fn len(&self) -> usize {
+        self.notices.len()
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
