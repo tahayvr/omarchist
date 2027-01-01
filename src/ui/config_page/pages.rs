@@ -81,6 +81,27 @@ pub enum ShellControl {
     DockPins,
     /// Every shell plugin with its state.
     Plugins,
+    /// Multi-monitor 2D arrangement and per-display settings.
+    Monitors,
+    /// Declarative per-window rules (`o.window`).
+    WindowRules,
+}
+
+/// Another setting whose state gates whether this item's value takes effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GatedBy {
+    /// Disabled while the named switch item is off (`false`).
+    SwitchOff(&'static str),
+    /// Disabled while the named switch item is on (`true`).
+    SwitchOn(&'static str),
+}
+
+impl GatedBy {
+    pub fn item_id(self) -> &'static str {
+        match self {
+            GatedBy::SwitchOff(id) | GatedBy::SwitchOn(id) => id,
+        }
+    }
 }
 
 pub struct ItemDef {
@@ -92,10 +113,8 @@ pub struct ItemDef {
     /// A command that must succeed for the item to be shown
     /// (`omarchy-hw-laptop`).
     pub when: Option<&'static [&'static str]>,
-    /// The id of a switch item that, while on, makes this item's value
-    /// irrelevant (an Omarchy toggle that overrides it), so the control is
-    /// disabled.
-    pub disabled_by: Option<&'static str>,
+    /// A parent/gating switch item that disables this row while off (or on).
+    pub gated_by: Option<GatedBy>,
 }
 
 impl ItemDef {
@@ -165,6 +184,9 @@ pub fn items() -> impl Iterator<Item = &'static ItemDef> {
 
 macro_rules! int_item {
     ($id:expr, $path:expr, $label:expr, $desc:expr, $min:expr, $max:expr, $step:expr) => {
+        int_item!($id, $path, $label, $desc, $min, $max, $step, None)
+    };
+    ($id:expr, $path:expr, $label:expr, $desc:expr, $min:expr, $max:expr, $step:expr, $gate:expr) => {
         ItemDef {
             id: $id,
             source: Source::Hyprland($path),
@@ -177,13 +199,16 @@ macro_rules! int_item {
                 integer: true,
             },
             when: None,
-            disabled_by: None,
+            gated_by: $gate,
         }
     };
 }
 
 macro_rules! float_item {
     ($id:expr, $path:expr, $label:expr, $desc:expr, $min:expr, $max:expr, $step:expr) => {
+        float_item!($id, $path, $label, $desc, $min, $max, $step, None)
+    };
+    ($id:expr, $path:expr, $label:expr, $desc:expr, $min:expr, $max:expr, $step:expr, $gate:expr) => {
         ItemDef {
             id: $id,
             source: Source::Hyprland($path),
@@ -196,13 +221,16 @@ macro_rules! float_item {
                 integer: false,
             },
             when: None,
-            disabled_by: None,
+            gated_by: $gate,
         }
     };
 }
 
 macro_rules! pair_item {
     ($id:expr, $path:expr, $index:expr, $label:expr, $desc:expr, $min:expr, $max:expr, $step:expr) => {
+        pair_item!($id, $path, $index, $label, $desc, $min, $max, $step, None)
+    };
+    ($id:expr, $path:expr, $index:expr, $label:expr, $desc:expr, $min:expr, $max:expr, $step:expr, $gate:expr) => {
         ItemDef {
             id: $id,
             source: Source::Hyprland($path),
@@ -215,13 +243,16 @@ macro_rules! pair_item {
                 step: $step,
             },
             when: None,
-            disabled_by: None,
+            gated_by: $gate,
         }
     };
 }
 
 macro_rules! switch_item {
     ($id:expr, $path:expr, $label:expr, $desc:expr) => {
+        switch_item!($id, $path, $label, $desc, None)
+    };
+    ($id:expr, $path:expr, $label:expr, $desc:expr, $gate:expr) => {
         ItemDef {
             id: $id,
             source: Source::Hyprland($path),
@@ -229,13 +260,16 @@ macro_rules! switch_item {
             description: $desc,
             field: FieldDef::Switch,
             when: None,
-            disabled_by: None,
+            gated_by: $gate,
         }
     };
 }
 
 macro_rules! dropdown_item {
     ($id:expr, $path:expr, $label:expr, $desc:expr, $options:expr) => {
+        dropdown_item!($id, $path, $label, $desc, $options, None)
+    };
+    ($id:expr, $path:expr, $label:expr, $desc:expr, $options:expr, $gate:expr) => {
         ItemDef {
             id: $id,
             source: Source::Hyprland($path),
@@ -243,13 +277,16 @@ macro_rules! dropdown_item {
             description: $desc,
             field: FieldDef::Dropdown { options: $options },
             when: None,
-            disabled_by: None,
+            gated_by: $gate,
         }
     };
 }
 
 macro_rules! choice_item {
     ($id:expr, $path:expr, $label:expr, $desc:expr, $options:expr) => {
+        choice_item!($id, $path, $label, $desc, $options, None)
+    };
+    ($id:expr, $path:expr, $label:expr, $desc:expr, $options:expr, $gate:expr) => {
         ItemDef {
             id: $id,
             source: Source::Hyprland($path),
@@ -257,7 +294,7 @@ macro_rules! choice_item {
             description: $desc,
             field: FieldDef::Choice { options: $options },
             when: None,
-            disabled_by: None,
+            gated_by: $gate,
         }
     };
 }
@@ -289,20 +326,15 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
             GroupDef {
                 title: "Window Borders",
                 items: &[
-                    ItemDef {
-                        id: "border-size",
-                        source: Source::Hyprland("general.border_size"),
-                        label: "Border Size",
-                        description: "Size of the border around windows",
-                        field: FieldDef::Number {
-                            min: 0.0,
-                            max: 20.0,
-                            step: 1.0,
-                            integer: true,
-                        },
-                        when: None,
-                        disabled_by: Some("no-gaps"),
-                    },
+                    int_item!(
+                        "border-size",
+                        "general.border_size",
+                        "Border Size",
+                        "Size of the border around windows",
+                        0.0,
+                        20.0,
+                        1.0
+                    ),
                     switch_item!(
                         "resize-on-border",
                         "general.resize_on_border",
@@ -335,34 +367,24 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
             GroupDef {
                 title: "Gaps",
                 items: &[
-                    ItemDef {
-                        id: "gaps-in",
-                        source: Source::Hyprland("general.gaps_in"),
-                        label: "Gaps In",
-                        description: "Gaps between windows",
-                        field: FieldDef::Number {
-                            min: 0.0,
-                            max: 100.0,
-                            step: 1.0,
-                            integer: true,
-                        },
-                        when: None,
-                        disabled_by: Some("no-gaps"),
-                    },
-                    ItemDef {
-                        id: "gaps-out",
-                        source: Source::Hyprland("general.gaps_out"),
-                        label: "Gaps Out",
-                        description: "Gaps between windows and monitor edges",
-                        field: FieldDef::Number {
-                            min: 0.0,
-                            max: 100.0,
-                            step: 1.0,
-                            integer: true,
-                        },
-                        when: None,
-                        disabled_by: Some("no-gaps"),
-                    },
+                    int_item!(
+                        "gaps-in",
+                        "general.gaps_in",
+                        "Gaps In",
+                        "Gaps between windows",
+                        0.0,
+                        100.0,
+                        1.0
+                    ),
+                    int_item!(
+                        "gaps-out",
+                        "general.gaps_out",
+                        "Gaps Out",
+                        "Gaps between windows and monitor edges",
+                        0.0,
+                        100.0,
+                        1.0
+                    ),
                     int_item!(
                         "float-gaps",
                         "general.float_gaps",
@@ -441,7 +463,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Distance from a window at which snapping starts",
                         0.0,
                         100.0,
-                        1.0
+                        1.0,
+                        Some(GatedBy::SwitchOff("snap-enabled"))
                     ),
                     int_item!(
                         "snap-monitor-gap",
@@ -450,19 +473,22 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Distance from a monitor edge at which snapping starts",
                         0.0,
                         100.0,
-                        1.0
+                        1.0,
+                        Some(GatedBy::SwitchOff("snap-enabled"))
                     ),
                     switch_item!(
                         "snap-border-overlap",
                         "general.snap.border_overlap",
                         "Snap Borders Overlap",
-                        "Leave one border's width between snapped windows"
+                        "Leave one border's width between snapped windows",
+                        Some(GatedBy::SwitchOff("snap-enabled"))
                     ),
                     switch_item!(
                         "snap-respect-gaps",
                         "general.snap.respect_gaps",
                         "Snap Respects Gaps",
-                        "Keep the configured gaps when snapping"
+                        "Keep the configured gaps when snapping",
+                        Some(GatedBy::SwitchOff("snap-enabled"))
                     ),
                     switch_item!(
                         "modal-parent-blocking",
@@ -483,20 +509,15 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
             GroupDef {
                 title: "Rounding",
                 items: &[
-                    ItemDef {
-                        id: "rounding",
-                        source: Source::Hyprland("decoration.rounding"),
-                        label: "Rounding",
-                        description: "Corner radius in pixels",
-                        field: FieldDef::Number {
-                            min: 0.0,
-                            max: 20.0,
-                            step: 1.0,
-                            integer: true,
-                        },
-                        when: None,
-                        disabled_by: Some("no-gaps"),
-                    },
+                    int_item!(
+                        "rounding",
+                        "decoration.rounding",
+                        "Rounding",
+                        "Corner radius in pixels",
+                        0.0,
+                        20.0,
+                        1.0
+                    ),
                     float_item!(
                         "rounding-power",
                         "decoration.rounding_power",
@@ -556,7 +577,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "How much inactive windows are darkened",
                         0.0,
                         1.0,
-                        0.05
+                        0.05,
+                        Some(GatedBy::SwitchOff("dim-inactive"))
                     ),
                     float_item!(
                         "dim-special",
@@ -587,27 +609,26 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
             GroupDef {
                 title: "Blur",
                 items: &[
-                    ItemDef {
-                        id: "blur-enabled",
-                        source: Source::Hyprland("decoration.blur.enabled"),
-                        label: "Blur",
-                        description: "Blur what is behind translucent windows",
-                        field: FieldDef::Switch,
-                        when: None,
-                        disabled_by: Some("no-animations"),
-                    },
+                    switch_item!(
+                        "blur-enabled",
+                        "decoration.blur.enabled",
+                        "Blur",
+                        "Blur what is behind translucent windows"
+                    ),
                     choice_item!(
                         "blur-variant",
                         "decoration.blur.variant",
                         "Blur Variant",
                         "An effect on top of the blur; animated ones cost GPU time",
-                        BLUR_VARIANTS
+                        BLUR_VARIANTS,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     switch_item!(
                         "blur-proportional",
                         "decoration.blur.proportional",
                         "Proportional Blur",
-                        "Blur strength follows how opaque each pixel is"
+                        "Blur strength follows how opaque each pixel is",
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     int_item!(
                         "blur-size",
@@ -616,7 +637,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Blur distance",
                         0.0,
                         100.0,
-                        1.0
+                        1.0,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     int_item!(
                         "blur-passes",
@@ -625,19 +647,22 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Number of blur passes; more is smoother and slower",
                         0.0,
                         10.0,
-                        1.0
+                        1.0,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     switch_item!(
                         "blur-xray",
                         "decoration.blur.xray",
                         "X-Ray",
-                        "Floating windows blur the wallpaper, not the tiled windows below"
+                        "Floating windows blur the wallpaper, not the tiled windows below",
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     switch_item!(
                         "blur-ignore-opacity",
                         "decoration.blur.ignore_opacity",
                         "Ignore Window Opacity",
-                        "Blur at full strength whatever the window's opacity"
+                        "Blur at full strength whatever the window's opacity",
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-noise",
@@ -646,7 +671,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Grain added to the blur",
                         0.0,
                         1.0,
-                        0.005
+                        0.005,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-contrast",
@@ -655,7 +681,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Contrast of the blurred area",
                         0.0,
                         2.0,
-                        0.05
+                        0.05,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-brightness",
@@ -664,7 +691,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Brightness of the blurred area",
                         0.0,
                         2.0,
-                        0.05
+                        0.05,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-vibrancy",
@@ -673,7 +701,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Color saturation of the blurred area",
                         0.0,
                         1.0,
-                        0.05
+                        0.05,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-vibrancy-darkness",
@@ -682,19 +711,22 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "How strongly vibrancy applies to dark areas",
                         0.0,
                         1.0,
-                        0.05
+                        0.05,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     switch_item!(
                         "blur-special",
                         "decoration.blur.special",
                         "Blur Behind Special Workspace",
-                        "Blur the screen behind a special workspace"
+                        "Blur the screen behind a special workspace",
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     switch_item!(
                         "blur-popups",
                         "decoration.blur.popups",
                         "Blur Popups",
-                        "Blur behind menus and other popups"
+                        "Blur behind menus and other popups",
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-popups-ignorealpha",
@@ -703,7 +735,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Popup pixels more transparent than this are not blurred",
                         0.0,
                         1.0,
-                        0.05
+                        0.05,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                 ],
             },
@@ -717,7 +750,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Glass variants: how far the glass bends what is behind it, in pixels",
                         0.0,
                         20.0,
-                        1.0
+                        1.0,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-glass-size",
@@ -726,7 +760,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Glass variants: size of the pattern in pixels",
                         4.0,
                         512.0,
-                        4.0
+                        4.0,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-glass-roughness",
@@ -735,7 +770,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Glass variants: strength of the relief shading",
                         0.0,
                         1.0,
-                        0.05
+                        0.05,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-acrylic-refraction",
@@ -744,7 +780,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Acrylic: how far the lens bends what is behind it, in pixels",
                         0.0,
                         48.0,
-                        1.0
+                        1.0,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-acrylic-bulb",
@@ -753,7 +790,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Acrylic: width of the curved edge in pixels",
                         4.0,
                         256.0,
-                        4.0
+                        4.0,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-acrylic-clarity",
@@ -762,7 +800,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Acrylic: how much of the sharp background shows through",
                         0.0,
                         1.0,
-                        0.05
+                        0.05,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-acrylic-aberration",
@@ -771,7 +810,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Acrylic: chromatic separation at the lens",
                         0.0,
                         0.25,
-                        0.005
+                        0.005,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-drops-speed",
@@ -780,7 +820,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Drops: animation speed; 0 stops it",
                         0.0,
                         10.0,
-                        0.1
+                        0.1,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-heat-shimmer-speed",
@@ -789,7 +830,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Heat shimmer: animation speed; 0 stops it",
                         0.0,
                         10.0,
-                        0.1
+                        0.1,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-aurora-speed",
@@ -798,7 +840,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Aurora: animation speed; 0 freezes it",
                         0.0,
                         10.0,
-                        0.1
+                        0.1,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-aurora-intensity",
@@ -807,7 +850,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Aurora: strength of its colors",
                         0.0,
                         1.0,
-                        0.05
+                        0.05,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-haze-intensity",
@@ -816,7 +860,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Haze: strength of the pearly sheen",
                         0.0,
                         1.0,
-                        0.05
+                        0.05,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-haze-iridescence",
@@ -825,7 +870,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Haze: strength of the color shift",
                         0.0,
                         1.0,
-                        0.05
+                        0.05,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-ripple-strength",
@@ -834,7 +880,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Ripple: how far a click ripple bends the background, in pixels",
                         0.0,
                         32.0,
-                        1.0
+                        1.0,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-ripple-radius",
@@ -843,7 +890,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Ripple: how far a click ripple spreads, in pixels",
                         1.0,
                         1000.0,
-                        10.0
+                        10.0,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-ripple-width",
@@ -852,7 +900,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Ripple: width of a wave in pixels",
                         1.0,
                         200.0,
-                        1.0
+                        1.0,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-ripple-duration",
@@ -861,7 +910,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Ripple: seconds a click ripple lasts",
                         0.05,
                         5.0,
-                        0.05
+                        0.05,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-water-strength",
@@ -870,7 +920,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Water: how far the waves bend the background, in pixels",
                         0.0,
                         32.0,
-                        1.0
+                        1.0,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-water-radius",
@@ -879,7 +930,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Water: size of the pointer's touch in pixels",
                         1.0,
                         1000.0,
-                        5.0
+                        5.0,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-water-speed",
@@ -888,7 +940,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Water: how fast waves travel",
                         0.0,
                         10.0,
-                        0.05
+                        0.05,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-water-damping",
@@ -897,7 +950,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Water: how slowly waves die down",
                         0.0,
                         1.0,
-                        0.05
+                        0.05,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-water-duration",
@@ -906,7 +960,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Water: longest a wave animates, in seconds",
                         0.5,
                         60.0,
-                        0.5
+                        0.5,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-fluid-jar-speed",
@@ -915,7 +970,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Fluid jar: animation speed",
                         0.0,
                         10.0,
-                        0.1
+                        0.1,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-fluid-jar-fill-amount",
@@ -924,7 +980,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Fluid jar: how full the jar is",
                         0.0,
                         1.0,
-                        0.05
+                        0.05,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-fluid-jar-mass",
@@ -933,7 +990,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Fluid jar: how heavily the fluid follows movement",
                         0.1,
                         10.0,
-                        0.1
+                        0.1,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-fluid-jar-precision",
@@ -942,7 +1000,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Fluid jar: simulation detail; 2 is a good balance, 4 is expensive",
                         0.5,
                         8.0,
-                        0.5
+                        0.5,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-fluid-jar-turbulence",
@@ -951,7 +1010,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Fluid jar: how restless the fluid is",
                         0.0,
                         5.0,
-                        0.1
+                        0.1,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                     float_item!(
                         "blur-fluid-jar-distortion",
@@ -960,22 +1020,20 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Fluid jar: how much the fluid bends the background",
                         0.0,
                         10.0,
-                        0.5
+                        0.5,
+                        Some(GatedBy::SwitchOff("blur-enabled"))
                     ),
                 ],
             },
             GroupDef {
                 title: "Shadow",
                 items: &[
-                    ItemDef {
-                        id: "shadow-enabled",
-                        source: Source::Hyprland("decoration.shadow.enabled"),
-                        label: "Shadows",
-                        description: "Draw a drop shadow under windows",
-                        field: FieldDef::Switch,
-                        when: None,
-                        disabled_by: Some("no-animations"),
-                    },
+                    switch_item!(
+                        "shadow-enabled",
+                        "decoration.shadow.enabled",
+                        "Shadows",
+                        "Draw a drop shadow under windows"
+                    ),
                     int_item!(
                         "shadow-range",
                         "decoration.shadow.range",
@@ -983,7 +1041,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Shadow size in pixels",
                         0.0,
                         100.0,
-                        1.0
+                        1.0,
+                        Some(GatedBy::SwitchOff("shadow-enabled"))
                     ),
                     int_item!(
                         "shadow-render-power",
@@ -992,13 +1051,15 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Higher fades the shadow out faster",
                         1.0,
                         4.0,
-                        1.0
+                        1.0,
+                        Some(GatedBy::SwitchOff("shadow-enabled"))
                     ),
                     switch_item!(
                         "shadow-sharp",
                         "decoration.shadow.sharp",
                         "Sharp Shadow",
-                        "A hard-edged shadow instead of a soft one"
+                        "A hard-edged shadow instead of a soft one",
+                        Some(GatedBy::SwitchOff("shadow-enabled"))
                     ),
                     float_item!(
                         "shadow-scale",
@@ -1007,7 +1068,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Size of the shadow relative to the window",
                         0.01,
                         2.0,
-                        0.05
+                        0.05,
+                        Some(GatedBy::SwitchOff("shadow-enabled"))
                     ),
                     pair_item!(
                         "shadow-offset-x",
@@ -1017,7 +1079,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Horizontal shadow offset in pixels",
                         -50.0,
                         50.0,
-                        1.0
+                        1.0,
+                        Some(GatedBy::SwitchOff("shadow-enabled"))
                     ),
                     pair_item!(
                         "shadow-offset-y",
@@ -1027,7 +1090,8 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         "Vertical shadow offset in pixels",
                         -50.0,
                         50.0,
-                        1.0
+                        1.0,
+                        Some(GatedBy::SwitchOff("shadow-enabled"))
                     ),
                 ],
             },
@@ -1063,15 +1127,12 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
             GroupDef {
                 title: "Animations",
                 items: &[
-                    ItemDef {
-                        id: "animations-enabled",
-                        source: Source::Hyprland("animations.enabled"),
-                        label: "Animations",
-                        description: "Animate windows, workspaces, and fades",
-                        field: FieldDef::Switch,
-                        when: None,
-                        disabled_by: Some("no-animations"),
-                    },
+                    switch_item!(
+                        "animations-enabled",
+                        "animations.enabled",
+                        "Animations",
+                        "Animate windows, workspaces, and fades"
+                    ),
                     switch_item!(
                         "workspace-wraparound",
                         "animations.workspace_wraparound",
@@ -1118,48 +1179,35 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
             GroupDef {
                 title: "Single Window",
                 items: &[
-                    ItemDef {
-                        id: "single-window-aspect-width",
-                        source: Source::Hyprland("layout.single_window_aspect_ratio"),
-                        label: "Aspect Ratio Width",
-                        description: "Shape a lone window to this ratio; 0 and 0 is off",
-                        field: FieldDef::Pair {
-                            index: 0,
-                            min: 0.0,
-                            max: 32.0,
-                            step: 1.0,
-                        },
-                        when: None,
-                        disabled_by: Some("square-single-window"),
-                    },
-                    ItemDef {
-                        id: "single-window-aspect-height",
-                        source: Source::Hyprland("layout.single_window_aspect_ratio"),
-                        label: "Aspect Ratio Height",
-                        description: "Shape a lone window to this ratio; 0 and 0 is off",
-                        field: FieldDef::Pair {
-                            index: 1,
-                            min: 0.0,
-                            max: 32.0,
-                            step: 1.0,
-                        },
-                        when: None,
-                        disabled_by: Some("square-single-window"),
-                    },
-                    ItemDef {
-                        id: "single-window-aspect-tolerance",
-                        source: Source::Hyprland("layout.single_window_aspect_ratio_tolerance"),
-                        label: "Aspect Ratio Tolerance",
-                        description: "Minimum difference before the ratio is applied",
-                        field: FieldDef::Number {
-                            min: 0.0,
-                            max: 1.0,
-                            step: 0.05,
-                            integer: false,
-                        },
-                        when: None,
-                        disabled_by: None,
-                    },
+                    pair_item!(
+                        "single-window-aspect-width",
+                        "layout.single_window_aspect_ratio",
+                        0,
+                        "Aspect Ratio Width",
+                        "Shape a lone window to this ratio; 0 and 0 is off",
+                        0.0,
+                        32.0,
+                        1.0
+                    ),
+                    pair_item!(
+                        "single-window-aspect-height",
+                        "layout.single_window_aspect_ratio",
+                        1,
+                        "Aspect Ratio Height",
+                        "Shape a lone window to this ratio; 0 and 0 is off",
+                        0.0,
+                        32.0,
+                        1.0
+                    ),
+                    float_item!(
+                        "single-window-aspect-tolerance",
+                        "layout.single_window_aspect_ratio_tolerance",
+                        "Aspect Ratio Tolerance",
+                        "Minimum difference before the ratio is applied",
+                        0.0,
+                        1.0,
+                        0.05
+                    ),
                 ],
             },
             GroupDef {
@@ -1454,7 +1502,7 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         description: "Set system-wide; Omarchy adds a Latin fallback for non-Latin layouts",
                         field: FieldDef::KeyboardLayout,
                         when: None,
-                        disabled_by: None,
+                        gated_by: None,
                     },
                     switch_item!(
                         "numlock-by-default",
@@ -2316,6 +2364,24 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
         ],
     },
     PageDef {
+        title: "Window Rules",
+        icon: "icons/shapes.svg",
+        group: PageGroup::Hyprland,
+        description: "Per-app floating, workspace, size, and opacity rules",
+        groups: &[GroupDef {
+            title: "Window Rules",
+            items: &[ItemDef {
+                id: "window-rules",
+                source: Source::None,
+                label: "Window Rules",
+                description: "Match windows by class or title and apply declarative o.window rules",
+                field: FieldDef::Shell(ShellControl::WindowRules),
+                when: None,
+                gated_by: None,
+            }],
+        }],
+    },
+    PageDef {
         title: "System",
         icon: "icons/cpu.svg",
         group: PageGroup::Hyprland,
@@ -2350,7 +2416,7 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
                         description: "Reduce flicker on NVIDIA, at the cost of possible frame drops",
                         field: FieldDef::Switch,
                         when: Some(&["omarchy-hw-nvidia"]),
-                        disabled_by: None,
+                        gated_by: None,
                     },
                 ],
             },
@@ -2477,6 +2543,9 @@ pub const HYPRLAND_PAGES: &[PageDef] = &[
 
 macro_rules! o_int {
     ($id:expr, $backing:expr, $label:expr, $desc:expr, $min:expr, $max:expr, $step:expr) => {
+        o_int!($id, $backing, $label, $desc, $min, $max, $step, None)
+    };
+    ($id:expr, $backing:expr, $label:expr, $desc:expr, $min:expr, $max:expr, $step:expr, $gate:expr) => {
         ItemDef {
             id: $id,
             source: Source::Omarchy($backing),
@@ -2489,7 +2558,7 @@ macro_rules! o_int {
                 integer: true,
             },
             when: None,
-            disabled_by: None,
+            gated_by: $gate,
         }
     };
 }
@@ -2506,7 +2575,7 @@ macro_rules! o_switch {
             description: $desc,
             field: FieldDef::Switch,
             when: $when,
-            disabled_by: None,
+            gated_by: None,
         }
     };
 }
@@ -2523,7 +2592,7 @@ macro_rules! o_dropdown {
             description: $desc,
             field: FieldDef::DynamicDropdown { options: $options },
             when: $when,
-            disabled_by: None,
+            gated_by: None,
         }
     };
 }
@@ -2544,7 +2613,7 @@ macro_rules! action {
                 terminal: $terminal,
             },
             when: $when,
-            disabled_by: None,
+            gated_by: None,
         }
     };
 }
@@ -2565,7 +2634,7 @@ macro_rules! feature {
                 remove: $remove,
             },
             when: $when,
-            disabled_by: None,
+            gated_by: None,
         }
     };
 }
@@ -2987,76 +3056,20 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
         title: "Displays",
         icon: "icons/monitor.svg",
         group: PageGroup::Omarchy,
-        description: "Resolution, rotation, scale, night light, and the laptop display",
+        description: "Multi-monitor arrangement, resolution, refresh rate, rotation, scale, night light, and the laptop display",
         groups: &[
-            // Each script works on the focused monitor and saves what it
-            // sets for that monitor in `monitors/settings`. The focused
-            // monitor changes whenever focus moves, so these are polled.
             GroupDef {
-                title: "Focused Monitor",
-                items: &[
-                    o_dropdown!(
-                        "monitor-resolution",
-                        Backing {
-                            read: Read::Command {
-                                argv: &["omarchy-hyprland-monitor-resolution"],
-                                parse: Parse::Line,
-                                changes: Changes::Poll,
-                            },
-                            // A size alone takes the fastest refresh rate.
-                            write: Write::Command(&["omarchy-hyprland-monitor-resolution"]),
-                        },
-                        "Resolution",
-                        "Size of the focused monitor, at its fastest refresh rate",
-                        Options::Lines(&[
-                            "sh",
-                            "-c",
-                            "hyprctl monitors -j \
-                             | jq -r '.[] | select(.focused == true) | .availableModes[]' \
-                             | sed 's/@.*//' | sort -u -t x -k1,1nr -k2,2nr",
-                        ])
-                    ),
-                    o_dropdown!(
-                        "monitor-rotation",
-                        Backing {
-                            read: Read::Command {
-                                argv: &["omarchy-hyprland-monitor-rotate"],
-                                parse: Parse::Line,
-                                changes: Changes::Poll,
-                            },
-                            write: Write::Command(&["omarchy-hyprland-monitor-rotate"]),
-                        },
-                        "Rotation",
-                        "Turn the focused monitor clockwise",
-                        Options::Static(&[
-                            ("0", "Normal"),
-                            ("90", "90°"),
-                            ("180", "180°"),
-                            ("270", "270°"),
-                        ])
-                    ),
-                    o_dropdown!(
-                        "monitor-scale",
-                        Backing {
-                            read: Read::Command {
-                                argv: &["omarchy-hyprland-monitor-scaling"],
-                                parse: Parse::Line,
-                                changes: Changes::Poll,
-                            },
-                            write: Write::Command(&["omarchy-hyprland-monitor-scaling"]),
-                        },
-                        "Scale",
-                        "Scale of the focused monitor",
-                        Options::Static(&[
-                            ("1", "1×"),
-                            ("1.25", "1.25×"),
-                            ("1.6", "1.6×"),
-                            ("2", "2×"),
-                            ("3", "3×"),
-                            ("4", "4×"),
-                        ])
-                    ),
-                ],
+                title: "Displays",
+                items: &[ItemDef {
+                    // Keeps the `monitor-scale` id so Dashboard > System > Displays links here.
+                    id: "monitor-scale",
+                    source: Source::None,
+                    label: "Displays",
+                    description: "Visual arrangement, resolution, refresh rate, scale, and rotation for every connected display",
+                    field: FieldDef::Shell(ShellControl::Monitors),
+                    when: None,
+                    gated_by: None,
+                }],
             },
             GroupDef {
                 title: "Night Light",
@@ -3098,7 +3111,8 @@ pub const OMARCHY_PAGES: &[PageDef] = &[
                         // At 6000 and above the script counts the light as
                         // off and the switch can no longer turn it on.
                         5900.0,
-                        100.0
+                        100.0,
+                        Some(GatedBy::SwitchOff("night-light"))
                     ),
                 ],
             },

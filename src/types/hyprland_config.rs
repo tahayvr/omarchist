@@ -1179,3 +1179,181 @@ pub struct KeyboardOption {
     pub name: String,
     pub description: String,
 }
+
+fn default_true() -> bool {
+    true
+}
+
+/// Declarative per-window rule persisted in `~/.config/omarchist/hyprland/state.json`
+/// and emitted via Omarchy's `o.window(match, rules)` helper in `omarchist.lua`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowRule {
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub match_class: String,
+    #[serde(default)]
+    pub match_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub float: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fullscreen: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pin: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub center: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+}
+
+impl Default for WindowRule {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            enabled: true,
+            match_class: String::new(),
+            match_title: String::new(),
+            float: None,
+            workspace: None,
+            opacity: None,
+            fullscreen: false,
+            pin: false,
+            center: false,
+            size: None,
+        }
+    }
+}
+
+impl WindowRule {
+    pub fn has_match(&self) -> bool {
+        !self.match_class.trim().is_empty() || !self.match_title.trim().is_empty()
+    }
+
+    pub fn has_effects(&self) -> bool {
+        self.float.is_some()
+            || self.workspace.as_ref().is_some_and(|s| !s.trim().is_empty())
+            || self.opacity.as_ref().is_some_and(|s| !s.trim().is_empty())
+            || self.fullscreen
+            || self.pin
+            || self.center
+            || self.size.as_ref().is_some_and(|s| !s.trim().is_empty())
+    }
+
+    /// Validates a Hyprland workspace target (`1`..`99`, `special`, `special:name`,
+    /// `name:foo`, `m+1`, `m-1`, `e+1`, `e-1`, optionally followed by ` silent`).
+    pub fn is_valid_workspace(raw: &str) -> bool {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let target = trimmed.strip_suffix(" silent").unwrap_or(trimmed).trim();
+        if target.parse::<u32>().is_ok_and(|n| (1..=999).contains(&n)) {
+            return true;
+        }
+        if matches!(target, "special" | "previous" | "empty" | "m+1" | "m-1" | "e+1" | "e-1") {
+            return true;
+        }
+        if let Some(rest) = target
+            .strip_prefix("special:")
+            .or_else(|| target.strip_prefix("name:"))
+        {
+            return !rest.is_empty()
+                && rest
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        }
+        false
+    }
+
+    /// Validates a Hyprland opacity spec: 1 to 3 floats in `0.0..=1.0`,
+    /// optionally followed by ` override` (e.g. `"0.92"`, `"0.98 0.90"`).
+    pub fn is_valid_opacity(raw: &str) -> bool {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let core = trimmed.strip_suffix(" override").unwrap_or(trimmed).trim();
+        let parts: Vec<&str> = core.split_whitespace().collect();
+        if !(1..=3).contains(&parts.len()) {
+            return false;
+        }
+        parts.iter().all(|p| {
+            p.parse::<f64>()
+                .is_ok_and(|v| v.is_finite() && (0.0..=1.0).contains(&v))
+        })
+    }
+
+    /// Validates a Hyprland window size spec: two positive integers or percentages
+    /// separated by space or `x` (e.g. `"900 600"`, `"70% 70%"`).
+    pub fn is_valid_size(raw: &str) -> bool {
+        let Some((w, h)) = Self::normalized_size(raw) else {
+            return false;
+        };
+        !w.is_empty() && !h.is_empty()
+    }
+
+    /// Normalizes `"900x600"` or `"900 600"` or `"70% 70%"` into `("900", "600")`.
+    pub fn normalized_size(raw: &str) -> Option<(String, String)> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let parts: Vec<&str> = if trimmed.contains(char::is_whitespace) {
+            trimmed.split_whitespace().collect()
+        } else if let Some((w, h)) = trimmed.split_once(['x', 'X']) {
+            vec![w.trim(), h.trim()]
+        } else {
+            return None;
+        };
+        if parts.len() != 2 {
+            return None;
+        }
+        let valid_dim = |dim: &str| -> bool {
+            if let Some(pct) = dim.strip_suffix('%') {
+                pct.parse::<f64>()
+                    .is_ok_and(|v| v.is_finite() && (1.0..=100.0).contains(&v))
+            } else {
+                dim.parse::<u32>().is_ok_and(|v| (1..=32768).contains(&v))
+            }
+        };
+        if valid_dim(parts[0]) && valid_dim(parts[1]) {
+            Some((parts[0].to_string(), parts[1].to_string()))
+        } else {
+            None
+        }
+    }
+
+    /// Checks every user-supplied field and returns a human-readable message on error.
+    pub fn validate(&self) -> std::result::Result<(), &'static str> {
+        if !self.has_match() {
+            return Err("Enter a window class or title pattern to match");
+        }
+        if !self.has_effects() {
+            return Err("Choose at least one rule effect (float, workspace, size, opacity, center, pin, or full screen)");
+        }
+        if let Some(ws) = &self.workspace
+            && !ws.trim().is_empty()
+            && !Self::is_valid_workspace(ws)
+        {
+            return Err("Workspace must be a number (e.g. 3) or target like special:scratchpad");
+        }
+        if let Some(opacity) = &self.opacity
+            && !opacity.trim().is_empty()
+            && !Self::is_valid_opacity(opacity)
+        {
+            return Err("Opacity must be one to three numbers between 0 and 1 (e.g. 0.92 or 0.96 0.88)");
+        }
+        if let Some(size) = &self.size
+            && !size.trim().is_empty()
+            && !Self::is_valid_size(size)
+        {
+            return Err("Size must be width and height in pixels or percent (e.g. 900 600 or 70% 70%)");
+        }
+        Ok(())
+    }
+}

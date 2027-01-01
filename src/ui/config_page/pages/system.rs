@@ -62,8 +62,8 @@ pub(super) const PAGES: &[PageDef] = &[PageDef {
         GroupDef {
             title: "Time",
             items: &[
-                // Picked here; the change itself needs sudo, so it runs in
-                // Omarchy's terminal, as `omarchy-menu-timezone` does.
+                // Prompts with Omarchy's native GUI polkit dialog via pkexec
+                // instead of opening a floating terminal.
                 o_dropdown!(
                     "timezone",
                     Backing {
@@ -72,10 +72,10 @@ pub(super) const PAGES: &[PageDef] = &[PageDef {
                             parse: Parse::Line,
                             changes: Changes::File("/etc/localtime"),
                         },
-                        write: Write::Terminal(&[
+                        write: Write::Command(&[
                             "bash",
                             "-c",
-                            "sudo timedatectl set-timezone \"$1\" && omarchy-shell -q omarchy.clock refresh",
+                            "cmd=(timedatectl set-timezone \"$1\"); omarchy-shell -q omarchy.polkit expect \"${cmd[*]}\" \"Omarchist is changing the system timezone\"; pkexec \"${cmd[@]}\" && omarchy-shell -q omarchy.clock refresh",
                             "set-timezone",
                         ]),
                     },
@@ -91,10 +91,10 @@ pub(super) const PAGES: &[PageDef] = &[PageDef {
                             parse: Parse::LineIs("yes"),
                             changes: Changes::Rarely,
                         },
-                        write: Write::Terminal(&[
+                        write: Write::Command(&[
                             "bash",
                             "-c",
-                            "sudo timedatectl set-ntp \"$1\"",
+                            "cmd=(timedatectl set-ntp \"$1\"); omarchy-shell -q omarchy.polkit expect \"${cmd[*]}\" \"Omarchist is changing automatic time sync\"; pkexec \"${cmd[@]}\" && omarchy-shell -q omarchy.clock refresh",
                             "set-ntp",
                         ]),
                     },

@@ -198,7 +198,9 @@ fn what_is_not_one_app_is_left_out(cx: &mut TestAppContext) {
             "Browsers",
             "Editors",
             "Development",
-            "Dictation"
+            "Dictation",
+            "Web apps",
+            "TUI apps",
         ],
         "no Style, Security or Other category"
     );
@@ -342,4 +344,64 @@ fn the_grid_is_one_stop_and_removing_asks_first(cx: &mut TestAppContext) {
     with(cx, handle, |window, _| {
         assert_eq!(window.find("software-search").focused(), Some(true));
     });
+}
+
+#[gpui_kit::test]
+fn webapps_and_tui_categories_open_native_creation_dialogs(cx: &mut TestAppContext) {
+    let (handle, view) = open_software(cx);
+    let page = software(cx, &view);
+    let labels = cx.update(|cx| page.read(cx).category_labels());
+    let web_ix = labels
+        .iter()
+        .position(|l| l == "Web apps")
+        .expect("Web apps category");
+    let tui_ix = labels
+        .iter()
+        .position(|l| l == "TUI apps")
+        .expect("TUI apps category");
+
+    // Web apps category offers "New web app…" and validates input before closing.
+    with(cx, handle, |window, cx| {
+        window.click(("software-category", web_ix), cx)
+    });
+    settle(cx, handle);
+    assert_eq!(pick(cx, &view), Pick::Group("webapps".into()));
+    with(cx, handle, |window, cx| {
+        assert!(window.find("software-new-webapp").visible());
+        window.click("software-new-webapp", cx);
+    });
+    settle(cx, handle);
+    with(cx, handle, |window, cx| {
+        assert!(window.has_active_dialog(cx));
+        // Empty submission leaves dialog open and raises an error toast.
+        window.click("webapp-submit", cx);
+    });
+    settle(cx, handle);
+    with(cx, handle, |window, cx| {
+        assert!(window.has_active_dialog(cx));
+        window.click("webapp-cancel", cx);
+    });
+    settle(cx, handle);
+
+    // TUI apps category offers "New TUI app…" and validates input before closing.
+    with(cx, handle, |window, cx| {
+        window.click(("software-category", tui_ix), cx)
+    });
+    settle(cx, handle);
+    assert_eq!(pick(cx, &view), Pick::Group("tuis".into()));
+    with(cx, handle, |window, cx| {
+        assert!(window.find("software-new-tui").visible());
+        window.click("software-new-tui", cx);
+    });
+    settle(cx, handle);
+    with(cx, handle, |window, cx| {
+        assert!(window.has_active_dialog(cx));
+        window.click("tui-submit", cx);
+    });
+    settle(cx, handle);
+    with(cx, handle, |window, cx| {
+        assert!(window.has_active_dialog(cx));
+        window.click("tui-cancel", cx);
+    });
+    settle(cx, handle);
 }

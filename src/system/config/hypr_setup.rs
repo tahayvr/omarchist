@@ -104,44 +104,65 @@ pub fn without_require_line(content: &str) -> String {
     out
 }
 
-/// `content` with the require line added after `require("hypr.autostart")`
-/// (or at the end), or `None` when it is already there.
+/// `content` with the require line placed after `require("default.hypr.toggles")`
+/// (so Omarchist overrides always take precedence over Omarchy defaults and toggles),
+/// else after `require("hypr.autostart")`, else at the end of the file.
+/// If an older version placed our require line *before* `default.hypr.toggles`,
+/// this moves it to right after `default.hypr.toggles`. Returns `None` when it is
+/// already in place.
 fn with_require_line(content: &str) -> Option<String> {
-    if content.contains(REQUIRE_DIRECTIVE) {
-        return None;
-    }
+    let base: std::borrow::Cow<'_, str> = if content.contains(REQUIRE_DIRECTIVE) {
+        let Some(toggles_pos) = content.find("require(\"default.hypr.toggles\")") else {
+            return None;
+        };
+        let has_ours_before = content[..toggles_pos]
+            .lines()
+            .any(|line| line.trim() == REQUIRE_DIRECTIVE);
+        let has_after = content[toggles_pos..].contains(REQUIRE_DIRECTIVE);
+        if has_after && !has_ours_before {
+            return None;
+        }
+        let stripped = without_require_line(content);
+        if stripped == content {
+            // An inline require inside user code, not our standalone directive.
+            return None;
+        }
+        if has_after {
+            return Some(stripped);
+        }
+        std::borrow::Cow::Owned(stripped)
+    } else {
+        std::borrow::Cow::Borrowed(content)
+    };
+
+    let insert_after_line = |src: &str, needle: &str| -> Option<String> {
+        let pos = src.find(needle)?;
+        Some(match src[pos..].find('\n') {
+            Some(offset) => {
+                let insert_at = pos + offset + 1;
+                format!(
+                    "{}{}\n{}\n{}",
+                    &src[..insert_at],
+                    SOURCE_COMMENT,
+                    REQUIRE_DIRECTIVE,
+                    &src[insert_at..]
+                )
+            }
+            None => format!("{}\n{}\n{}\n", src, SOURCE_COMMENT, REQUIRE_DIRECTIVE),
+        })
+    };
+
     Some(
-        if let Some(pos) = content.find("require(\"hypr.autostart\")") {
-            let insert_at = content[pos..]
-                .find('\n')
-                .map(|offset| pos + offset + 1)
-                .unwrap_or(content.len());
-            format!(
-                "{}{}\n{}\n{}",
-                &content[..insert_at],
-                SOURCE_COMMENT,
-                REQUIRE_DIRECTIVE,
-                &content[insert_at..]
-            )
-        } else if let Some(pos) = content.find("require(\"default.hypr.toggles\")") {
-            // Omarchy's toggles must load after Omarchist so they keep
-            // winning (No Gaps over a gaps override).
-            let line_start = content[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
-            format!(
-                "{}{}\n{}\n{}",
-                &content[..line_start],
-                SOURCE_COMMENT,
-                REQUIRE_DIRECTIVE,
-                &content[line_start..]
-            )
-        } else {
-            format!(
-                "{}\n\n{}\n{}\n",
-                content.trim_end(),
-                SOURCE_COMMENT,
-                REQUIRE_DIRECTIVE
-            )
-        },
+        insert_after_line(&base, "require(\"default.hypr.toggles\")")
+            .or_else(|| insert_after_line(&base, "require(\"hypr.autostart\")"))
+            .unwrap_or_else(|| {
+                format!(
+                    "{}\n\n{}\n{}\n",
+                    base.trim_end(),
+                    SOURCE_COMMENT,
+                    REQUIRE_DIRECTIVE
+                )
+            }),
     )
 }
 
@@ -205,31 +226,63 @@ mod tests {
     }
 
     #[test]
-    fn the_line_goes_after_autostart_and_only_once() {
+    fn the_line_goes_after_toggles_and_only_once() {
         let omarchy = "require(\"hypr.bindings\")\nrequire(\"hypr.autostart\")\n\nrequire(\"default.hypr.toggles\")\n";
         let added = with_require_line(omarchy).expect("added");
         assert_eq!(
             added,
-            "require(\"hypr.bindings\")\nrequire(\"hypr.autostart\")\n-- Added by Omarchist\nrequire(\"hypr.omarchist\")\n\nrequire(\"default.hypr.toggles\")\n"
+            "require(\"hypr.bindings\")\nrequire(\"hypr.autostart\")\n\nrequire(\"default.hypr.toggles\")\n-- Added by Omarchist\nrequire(\"hypr.omarchist\")\n"
         );
         assert!(with_require_line(&added).is_none(), "idempotent");
     }
 
     #[test]
-    fn a_file_without_autostart_gets_the_line_at_the_end() {
-        let added = with_require_line("require(\"hypr.input\")").expect("added");
-        assert!(added.ends_with(&format!("\n\n-- Added by Omarchist\n{REQUIRE_DIRECTIVE}\n")));
+    fn a_file_with_autostart_but_no_toggles_gets_the_line_after_autostart() {
+        let content = "require(\"hypr.bindings\")\nrequire(\"hypr.autostart\")\n";
+        let added = with_require_line(content).expect("added");
+        assert_eq!(
+            added,
+            "require(\"hypr.bindings\")\nrequire(\"hypr.autostart\")\n-- Added by Omarchist\nrequire(\"hypr.omarchist\")\n"
+        );
+        assert!(with_require_line(&added).is_none(), "idempotent");
     }
 
     #[test]
-    fn without_autostart_the_line_still_precedes_omarchys_toggles() {
+    fn a_file_without_toggles_or_autostart_gets_the_line_at_the_end() {
+        let added = with_require_line("require(\"hypr.input\")").expect("added");
+        assert!(added.ends_with(&format!("\n\n-- Added by Omarchist\n{REQUIRE_DIRECTIVE}\n")));
+        assert!(with_require_line(&added).is_none());
+    }
+
+    #[test]
+    fn without_autostart_the_line_goes_after_omarchys_toggles() {
         let added =
             with_require_line("require(\"hypr.input\")\nrequire(\"default.hypr.toggles\")\n")
                 .expect("added");
         assert_eq!(
             added,
-            "require(\"hypr.input\")\n-- Added by Omarchist\nrequire(\"hypr.omarchist\")\nrequire(\"default.hypr.toggles\")\n"
+            "require(\"hypr.input\")\nrequire(\"default.hypr.toggles\")\n-- Added by Omarchist\nrequire(\"hypr.omarchist\")\n"
         );
+        assert!(with_require_line(&added).is_none());
+    }
+
+    #[test]
+    fn migrates_legacy_require_before_toggles_to_after_toggles() {
+        let legacy_with_comment = "require(\"hypr.bindings\")\nrequire(\"hypr.autostart\")\n-- Added by Omarchist\nrequire(\"hypr.omarchist\")\n\nrequire(\"default.hypr.toggles\")\n";
+        let migrated = with_require_line(legacy_with_comment).expect("migrated");
+        assert_eq!(
+            migrated,
+            "require(\"hypr.bindings\")\nrequire(\"hypr.autostart\")\n\nrequire(\"default.hypr.toggles\")\n-- Added by Omarchist\nrequire(\"hypr.omarchist\")\n"
+        );
+        assert!(with_require_line(&migrated).is_none(), "idempotent after migration");
+
+        let legacy_standalone = "require(\"hypr.autostart\")\nrequire(\"hypr.omarchist\")\nrequire(\"default.hypr.toggles\")\n";
+        let migrated_standalone = with_require_line(legacy_standalone).expect("migrated");
+        assert_eq!(
+            migrated_standalone,
+            "require(\"hypr.autostart\")\nrequire(\"default.hypr.toggles\")\n-- Added by Omarchist\nrequire(\"hypr.omarchist\")\n"
+        );
+        assert!(with_require_line(&migrated_standalone).is_none());
     }
 
     #[test]

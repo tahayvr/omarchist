@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 use crate::error::{Error, Result};
 use crate::system::fs::write_atomic;
 use crate::system::omarchy_paths::{omarchist_hyprland_dir, user_hyprland_config_dir};
-use crate::types::hyprland_config::HyprlandConfig;
+use crate::types::hyprland_config::{HyprlandConfig, WindowRule};
 
 use super::baseline::{self, Scanned};
 
@@ -41,11 +41,14 @@ struct StateFile {
     version: u32,
     /// Sparse object in the shape of `HyprlandConfig`: only changed keys.
     overrides: Value,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    window_rules: Vec<WindowRule>,
 }
 
 pub struct HyprlandConfigManager {
     state_path: PathBuf,
     overrides: Value,
+    window_rules: Vec<WindowRule>,
     baseline: Value,
     /// Set by [`Self::unavailable`]: nothing is saved.
     unavailable: bool,
@@ -56,17 +59,35 @@ impl HyprlandConfigManager {
         let state_path = get_state_path()?;
         ensure_config_dir()?;
 
-        let live = to_object(&super::hyprctl_reader::read_from_hyprctl());
-        let scanned = scan_user_config();
-        let overrides = load_overrides(&state_path, &scanned)?;
+        let (live, scanned) = Self::read_baseline_inputs();
+        let (overrides, window_rules) = load_state(&state_path, &scanned)?;
         let baseline = baseline::compute_baseline(&live, &scanned, &overrides, &defaults());
 
         Ok(Self {
             state_path,
             overrides,
+            window_rules,
             baseline,
             unavailable: false,
         })
+    }
+
+    /// Reads the live compositor state and non-Omarchist Lua config values
+    /// needed to recompute the baseline without touching `state.json`.
+    pub fn read_baseline_inputs() -> (Value, Scanned) {
+        let live = to_object(&super::hyprctl_reader::read_from_hyprctl());
+        let scanned = scan_user_config();
+        (live, scanned)
+    }
+
+    /// Updates `baseline` from a fresh compositor/Lua read while keeping
+    /// all in-memory `overrides` and `window_rules` intact (so edits inside
+    /// `ConfigView`'s debounce window are never clobbered).
+    pub fn refresh_baseline(&mut self, live: &Value, scanned: &Scanned) {
+        if self.unavailable {
+            return;
+        }
+        self.baseline = baseline::compute_baseline(live, scanned, &self.overrides, &defaults());
     }
 
     /// A manager over the given baseline and overrides, for tests.
@@ -74,6 +95,7 @@ impl HyprlandConfigManager {
         Self {
             state_path,
             overrides,
+            window_rules: Vec::new(),
             baseline,
             unavailable: false,
         }
@@ -86,6 +108,7 @@ impl HyprlandConfigManager {
         Self {
             state_path: PathBuf::new(),
             overrides: Value::Object(Map::new()),
+            window_rules: Vec::new(),
             baseline: defaults(),
             unavailable: true,
         }
@@ -157,19 +180,29 @@ impl HyprlandConfigManager {
         &self.overrides
     }
 
-    /// Saves and applies the overrides. `Ok(true)` when the `require` line
-    /// in `hyprland.lua` had gone missing and was put back (see
-    /// `write_omarchist_lua`).
+    pub fn window_rules(&self) -> &[WindowRule] {
+        &self.window_rules
+    }
+
+    pub fn set_window_rules(&mut self, rules: Vec<WindowRule>) {
+        if !self.unavailable {
+            self.window_rules = rules;
+        }
+    }
+
+    /// Saves and applies the overrides and declarative window rules.
+    /// `Ok(true)` when the `require` line in `hyprland.lua` had gone missing
+    /// and was put back (see `write_omarchist_lua`).
     pub fn save(&self) -> Result<bool> {
         if self.unavailable {
             return Err(Error::Invalid(
                 "Hyprland settings could not be loaded, so they are not saved".into(),
             ));
         }
-        write_state(&self.state_path, &self.overrides)?;
+        write_state(&self.state_path, &self.overrides, &self.window_rules)?;
         // The caller reloads Hyprland (checked, so a rejected value is
         // reported rather than shown as applied).
-        write_omarchist_lua(&self.overrides)
+        write_omarchist_lua_with_rules(&self.overrides, &self.window_rules)
     }
 
     pub fn config_path(&self) -> Result<PathBuf> {
@@ -182,6 +215,7 @@ impl Clone for HyprlandConfigManager {
         Self {
             state_path: self.state_path.clone(),
             overrides: self.overrides.clone(),
+            window_rules: self.window_rules.clone(),
             baseline: self.baseline.clone(),
             unavailable: self.unavailable,
         }
@@ -213,12 +247,12 @@ fn scan_user_config() -> Scanned {
     }
 }
 
-/// Reads the overrides, migrating a 1.x state file (the whole
+/// Reads the overrides and window rules, migrating a 1.x state file (the whole
 /// configuration) in place and keeping it as `state.json.legacy`.
-fn load_overrides(state_path: &Path, scanned: &Scanned) -> Result<Value> {
+fn load_state(state_path: &Path, scanned: &Scanned) -> Result<(Value, Vec<WindowRule>)> {
     let _migrating = STATE_MIGRATE.lock().unwrap_or_else(|e| e.into_inner());
     if !state_path.exists() {
-        return Ok(Value::Object(Map::new()));
+        return Ok((Value::Object(Map::new()), Vec::new()));
     }
     let content =
         fs::read_to_string(state_path).map_err(|e| Error::io("Failed to read state file", e))?;
@@ -234,26 +268,35 @@ fn load_overrides(state_path: &Path, scanned: &Scanned) -> Result<Value> {
     if let Ok(state) = serde_json::from_value::<StateFile>(parsed.clone())
         && state.version >= STATE_VERSION
     {
-        return Ok(baseline::sanitize(&state.overrides, &defaults()));
+        return Ok((
+            baseline::sanitize(&state.overrides, &defaults()),
+            state.window_rules,
+        ));
     }
 
     let overrides = baseline::migrate_legacy(&parsed, scanned, &defaults());
     let legacy_path = state_path.with_file_name(LEGACY_STATE_FILE);
     fs::rename(state_path, &legacy_path)
         .map_err(|e| Error::io("Failed to keep the old Hyprland state file", e))?;
-    write_state(state_path, &overrides)?;
+    write_state(state_path, &overrides, &[])?;
     log::info!(
         "Migrated Hyprland settings: {} setting(s) kept, previous file at {}",
         baseline::flatten(&overrides).len(),
         legacy_path.display()
     );
-    Ok(overrides)
+    Ok((overrides, Vec::new()))
 }
 
-fn write_state(state_path: &Path, overrides: &Value) -> Result<()> {
+#[cfg(test)]
+fn load_overrides(state_path: &Path, scanned: &Scanned) -> Result<Value> {
+    load_state(state_path, scanned).map(|(overrides, _)| overrides)
+}
+
+fn write_state(state_path: &Path, overrides: &Value, window_rules: &[WindowRule]) -> Result<()> {
     let state = StateFile {
         version: STATE_VERSION,
         overrides: overrides.clone(),
+        window_rules: window_rules.to_vec(),
     };
     let content = serde_json::to_string_pretty(&state)
         .map_err(|e| Error::json("Failed to serialize Hyprland state", e))?;
@@ -297,63 +340,79 @@ pub fn reload_hyprland_checked() -> Result<Option<String>> {
     Ok((!errors.is_empty()).then(|| errors.join("\n")))
 }
 
-/// The overrides last saved by the Configuration page, without touching
-/// hyprctl. Used when only the keybinds block changed.
-pub fn saved_overrides() -> Value {
+/// The overrides and window rules last saved by the Configuration page,
+/// without touching hyprctl.
+fn saved_state() -> (Value, Vec<WindowRule>) {
     let Ok(state_path) = get_state_path() else {
-        return Value::Object(Map::new());
+        return (Value::Object(Map::new()), Vec::new());
     };
     // The usual case, a current file, is read and parsed once here.
     match fs::read_to_string(&state_path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Value::Object(Map::new());
+            return (Value::Object(Map::new()), Vec::new());
         }
         Ok(content) => {
             if let Ok(state) = serde_json::from_str::<StateFile>(&content)
                 && state.version >= STATE_VERSION
             {
-                return baseline::sanitize(&state.overrides, &defaults());
+                return (
+                    baseline::sanitize(&state.overrides, &defaults()),
+                    state.window_rules,
+                );
             }
         }
         Err(_) => {}
     }
     // A 1.x file is migrated here too, so it needs the scan.
-    load_overrides(&state_path, &scan_user_config()).unwrap_or_else(|e| {
+    load_state(&state_path, &scan_user_config()).unwrap_or_else(|e| {
         log::error!("Failed to read Hyprland settings: {e}");
-        Value::Object(Map::new())
+        (Value::Object(Map::new()), Vec::new())
     })
 }
 
-/// Regenerates `~/.config/hypr/omarchist.lua` from the overrides plus the
-/// saved keybind overrides. Both the Configuration page and the Keybinds
-/// page go through here so neither can drop the other's section.
-///
-/// Also makes sure `hyprland.lua` still requires the file: Omarchy's
-/// `omarchy-refresh-hyprland` (the Configuration page's "Reset" runs it)
-/// replaces the user's `hyprland.lua` with a copy that has no such line,
-/// after which every save here would be inert. `Ok(true)` when the line had
-/// to be put back, so the caller can say so.
+/// The overrides last saved by the Configuration page, without touching
+/// hyprctl. Used when only the keybinds block changed.
+pub fn saved_overrides() -> Value {
+    saved_state().0
+}
+
+/// Regenerates `~/.config/hypr/omarchist.lua` from the overrides, any saved
+/// window rules, and the saved keybind overrides. Both the Configuration page
+/// and the Keybinds page go through here so neither can drop the other's section.
 pub fn write_omarchist_lua(overrides: &Value) -> Result<bool> {
     let _writing = LUA_WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    write_omarchist_lua_locked(overrides)
+    let (_, rules) = saved_state();
+    write_omarchist_lua_locked(overrides, &rules)
 }
 
-/// Regenerates `omarchist.lua` from the overrides saved on disk, read while
-/// the write lock is held (see [`LUA_WRITE`]): what startup runs, off the
-/// UI thread, so it can never undo a save made while it ran.
+/// Regenerates `~/.config/hypr/omarchist.lua` from explicit overrides and
+/// declarative window rules, plus the saved keybind overrides.
+pub fn write_omarchist_lua_with_rules(
+    overrides: &Value,
+    window_rules: &[WindowRule],
+) -> Result<bool> {
+    let _writing = LUA_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    write_omarchist_lua_locked(overrides, window_rules)
+}
+
+/// Regenerates `omarchist.lua` from the overrides and window rules saved on
+/// disk, read while the write lock is held (see [`LUA_WRITE`]): what startup
+/// runs, off the UI thread, so it can never undo a save made while it ran.
 pub fn rewrite_omarchist_lua() -> Result<bool> {
     let _writing = LUA_WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    write_omarchist_lua_locked(&saved_overrides())
+    let (overrides, rules) = saved_state();
+    write_omarchist_lua_locked(&overrides, &rules)
 }
 
-fn write_omarchist_lua_locked(overrides: &Value) -> Result<bool> {
+fn write_omarchist_lua_locked(overrides: &Value, window_rules: &[WindowRule]) -> Result<bool> {
     // A keybinds.json that cannot be read must not become "no keybinds":
     // the file (and the user's binds) is still there to be repaired.
     let keybinds = crate::system::keybinds::store::load_overrides()
         .map_err(|e| Error::Invalid(format!("keybinds.json could not be read: {e}")))?
         .valid_only();
     let keybinds_lua = crate::system::keybinds::overrides::emit_keybinds_lua(&keybinds);
-    let lua_content = super::lua_writer::render_omarchist_lua(overrides, &keybinds_lua);
+    let lua_content =
+        super::lua_writer::render_omarchist_lua_with_rules(overrides, window_rules, &keybinds_lua);
     let lua_path = get_lua_path()?;
     // Hyprland reloads on every write to ~/.config/hypr, so leave an
     // up-to-date file alone.
@@ -391,7 +450,7 @@ pub fn delete_config() -> Result<()> {
         fs::remove_file(&state_path).map_err(|e| Error::io("Failed to delete state file", e))?;
     }
     // Keep the file (hyprland.lua requires it) with only the keybinds left.
-    write_omarchist_lua(&Value::Object(Map::new())).map(|_| ())
+    write_omarchist_lua_with_rules(&Value::Object(Map::new()), &[]).map(|_| ())
 }
 
 #[cfg(test)]
@@ -500,6 +559,55 @@ mod tests {
             load_overrides(&state_path, &Scanned::new()).unwrap(),
             overrides
         );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn v2_state_round_trips_window_rules_and_keeps_backward_compat() {
+        let dir =
+            std::env::temp_dir().join(format!("omarchist-manager-rules-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let state_path = dir.join(STATE_FILE);
+
+        // Existing v2 state.json without `window_rules` loads cleanly.
+        fs::write(
+            &state_path,
+            r#"{"version": 2, "overrides": {"general": {"gaps_in": 3}}}"#,
+        )
+        .unwrap();
+        let (overrides, rules) = load_state(&state_path, &Scanned::new()).unwrap();
+        assert_eq!(overrides, json!({ "general": { "gaps_in": 3 } }));
+        assert!(rules.is_empty());
+
+        let rule = WindowRule {
+            id: "calc-float".into(),
+            enabled: true,
+            match_class: "^omacalc$".into(),
+            float: Some(true),
+            center: true,
+            ..WindowRule::default()
+        };
+        write_state(&state_path, &overrides, std::slice::from_ref(&rule)).unwrap();
+        let (loaded_overrides, loaded_rules) = load_state(&state_path, &Scanned::new()).unwrap();
+        assert_eq!(loaded_overrides, overrides);
+        assert_eq!(loaded_rules, vec![rule.clone()]);
+
+        // refresh_baseline preserves dirty in-memory overrides and window_rules.
+        let mut mgr = HyprlandConfigManager::from_parts(
+            state_path.clone(),
+            json!({ "general": { "gaps_in": 5, "gaps_out": 20 } }),
+            json!({ "general": { "gaps_in": 8 } }),
+        );
+        mgr.set_window_rules(vec![rule.clone()]);
+        mgr.refresh_baseline(
+            &json!({ "general": { "gaps_in": 8, "gaps_out": 12 } }),
+            &Scanned::from([("general.gaps_in".into(), json!(4))]),
+        );
+        assert_eq!(mgr.value("general.gaps_in"), Some(json!(8)));
+        assert_eq!(mgr.baseline_value("general.gaps_in"), Some(json!(4)));
+        assert_eq!(mgr.value("general.gaps_out"), Some(json!(12)));
+        assert_eq!(mgr.window_rules(), &[rule]);
+
         fs::remove_dir_all(&dir).ok();
     }
 }

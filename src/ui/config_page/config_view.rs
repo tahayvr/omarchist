@@ -17,6 +17,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use gpui::*;
+use gpui::prelude::FluentBuilder as _;
 use gpui_component::{
     ActiveTheme, Disableable as _, Icon, IndexPath, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -27,6 +28,7 @@ use gpui_component::{
     scroll::ScrollableElement as _,
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     sidebar::{SidebarItem, SidebarMenuItem},
+    tooltip::Tooltip,
     v_flex,
 };
 
@@ -39,10 +41,12 @@ use crate::system::omarchy_paths::shell_json_path;
 use crate::system::omarchy_settings::{self, Changes, Choice, Read};
 use crate::system::settings_watch::{Change, SettingsWatch};
 use crate::ui::config_page::pages::{
-    FieldDef, GroupDef, ItemDef, KEYBOARD_LAYOUT_PATH, PageDef, PageGroup, ShellControl, Source,
-    items, page, page_count, pages,
+    FieldDef, GatedBy, GroupDef, ItemDef, KEYBOARD_LAYOUT_PATH, PageDef, PageGroup, ShellControl,
+    Source, items, page, page_count, pages,
 };
-use crate::ui::config_page::shell_views::{BarLayoutView, DockPinsView, PluginListView};
+use crate::ui::config_page::shell_views::{
+    BarLayoutView, DockPinsView, MonitorsView, PluginListView, WindowRulesEvent, WindowRulesView,
+};
 use crate::ui::explain::{explain, explained_label};
 use crate::ui::focus::{self, FocusSection, FocusableSwitch};
 use crate::ui::heading;
@@ -155,42 +159,18 @@ struct PageLoad {
     hidden: Vec<&'static str>,
 }
 
-/// What one item of an Omarchy page read: hidden by its `when`, or its
-/// value and choices.
-enum ItemLoad {
-    Hidden,
-    Shown {
-        value: Option<Value>,
-        choices: Option<Vec<Choice>>,
-    },
-}
-
-/// Reads one item: its condition, its value and its choices. Blocking.
-fn load_item(item: &ItemDef) -> ItemLoad {
-    if let Some(when) = item.when
-        && !omarchy_settings::condition_holds(when)
-    {
-        return ItemLoad::Hidden;
-    }
-    let value = match (&item.source, &item.field) {
-        (Source::Omarchy(backing), _) => omarchy_settings::read(backing),
-        (Source::None, FieldDef::Feature { status, .. }) => omarchy_settings::read_from(status),
-        _ => None,
-    };
-    let choices = match &item.field {
-        FieldDef::DynamicDropdown { options } => Some(omarchy_settings::choices(options)),
-        _ => None,
-    };
-    ItemLoad::Shown { value, choices }
-}
-
 /// How many of a page's items are read at once: each is a script or two,
 /// and run one after another a page with a dozen of them showed
 /// "Reading…" for the sum of them all.
 const PARALLEL_READS: usize = 8;
+/// Debounce before typing in Configuration search triggers subprocess loads
+/// for matching Omarchy pages.
+const SEARCH_LOAD_DELAY: Duration = Duration::from_millis(120);
 
-/// Runs every read of one Omarchy page, several items at once. Blocking;
-/// runs off the UI thread.
+/// Runs every read of one Omarchy page, deduplicating identical `when`
+/// checks and shared read commands (`omarchy_settings::read_all`) so shared
+/// status scripts (such as `omarchy-toggle-nightlight --status`) run once.
+/// Blocking; runs off the UI thread.
 fn load_omarchy_page(page_ix: usize) -> PageLoad {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -204,40 +184,104 @@ fn load_omarchy_page(page_ix: usize) -> PageLoad {
     let Some(def) = page(page_ix) else {
         return load;
     };
-    let items: Vec<&'static ItemDef> = def.groups.iter().flat_map(|g| g.items).collect();
-    let next = AtomicUsize::new(0);
-    let results: Mutex<Vec<Option<ItemLoad>>> =
-        Mutex::new((0..items.len()).map(|_| None).collect());
-    std::thread::scope(|scope| {
-        for _ in 0..PARALLEL_READS.min(items.len()) {
-            scope.spawn(|| {
-                loop {
-                    let ix = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(item) = items.get(ix) else {
-                        break;
-                    };
-                    let read = load_item(item);
-                    results.lock().unwrap_or_else(|e| e.into_inner())[ix] = Some(read);
-                }
-            });
-        }
-    });
-    let results = results.into_inner().unwrap_or_else(|e| e.into_inner());
-    // In the page's order, as one read after another gave them.
-    for (item, read) in items.iter().zip(results) {
-        match read {
-            Some(ItemLoad::Hidden) => load.hidden.push(item.id),
-            Some(ItemLoad::Shown { value, choices }) => {
-                if let Some(value) = value {
-                    load.values.push((item.id, value));
-                }
-                if let Some(choices) = choices {
-                    load.choices.push((item.id, choices));
-                }
-            }
-            None => {}
+    let page_items: Vec<&'static ItemDef> = def.groups.iter().flat_map(|g| g.items).collect();
+
+    // 1. Evaluate unique `when` conditions concurrently.
+    let mut unique_whens: Vec<&'static [&'static str]> = Vec::new();
+    for item in &page_items {
+        if let Some(when) = item.when
+            && !unique_whens.contains(&when)
+        {
+            unique_whens.push(when);
         }
     }
+    let mut when_results: HashMap<&'static [&'static str], bool> = HashMap::new();
+    if !unique_whens.is_empty() {
+        let next = AtomicUsize::new(0);
+        let answers = Mutex::new(Vec::with_capacity(unique_whens.len()));
+        std::thread::scope(|scope| {
+            for _ in 0..PARALLEL_READS.min(unique_whens.len()) {
+                scope.spawn(|| {
+                    loop {
+                        let ix = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&when) = unique_whens.get(ix) else {
+                            break;
+                        };
+                        let holds = omarchy_settings::condition_holds(when);
+                        answers
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push((when, holds));
+                    }
+                });
+            }
+        });
+        for (when, holds) in answers.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            when_results.insert(when, holds);
+        }
+    }
+
+    let mut shown_items: Vec<&'static ItemDef> = Vec::with_capacity(page_items.len());
+    for item in page_items {
+        if let Some(when) = item.when
+            && !when_results.get(&when).copied().unwrap_or(false)
+        {
+            load.hidden.push(item.id);
+        } else {
+            shown_items.push(item);
+        }
+    }
+
+    // 2. Deduplicated parallel value reads via `omarchy_settings::read_all`.
+    let mut read_targets: Vec<(&'static str, Read)> = Vec::new();
+    for item in &shown_items {
+        if let Some(read) = read_of(item) {
+            read_targets.push((item.id, read));
+        }
+    }
+    let reads: Vec<Read> = read_targets.iter().map(|(_, r)| *r).collect();
+    for ((id, _), val) in read_targets.into_iter().zip(omarchy_settings::read_all(&reads)) {
+        if let Some(val) = val {
+            load.values.push((id, val));
+        }
+    }
+
+    // 3. Evaluate DynamicDropdown choices concurrently for shown items.
+    let dropdowns: Vec<(&'static str, omarchy_settings::Options)> = shown_items
+        .iter()
+        .filter_map(|item| match &item.field {
+            FieldDef::DynamicDropdown { options } => Some((item.id, *options)),
+            _ => None,
+        })
+        .collect();
+    if !dropdowns.is_empty() {
+        let next = AtomicUsize::new(0);
+        let found: Mutex<Vec<Option<(&'static str, Vec<Choice>)>>> =
+            Mutex::new((0..dropdowns.len()).map(|_| None).collect());
+        std::thread::scope(|scope| {
+            for _ in 0..PARALLEL_READS.min(dropdowns.len()) {
+                scope.spawn(|| {
+                    loop {
+                        let ix = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&(id, ref options)) = dropdowns.get(ix) else {
+                            break;
+                        };
+                        let choices = omarchy_settings::choices(options);
+                        found.lock().unwrap_or_else(|e| e.into_inner())[ix] = Some((id, choices));
+                    }
+                });
+            }
+        });
+        for entry in found
+            .into_inner()
+            .unwrap_or_else(|e| e.into_inner())
+            .into_iter()
+            .flatten()
+        {
+            load.choices.push(entry);
+        }
+    }
+
     load
 }
 
@@ -360,6 +404,8 @@ pub struct ConfigView {
     bar_layout: Entity<BarLayoutView>,
     dock_pins: Entity<DockPinsView>,
     plugin_list: Entity<PluginListView>,
+    monitors: Entity<MonitorsView>,
+    window_rules: Entity<WindowRulesView>,
     keyboard_layout_select: Entity<SelectState<SearchableVec<KeyboardLayoutItem>>>,
     /// A searchable select for each dynamic dropdown with more choices than
     /// a menu can show well (the timezone list), built once its choices load.
@@ -367,6 +413,7 @@ pub struct ConfigView {
     /// One text state per number field, keyed by the item id.
     number_inputs: HashMap<&'static str, Entity<InputState>>,
     search: Entity<InputState>,
+    search_generation: u64,
     active_page: usize,
     pub focus_handle: FocusHandle,
     /// The page list is one tab stop; up/down move between pages.
@@ -451,22 +498,35 @@ impl ConfigView {
             window,
             |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.load_matching_pages(window, cx);
+                    this.schedule_load_matching_pages(window, cx);
                     cx.notify();
                 }
             },
         ));
 
+        let config_manager = Rc::new(RefCell::new(config_manager));
+        let window_rules = cx.new(|_| WindowRulesView::new(config_manager.clone()));
+        subscriptions.push(cx.subscribe(
+            &window_rules,
+            |this, _, event: &WindowRulesEvent, cx| {
+                let WindowRulesEvent::Changed = event;
+                this.persist(cx);
+            },
+        ));
+
         let mut this = Self {
-            config_manager: Rc::new(RefCell::new(config_manager)),
+            config_manager,
             omarchy: OmarchyState::default(),
-            bar_layout: cx.new(BarLayoutView::new),
+            bar_layout: cx.new(|cx| BarLayoutView::new(window, cx)),
             dock_pins: cx.new(DockPinsView::new),
             plugin_list: cx.new(PluginListView::new),
+            monitors: cx.new(MonitorsView::new),
+            window_rules,
             keyboard_layout_select,
             long_selects: HashMap::new(),
             number_inputs: HashMap::new(),
             search,
+            search_generation: 0,
             active_page: 0,
             focus_handle: cx.focus_handle(),
             nav_focus: focus::tab_stop(cx),
@@ -579,16 +639,23 @@ impl ConfigView {
         }
 
         this.load_page(this.active_page, window, cx);
-        // A page whose rows are disabled by a switch on another page (No
-        // Gaps on General disables Rounding on Appearance) needs that switch
-        // read whichever page opens first.
+        // Only load another Omarchy page eagerly if one of its Omarchy items
+        // gates a row on a *different* page.
         let gating: Vec<usize> = pages()
             .enumerate()
-            .filter(|(_, page)| {
+            .filter(|(page_ix, page)| {
                 page.groups
                     .iter()
                     .flat_map(|g| g.items)
-                    .any(|item| items().any(|other| other.disabled_by == Some(item.id)))
+                    .filter(|item| matches!(item.source, Source::Omarchy(_)))
+                    .any(|item| {
+                        pages()
+                            .enumerate()
+                            .filter(|(other_ix, _)| other_ix != page_ix)
+                            .flat_map(|(_, other_page)| other_page.groups)
+                            .flat_map(|g| g.items)
+                            .any(|other| other.gated_by.map(GatedBy::item_id) == Some(item.id))
+                    })
             })
             .map(|(ix, _)| ix)
             .collect();
@@ -805,6 +872,8 @@ impl ConfigView {
                     Some(Ok(manager)) => {
                         *this.config_manager.borrow_mut() = manager;
                         this.hyprland_unavailable = false;
+                        this.window_rules
+                            .update(cx, |v, cx| v.set_unavailable(false, cx));
                         this.inputs_stale = true;
                     }
                     Some(Err(e)) => {
@@ -813,6 +882,8 @@ impl ConfigView {
                     None => {
                         *this.config_manager.borrow_mut() = HyprlandConfigManager::unavailable();
                         this.hyprland_unavailable = true;
+                        this.window_rules
+                            .update(cx, |v, cx| v.set_unavailable(true, cx));
                         this.error = Some(NO_COMPOSITOR.to_string());
                     }
                 }
@@ -864,19 +935,19 @@ impl ConfigView {
     }
 
     /// Re-reads the compositor's values (the baseline) off the UI thread,
-    /// keeping this page's overrides, after something outside this page
-    /// reloaded Hyprland.
+    /// keeping this page's in-memory overrides and window rules intact so
+    /// edits waiting inside `PERSIST_DELAY` are never clobbered.
     fn reload_baseline(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let loaded = cx
-                .background_spawn(async { HyprlandConfigManager::load() })
+            let (live, scanned) = cx
+                .background_spawn(async { HyprlandConfigManager::read_baseline_inputs() })
                 .await;
             this.update(cx, |this, cx| {
-                if let Ok(manager) = loaded {
-                    *this.config_manager.borrow_mut() = manager;
-                    this.inputs_stale = true;
-                    cx.notify();
-                }
+                this.config_manager
+                    .borrow_mut()
+                    .refresh_baseline(&live, &scanned);
+                this.inputs_stale = true;
+                cx.notify();
             })
             .ok();
         })
@@ -1109,7 +1180,10 @@ impl ConfigView {
             if restored {
                 this.update(cx, |this, cx| {
                     this.hook_restored = true;
-                    manager::reload_hyprland();
+                    cx.background_spawn(async {
+                        manager::reload_hyprland_blocking();
+                    })
+                    .detach();
                     cx.notify();
                 })
                 .ok();
@@ -1157,6 +1231,10 @@ impl ConfigView {
             ShellControl::Plugins => self
                 .plugin_list
                 .update(cx, |view, cx| view.reload(window, cx)),
+            ShellControl::Monitors => self
+                .monitors
+                .update(cx, |view, cx| view.reload(window, cx)),
+            ShellControl::WindowRules => {}
         }
     }
 
@@ -1565,6 +1643,26 @@ impl ConfigView {
         self.long_selects.insert(id, select);
     }
 
+    /// Debounces `load_matching_pages` by 120 ms while the user types in the
+    /// search field so intermediate prefixes do not spawn page subprocesses.
+    fn schedule_load_matching_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_generation += 1;
+        let generation = self.search_generation;
+        if self.query(cx).is_empty() {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(SEARCH_LOAD_DELAY).await;
+            this.update_in(cx, |this, window, cx| {
+                if this.search_generation == generation {
+                    this.load_matching_pages(window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// While searching, every page with a match is shown, so each needs
     /// its values.
     fn load_matching_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1719,6 +1817,81 @@ impl ConfigView {
             .children(children)
     }
 
+    fn render_compact_nav(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let nav_focused = self.nav_focus.is_focused(window);
+        let ring = focus::focus_border(nav_focused, cx.theme().border, cx);
+        let pills: Vec<AnyElement> = pages()
+            .enumerate()
+            .map(|(ix, page)| {
+                let active = self.active_page == ix;
+                let button = Button::new(("config-page", ix))
+                    .small()
+                    .tab_stop(false)
+                    .icon(
+                        palette::icon(page.icon)
+                            .text_color(Area::of_group(page.group).accent(cx)),
+                    )
+                    .label(page.title)
+                    .cursor_pointer();
+                let button = if active {
+                    button.primary()
+                } else {
+                    button.outline()
+                };
+                button
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.nav_focus.focus(window, cx);
+                        this.set_page(ix, window, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+
+        h_flex()
+            .id("config-nav")
+            .key_context(NAV_CONTEXT)
+            .track_focus(&self.nav_focus)
+            .on_action(cx.listener(|this, _: &config_nav::Prev, window, cx| {
+                this.set_page(this.active_page.saturating_sub(1), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &config_nav::Next, window, cx| {
+                this.set_page(this.active_page + 1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &config_nav::First, window, cx| {
+                this.set_page(0, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &config_nav::Last, window, cx| {
+                this.set_page(usize::MAX, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &config_nav::Activate, window, cx| {
+                focus::focus_first_in(&this.content_focus, window, cx);
+            }))
+            .w_full()
+            .flex_wrap()
+            .gap_1()
+            .p_1()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(ring)
+            .children(pills)
+    }
+
+    /// Explains why `item` is currently disabled by its `gated_by` parent,
+    /// or `None` when the gate is satisfied.
+    fn gate_reason(&self, item: &ItemDef) -> Option<String> {
+        let gate = item.gated_by?;
+        let parent = items().find(|other| other.id == gate.item_id())?;
+        let is_on = self
+            .item_value(parent)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        match gate {
+            GatedBy::SwitchOff(_) if !is_on => Some(format!("Turn on '{}' first", parent.label)),
+            GatedBy::SwitchOn(_) if is_on => Some(format!("Turn off '{}' first", parent.label)),
+            _ => None,
+        }
+    }
+
     /// A string setting's button and menu. The menu's rows are built when
     /// it opens, from `choices` as they are then, not on every frame.
     fn render_dropdown_button(
@@ -1727,16 +1900,19 @@ impl ConfigView {
         label: String,
         current: String,
         choices: DropdownChoices,
+        gate_tooltip: Option<String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = cx.entity();
-        let disabled = matches!(item.source, Source::Hyprland(_)) && self.hyprland_unavailable;
+        let disabled = gate_tooltip.is_some()
+            || (matches!(item.source, Source::Hyprland(_)) && self.hyprland_unavailable);
         Button::new(item.id)
             .label(label)
             .dropdown_caret(true)
             .outline()
             .small()
             .disabled(disabled)
+            .when_some(gate_tooltip, |b, tip| b.tooltip(tip))
             .cursor_pointer()
             .dropdown_menu(move |menu, _, _| {
                 // Long lists (every monospace font) scroll instead of
@@ -1777,23 +1953,32 @@ impl ConfigView {
             let theme = cx.theme();
             (theme.success, theme.muted_foreground, theme.danger)
         };
-        // An Omarchy toggle that overrides this setting is on.
-        let disabled = item
-            .disabled_by
-            .and_then(|id| self.omarchy.values.get(id))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
+        let gate_tooltip = self.gate_reason(item);
+        let disabled = gate_tooltip.is_some()
             // Nothing Hyprland-backed can be saved while the settings could
             // not be loaded; the controls must not pretend otherwise.
             || (matches!(item.source, Source::Hyprland(_)) && self.hyprland_unavailable);
+        let wrap_tooltip = |el: AnyElement, tip: Option<String>| -> AnyElement {
+            match tip {
+                Some(tip) => div()
+                    .id(SharedString::from(format!("gated-{}", item.id)))
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .child(el)
+                    .into_any_element(),
+                None => el,
+            }
+        };
         let control: AnyElement = match &item.field {
             FieldDef::Number { .. } | FieldDef::Pair { .. } => {
                 match self.number_inputs.get(item.id) {
-                    Some(input) => NumberInput::new(input)
-                        .small()
-                        .disabled(disabled)
-                        .w(px(140.))
-                        .into_any_element(),
+                    Some(input) => wrap_tooltip(
+                        NumberInput::new(input)
+                            .small()
+                            .disabled(disabled)
+                            .w(px(140.))
+                            .into_any_element(),
+                        gate_tooltip,
+                    ),
                     None => div().into_any_element(),
                 }
             }
@@ -1802,13 +1987,16 @@ impl ConfigView {
                     .item_value(item)
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                FocusableSwitch::new(item.id)
-                    .checked(checked)
-                    .disabled(disabled)
-                    .on_change(cx.listener(move |this, value, _, cx| {
-                        this.write_item(item, Value::Bool(*value), cx);
-                    }))
-                    .into_any_element()
+                wrap_tooltip(
+                    FocusableSwitch::new(item.id)
+                        .checked(checked)
+                        .disabled(disabled)
+                        .on_change(cx.listener(move |this, value, _, cx| {
+                            this.write_item(item, Value::Bool(*value), cx);
+                        }))
+                        .into_any_element(),
+                    gate_tooltip,
+                )
             }
             FieldDef::Dropdown { options } => {
                 let current = self.string_at(item);
@@ -1818,15 +2006,24 @@ impl ConfigView {
                     .map(|(_, label)| label.to_string())
                     .unwrap_or_else(|| current.clone());
                 let choices = DropdownChoices::Fixed(options);
-                self.render_dropdown_button(item, label, current, choices, cx)
+                self.render_dropdown_button(item, label, current, choices, gate_tooltip, cx)
             }
             FieldDef::DynamicDropdown { .. } if self.long_selects.contains_key(item.id) => {
                 let select = &self.long_selects[item.id];
-                div()
-                    .w(px(260.))
-                    .flex_none()
-                    .child(Select::new(select).search_placeholder("Search…").small())
-                    .into_any_element()
+                wrap_tooltip(
+                    div()
+                        .w(px(260.))
+                        .max_w_full()
+                        .flex_none()
+                        .child(
+                            Select::new(select)
+                                .search_placeholder("Search…")
+                                .disabled(disabled)
+                                .small(),
+                        )
+                        .into_any_element(),
+                    gate_tooltip,
+                )
             }
             FieldDef::DynamicDropdown { .. } => {
                 let current = self.string_at(item);
@@ -1848,7 +2045,7 @@ impl ConfigView {
                         }
                     });
                 let choices = DropdownChoices::Found(choices);
-                self.render_dropdown_button(item, label, current, choices, cx)
+                self.render_dropdown_button(item, label, current, choices, gate_tooltip, cx)
             }
             FieldDef::Choice { options } => {
                 let current = self
@@ -1866,6 +2063,8 @@ impl ConfigView {
                     .dropdown_caret(true)
                     .outline()
                     .small()
+                    .disabled(disabled)
+                    .when_some(gate_tooltip, |b, tip| b.tooltip(tip))
                     .cursor_pointer()
                     .dropdown_menu(move |menu, _, _| {
                         options.iter().fold(menu, |menu, (value, label)| {
@@ -1886,6 +2085,7 @@ impl ConfigView {
             // `Select` renders a full-width root; the box keeps it off the label column.
             FieldDef::KeyboardLayout => div()
                 .w(px(260.))
+                .max_w_full()
                 .flex_none()
                 .child(
                     Select::new(&self.keyboard_layout_select)
@@ -1986,9 +2186,10 @@ impl ConfigView {
                 h_flex()
                     .w_full()
                     .gap_4()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .child(div().flex_1().min_w_0().child(explain(
+                    .child(div().flex_1().min_w(px(150.)).child(explain(
                         "desc",
                         explained_label(item.label, cx),
                         item.description,
@@ -1996,6 +2197,7 @@ impl ConfigView {
                     .child(
                         h_flex()
                             .flex_none()
+                            .max_w_full()
                             .gap_2()
                             .items_center()
                             .children(reset)
@@ -2023,6 +2225,8 @@ impl ConfigView {
             ShellControl::BarLayout => self.bar_layout.clone().into(),
             ShellControl::DockPins => self.dock_pins.clone().into(),
             ShellControl::Plugins => self.plugin_list.clone().into(),
+            ShellControl::Monitors => self.monitors.clone().into(),
+            ShellControl::WindowRules => self.window_rules.clone().into(),
         };
         div()
             .id(item.id)
@@ -2240,6 +2444,37 @@ impl Render for ConfigView {
         if std::mem::take(&mut self.stale_after_terminal) {
             self.refresh_omarchy_values(window, cx);
         }
+        let compact_nav = window.viewport_size().width < px(640.);
+        let body: AnyElement = if compact_nav {
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .gap_3()
+                .child(self.render_compact_nav(window, cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.render_content(cx))
+                        .vertical_scrollbar(&self.scroll),
+                )
+                .into_any_element()
+        } else {
+            // Not `h_flex`: its `items_center` would stop the content pane from
+            // filling the row height, which it needs to scroll.
+            div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .min_h_0()
+                .child(self.render_nav(window, cx))
+                .child(self.render_content(cx))
+                .vertical_scrollbar(&self.scroll)
+                .into_any_element()
+        };
+
         v_flex()
             .id("config-view-root")
             .key_context(KEY_CONTEXT)
@@ -2262,18 +2497,7 @@ impl Render for ConfigView {
                     // Problems stay in view above the scrolling column, whatever
                     // page or scroll position the user is on.
                     .children(self.render_banners(cx))
-                    .child(
-                        // Not `h_flex`: its `items_center` would stop the content pane from
-                        // filling the row height, which it needs to scroll.
-                        div()
-                            .flex()
-                            .flex_row()
-                            .flex_1()
-                            .min_h_0()
-                            .child(self.render_nav(window, cx))
-                            .child(self.render_content(cx))
-                            .vertical_scrollbar(&self.scroll),
-                    ),
+                    .child(body),
             )
     }
 }
@@ -2485,55 +2709,59 @@ mod tests {
                 .is_file()
         };
         let mut missing = Vec::new();
-        let mut check = |program: &str, id: &str| {
-            let command = crate::system::omarchy_commands::current(program);
-            let program = command.split(' ').next().unwrap_or(program);
+        let mut check = |argv: &[&str], id: &str| {
+            let Some(&first) = argv.first() else {
+                return;
+            };
+            let full = argv.join(" ");
+            let command = crate::system::omarchy_commands::current(&full);
+            let program = command.split(' ').next().unwrap_or(first);
             if !exists(program) {
                 missing.push(format!("{id}: {program}"));
             }
         };
         for item in items() {
             if let Some(when) = item.when {
-                check(when[0], item.id);
+                check(when, item.id);
             }
             match &item.source {
                 Source::Omarchy(backing) => {
                     if let Read::Command { argv, .. } = backing.read {
-                        check(argv[0], item.id);
+                        check(argv, item.id);
                     }
                     match backing.write {
                         Write::Bool { on, off } => {
                             for argv in on.iter().chain(off.iter()) {
-                                check(argv[0], item.id);
+                                check(argv, item.id);
                             }
                         }
                         Write::ToggleIfDifferent(argv)
                         | Write::Command(argv)
                         | Write::CommandJson(argv)
-                        | Write::Terminal(argv) => check(argv[0], item.id),
+                        | Write::Terminal(argv) => check(argv, item.id),
                         Write::CommandAnd { argv, then } => {
-                            check(argv[0], item.id);
+                            check(argv, item.id);
                             for argv in then {
-                                check(argv[0], item.id);
+                                check(argv, item.id);
                             }
                         }
-                        Write::X11Keymap => check("localectl", item.id),
+                        Write::X11Keymap => check(&["localectl"], item.id),
                         Write::ShellJson(_) => {}
                     }
                 }
                 Source::None => match &item.field {
-                    FieldDef::Action { argv, .. } => check(argv[0], item.id),
+                    FieldDef::Action { argv, .. } => check(argv, item.id),
                     FieldDef::Feature {
                         status,
                         setup,
                         remove,
                     } => {
                         if let Read::Command { argv, .. } = status {
-                            check(argv[0], item.id);
+                            check(argv, item.id);
                         }
-                        check(setup[0], item.id);
+                        check(setup, item.id);
                         if let Some(remove) = remove {
-                            check(remove[0], item.id);
+                            check(remove, item.id);
                         }
                     }
                     _ => {}
@@ -2549,9 +2777,12 @@ mod tests {
     }
 
     #[test]
-    fn disabled_by_points_at_a_switch() {
+    fn gated_by_points_at_a_switch_and_wires_child_options() {
+        use super::GatedBy;
+
         for item in items() {
-            if let Some(id) = item.disabled_by {
+            if let Some(gate) = item.gated_by {
+                let id = gate.item_id();
                 let toggle = items()
                     .find(|i| i.id == id)
                     .unwrap_or_else(|| panic!("{}: no item {id}", item.id));
@@ -2560,7 +2791,25 @@ mod tests {
                     "{}: {id} is not a switch",
                     item.id
                 );
+                assert_ne!(item.id, id, "{}: cannot gate itself", item.id);
             }
+        }
+
+        // Verify key parent-child trees are gated properly.
+        for (child, parent) in [
+            ("blur-size", "blur-enabled"),
+            ("blur-glass-refraction", "blur-enabled"),
+            ("shadow-range", "shadow-enabled"),
+            ("dim-strength", "dim-inactive"),
+            ("snap-window-gap", "snap-enabled"),
+            ("night-light-temperature", "night-light"),
+        ] {
+            let item = items().find(|i| i.id == child).expect(child);
+            assert_eq!(
+                item.gated_by,
+                Some(GatedBy::SwitchOff(parent)),
+                "{child} should be gated by {parent}"
+            );
         }
     }
 

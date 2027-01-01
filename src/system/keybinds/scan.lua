@@ -310,9 +310,39 @@ local function classify(bind_dispatcher)
   return "lua", tostring(bind_dispatcher)
 end
 
+local current_submap = ""
+
+local function in_root_submap()
+  return current_submap == "" or current_submap == "reset"
+end
+
 hl = setmetatable({
   dsp = dsp_proxy("hl.dsp"),
+  submap = function(name)
+    if type(name) == "string" and name ~= "reset" then
+      current_submap = name
+    else
+      current_submap = ""
+    end
+    return noop
+  end,
+  define_submap = function(name, fn)
+    if type(fn) == "function" then
+      local previous = current_submap
+      if type(name) == "string" and name ~= "reset" then
+        current_submap = name
+      else
+        current_submap = ""
+      end
+      pcall(fn)
+      current_submap = previous
+    end
+    return noop
+  end,
   bind = function(keys, bind_dispatcher, opts)
+    if not in_root_submap() then
+      return noop
+    end
     seq = seq + 1
     opts = opts or {}
 
@@ -338,6 +368,9 @@ hl = setmetatable({
     return noop
   end,
   unbind = function(keys)
+    if not in_root_submap() then
+      return
+    end
     seq = seq + 1
     emit({ "unbind", seq, caller_source(), keys })
   end,
@@ -360,6 +393,20 @@ hl = setmetatable({
     return noop
   end,
 })
+
+-- Stub filesystem-mutating and shell-spawning calls before evaluating user
+-- configs so scanning can never remove live hold markers or mutate state.
+if type(os) == "table" then
+  os.remove = function()
+    return nil
+  end
+  os.rename = function()
+    return nil
+  end
+  os.execute = function()
+    return nil
+  end
+end
 
 local file = io.open(config_path, "r")
 if file then

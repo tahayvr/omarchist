@@ -5,10 +5,10 @@
 //! the same macros (`o_switch!`, `o_dropdown!`, `action!`, ...), which are
 //! in scope here.
 //!
-//! Several of these are Omarchy toggles that override Hyprland options
-//! (`default/hypr/toggles/*.lua`, loaded after `omarchist.lua`): the
-//! Hyprland rows they cover name them in `disabled_by`, so those rows are
-//! disabled while the toggle is on.
+//! Several of these are Omarchy toggles (`default/hypr/toggles/*.lua`) that
+//! set baseline Hyprland values; because `omarchist.lua` loads after
+//! `default.hypr.toggles`, any explicit override chosen on the Hyprland pages
+//! layers cleanly on top of Omarchy's baseline.
 use super::*;
 
 pub(super) const PAGES: &[PageDef] = &[PageDef {
@@ -289,30 +289,23 @@ mod tests {
     use super::GOVERNED;
     use crate::ui::config_page::pages::{FieldDef, Source, items};
 
-    /// Every Hyprland row a toggle on this page sets is disabled by that
-    /// toggle, and no row is disabled by a toggle that does not set it.
+    /// Because `omarchist.lua` loads after `default.hypr.toggles`, Omarchy
+    /// toggles form the baseline rather than locking out Hyprland overrides.
     #[test]
-    fn toggles_disable_the_rows_they_override() {
-        for item in items() {
-            let Source::Hyprland(path) = item.source else {
-                continue;
-            };
-            let governed_by: Vec<&str> = GOVERNED
-                .iter()
-                .filter(|(_, paths)| paths.contains(&path))
-                .map(|(toggle, _)| *toggle)
-                .collect();
-            match item.disabled_by {
-                Some(toggle) => assert!(
-                    governed_by.contains(&toggle),
-                    "{}: {toggle} does not set {path}",
-                    item.id
-                ),
-                None => assert!(
-                    governed_by.is_empty(),
-                    "{}: {path} is overridden by {governed_by:?} but not disabled",
-                    item.id
-                ),
+    fn omarchy_toggles_form_baseline_without_locking_hyprland_rows() {
+        for (_, paths) in GOVERNED {
+            for path in *paths {
+                let matching: Vec<_> = items()
+                    .filter(|item| item.hyprland_path() == Some(*path))
+                    .collect();
+                assert!(!matching.is_empty(), "no item for {path}");
+                for item in matching {
+                    assert!(
+                        item.gated_by.is_none(),
+                        "{} ({path}) must remain editable as an override over Omarchy toggles",
+                        item.id
+                    );
+                }
             }
         }
     }

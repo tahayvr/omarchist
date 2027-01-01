@@ -2,14 +2,16 @@
 // each scanned bind shows up next to the user's overrides, its conflicts,
 // the text its cells draw, and what search compares it by. A keystroke in
 // the search box only filters and scores this list.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use crate::system::flows::Flow;
+use crate::system::keybinds::action::{Action, OMARCHY_ACTIONS};
 use crate::system::keybinds::chord::{Chord, ModMask};
 use crate::system::keybinds::conflicts::find_conflicts;
 use crate::system::keybinds::overrides::{KeybindOverrides, Override};
 use crate::system::keybinds::search::{SearchKey, query_tokens};
-use crate::system::keybinds::{BindStatus, Dispatcher, Keybind, Origin};
+use crate::system::keybinds::{BindOptions, BindStatus, Dispatcher, Keybind, Origin};
 use crate::ui::keybinds_page::keybinds_table::{KeybindRow, RowKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,15 +21,17 @@ pub enum KeybindFilter {
     Conflicts,
     Default,
     User,
+    Unbound,
 }
 
 impl KeybindFilter {
-    pub const ALL: [KeybindFilter; 5] = [
+    pub const ALL: [KeybindFilter; 6] = [
         KeybindFilter::All,
         KeybindFilter::Modified,
         KeybindFilter::Conflicts,
         KeybindFilter::Default,
         KeybindFilter::User,
+        KeybindFilter::Unbound,
     ];
 
     pub fn label(self) -> &'static str {
@@ -37,10 +41,14 @@ impl KeybindFilter {
             KeybindFilter::Conflicts => "Conflicts",
             KeybindFilter::Default => "Omarchy",
             KeybindFilter::User => "Mine",
+            KeybindFilter::Unbound => "Unbound",
         }
     }
 
     pub fn accepts(self, row: &KeybindRow) -> bool {
+        if matches!(row.kind, RowKind::UnboundAction { .. }) {
+            return self == KeybindFilter::Unbound;
+        }
         match self {
             KeybindFilter::All => true,
             KeybindFilter::Modified => matches!(
@@ -50,6 +58,7 @@ impl KeybindFilter {
             KeybindFilter::Conflicts => row.conflict,
             KeybindFilter::Default => row.bind.origin == Origin::Default,
             KeybindFilter::User => row.bind.origin != Origin::Default,
+            KeybindFilter::Unbound => false,
         }
     }
 }
@@ -59,6 +68,7 @@ pub struct Counts {
     pub total: usize,
     pub modified: usize,
     pub conflicts: usize,
+    pub unbound: usize,
 }
 
 /// What the page shows: the filter, the text search, and a keystroke
@@ -88,15 +98,31 @@ pub struct RowIndex {
 
 impl RowIndex {
     pub fn build(binds: &[Keybind], overrides: &KeybindOverrides) -> Self {
+        Self::build_with_flows(binds, overrides, &[])
+    }
+
+    pub fn build_with_flows(
+        binds: &[Keybind],
+        overrides: &KeybindOverrides,
+        flows: &[Flow],
+    ) -> Self {
         let mut rows = scanned_rows(binds, overrides);
         rows.extend(stale_rows(binds, overrides));
+        let unbound_rows = unbound_action_rows(&rows, flows);
+        let unbound_count = unbound_rows.len();
+        rows.extend(unbound_rows);
+
         let counts = Counts {
-            total: rows.iter().filter(|r| !r.is_greyed()).count(),
+            total: rows
+                .iter()
+                .filter(|r| !r.is_greyed() && !matches!(r.kind, RowKind::UnboundAction { .. }))
+                .count(),
             modified: rows
                 .iter()
                 .filter(|r| KeybindFilter::Modified.accepts(r))
                 .count(),
             conflicts: rows.iter().filter(|r| r.conflict).count(),
+            unbound: unbound_count,
         };
         let entries = rows
             .into_iter()
@@ -109,26 +135,154 @@ impl RowIndex {
         Self { entries, counts }
     }
 
-    /// The rows `query` shows, best match first when there is search text.
+    /// Active (non-greyed, bound) rows matching `chord`, for the visual keyboard map.
+    pub fn active_for_chord(&self, chord: &Chord) -> Vec<Rc<KeybindRow>> {
+        let target = chord.id();
+        self.entries
+            .iter()
+            .filter(|e| {
+                !e.row.is_greyed()
+                    && !matches!(e.row.kind, RowKind::UnboundAction { .. })
+                    && e.chord == target
+            })
+            .map(|e| e.row.clone())
+            .collect()
+    }
+
+    /// The rows `query` shows, best match first when there is search text,
+    /// and with conflicting chords grouped adjacent when `Conflicts` is active.
     pub fn rows(&self, query: &Query) -> Vec<Rc<KeybindRow>> {
         let tokens = query_tokens(query.text);
         let chord = query.chord.map(Chord::id);
-        let mut rows: Vec<(u32, &Rc<KeybindRow>)> = self
+        let mut matched: Vec<(usize, u32, &Entry)> = self
             .entries
             .iter()
-            .filter(|entry| query.filter.accepts(&entry.row))
-            .filter(|entry| match (&chord, query.mods) {
-                (Some(chord), _) => entry.chord == *chord,
-                (None, Some(mods)) => entry.row.bind.chord.mods.contains(mods),
-                (None, None) => true,
+            .enumerate()
+            .filter(|(_, entry)| query.filter.accepts(&entry.row))
+            .filter(|(_, entry)| {
+                if matches!(entry.row.kind, RowKind::UnboundAction { .. }) {
+                    // Unbound actions have no chord; chord search hides them.
+                    return chord.is_none() && query.mods.is_none();
+                }
+                match (&chord, query.mods) {
+                    (Some(chord), _) => entry.chord == *chord,
+                    (None, Some(mods)) => entry.row.bind.chord.mods.contains(mods),
+                    (None, None) => true,
+                }
             })
-            .filter_map(|entry| entry.search.score(&tokens).map(|s| (s, &entry.row)))
+            .filter_map(|(ix, entry)| entry.search.score(&tokens).map(|s| (ix, s, entry)))
             .collect();
-        if !tokens.is_empty() {
-            rows.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+
+        if query.filter == KeybindFilter::Conflicts {
+            // Group shared chords `(mods, key_id, release)` adjacent to each other.
+            let mut group_meta: HashMap<(ModMask, String, bool), (usize, u32)> = HashMap::new();
+            for &(ix, score, entry) in &matched {
+                let key = (
+                    entry.chord.0,
+                    entry.chord.1.clone(),
+                    entry.row.bind.options.release,
+                );
+                group_meta
+                    .entry(key)
+                    .and_modify(|(first_ix, best_score)| {
+                        *first_ix = (*first_ix).min(ix);
+                        *best_score = (*best_score).max(score);
+                    })
+                    .or_insert((ix, score));
+            }
+            matched.sort_by_key(|&(ix, score, entry)| {
+                let key = (
+                    entry.chord.0,
+                    entry.chord.1.clone(),
+                    entry.row.bind.options.release,
+                );
+                let (first_ix, best_score) = group_meta[&key];
+                if tokens.is_empty() {
+                    (0u32, first_ix, ix)
+                } else {
+                    (u32::MAX - best_score, first_ix, u32::MAX as usize - score as usize)
+                }
+            });
+        } else if !tokens.is_empty() {
+            matched.sort_by_key(|&(_, score, _)| std::cmp::Reverse(score));
         }
-        rows.into_iter().map(|(_, row)| row.clone()).collect()
+
+        matched.into_iter().map(|(_, _, entry)| entry.row.clone()).collect()
     }
+}
+
+/// Builds synthetic rows for `OMARCHY_ACTIONS` and saved `Flow`s that have no
+/// active keybind in `bound_rows`.
+fn unbound_action_rows(bound_rows: &[KeybindRow], flows: &[Flow]) -> Vec<KeybindRow> {
+    let mut bound_omarchy: HashSet<&'static str> = HashSet::new();
+    let mut bound_flows: HashSet<String> = HashSet::new();
+
+    for row in bound_rows.iter().filter(|r| !r.is_greyed()) {
+        match Action::from_dispatcher(&row.bind.dispatcher) {
+            Some(Action::Omarchy(entry)) => {
+                bound_omarchy.insert(entry.id);
+            }
+            Some(Action::Flow(id)) => {
+                bound_flows.insert(id);
+            }
+            _ => {}
+        }
+    }
+
+    let placeholder_chord = Chord::new(ModMask::NONE, "unbound");
+    let mut out = Vec::new();
+
+    for entry in OMARCHY_ACTIONS {
+        if bound_omarchy.contains(entry.id) {
+            continue;
+        }
+        let bind = Keybind {
+            seq: u32::MAX,
+            chord: placeholder_chord.clone(),
+            keys_raw: String::new(),
+            description: entry.label.to_string(),
+            dispatcher: Action::Omarchy(entry).bind_dispatcher(),
+            options: BindOptions::default(),
+            origin: Origin::Default,
+            source: std::path::PathBuf::new(),
+            status: BindStatus::Active,
+        };
+        out.push(KeybindRow::new(
+            bind,
+            RowKind::UnboundAction {
+                origin_label: "Omarchy",
+            },
+            None,
+            &[],
+        ));
+    }
+
+    for flow in flows {
+        if bound_flows.contains(&flow.id) {
+            continue;
+        }
+        let bind = Keybind {
+            seq: u32::MAX,
+            chord: placeholder_chord.clone(),
+            keys_raw: String::new(),
+            description: crate::ui::text::title_case(&flow.name),
+            dispatcher: Action::Flow(flow.id.clone()).bind_dispatcher(),
+            options: BindOptions::default(),
+            origin: Origin::User,
+            source: std::path::PathBuf::new(),
+            status: BindStatus::Active,
+        };
+        out.push(KeybindRow::new(
+            bind,
+            RowKind::UnboundAction {
+                origin_label: "Flow",
+            },
+            None,
+            &[],
+        ));
+    }
+
+    out
 }
 
 /// A row per scanned bind that shows up, with its conflicts.
@@ -314,16 +468,12 @@ mod tests {
     }
 
     #[test]
-    fn conflicts_are_counted_and_named_once() {
+    fn conflicts_are_counted_and_grouped_adjacent_by_chord() {
         let index = RowIndex::build(&binds(), &KeybindOverrides::default());
-        assert_eq!(
-            index.counts,
-            Counts {
-                total: 6,
-                modified: 0,
-                conflicts: 2
-            }
-        );
+        assert_eq!(index.counts.total, 6);
+        assert_eq!(index.counts.modified, 0);
+        assert_eq!(index.counts.conflicts, 2);
+        assert!(index.counts.unbound > 0);
         let conflicts = index.rows(&Query {
             filter: KeybindFilter::Conflicts,
             ..query("")
@@ -332,6 +482,52 @@ mod tests {
             descriptions(&conflicts),
             ["Switch to workspace 1", "My workspace"]
         );
+
+        // Interleaved conflict chords must sort adjacent in Conflicts view.
+        let interleaved = vec![
+            bind(1, "SUPER + W", "Close default", Origin::Default),
+            bind(2, "SUPER + B", "Browser default", Origin::Default),
+            bind(3, "SUPER + W", "Close user", Origin::User),
+            bind(4, "SUPER + B", "Browser user", Origin::User),
+        ];
+        let idx2 = RowIndex::build(&interleaved, &KeybindOverrides::default());
+        let grouped = idx2.rows(&Query {
+            filter: KeybindFilter::Conflicts,
+            ..query("")
+        });
+        assert_eq!(
+            descriptions(&grouped),
+            ["Close default", "Close user", "Browser default", "Browser user"]
+        );
+    }
+
+    #[test]
+    fn unbound_filter_lists_unbound_omarchy_actions_and_flows() {
+        let mut bound = binds();
+        bound.push(Keybind {
+            seq: 10,
+            chord: Chord::parse("SUPER + SPACE").unwrap(),
+            keys_raw: "SUPER + SPACE".into(),
+            description: "Omarchy menu".into(),
+            dispatcher: Dispatcher::Lua("hl.dsp.global(\"omarchy:menu.root\")".into()),
+            options: BindOptions::default(),
+            origin: Origin::Default,
+            source: PathBuf::from("/x.lua"),
+            status: BindStatus::Active,
+        });
+        let flow = Flow::new("morning-routine".into(), "Morning routine".into());
+        let index = RowIndex::build_with_flows(&bound, &KeybindOverrides::default(), &[flow]);
+        let unbound = index.rows(&Query {
+            filter: KeybindFilter::Unbound,
+            ..query("")
+        });
+        let labels = descriptions(&unbound);
+        assert!(
+            !labels.contains(&"Omarchy menu"),
+            "bound Omarchy action excluded from Unbound"
+        );
+        assert!(labels.contains(&"Scan QR code"));
+        assert!(labels.contains(&"Morning Routine"));
     }
 
     #[test]

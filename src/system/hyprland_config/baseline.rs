@@ -14,7 +14,8 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use crate::error::Result;
-use crate::system::keybinds::scanner::{ScanEvent, run_scan};
+use crate::system::keybinds::replay::scan_config_cached;
+use crate::system::keybinds::scanner::ScanEvent;
 
 /// Dotted option path (`general.gaps_in`) to the value the last
 /// non-Omarchist Lua file set it to.
@@ -29,8 +30,9 @@ pub const EMPTY_PLACEHOLDER: &str = "[[EMPTY]]";
 
 /// Evaluates `hyprland_lua` and collects every `hl.config` leaf set by a
 /// file other than `omarchist.lua`, later calls overriding earlier ones.
+/// Shares `replay::SCAN_CACHE` when scanning the user's `hyprland.lua`.
 pub fn scan_config(hyprland_lua: &Path) -> Result<Scanned> {
-    Ok(collect_scanned(run_scan(hyprland_lua)?))
+    Ok(collect_scanned(scan_config_cached(hyprland_lua)?))
 }
 
 pub fn collect_scanned(events: Vec<ScanEvent>) -> Scanned {

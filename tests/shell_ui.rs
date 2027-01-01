@@ -48,6 +48,7 @@ fn wait_for(
     // reads the page starts with share the machine with every other test.
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
+        cx.executor().advance_clock(Duration::from_millis(150));
         settle(cx, handle);
         if with(cx, handle, |window, _| {
             window.try_find(id.clone()).is_some()
