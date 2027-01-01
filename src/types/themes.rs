@@ -40,6 +40,58 @@ pub struct ThemeEntry {
     /// The theme Omarchy currently runs (`current/theme.name`).
     #[serde(default)]
     pub applied: bool,
+    /// Pre-folded search key for `title` (lowercase without spaces, `-`, `_`).
+    #[serde(skip)]
+    pub folded_title: String,
+    /// Pre-folded search key for `dir` (lowercase without spaces, `-`, `_`).
+    #[serde(skip)]
+    pub folded_dir: String,
+}
+
+impl ThemeEntry {
+    /// Folds text the same way `ui::text::folds` does: lowercase without
+    /// spaces, hyphens, or underscores.
+    pub fn fold_key(text: &str) -> String {
+        text.chars()
+            .filter(|c| !matches!(c, ' ' | '-' | '_'))
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+
+    pub fn new(
+        dir: String,
+        title: String,
+        origin: ThemeOrigin,
+        image: String,
+        colors: Option<ThemeColors>,
+    ) -> Self {
+        let folded_dir = Self::fold_key(&dir);
+        let folded_title = Self::fold_key(&title);
+        Self {
+            dir,
+            title,
+            origin,
+            image,
+            colors,
+            applied: false,
+            folded_title,
+            folded_dir,
+        }
+    }
+
+    /// Checks whether this theme matches a pre-folded search query without
+    /// allocating per frame.
+    pub fn matches_folded_query(&self, folded_query: &str) -> bool {
+        if folded_query.is_empty() {
+            return true;
+        }
+        if !self.folded_title.is_empty() || !self.folded_dir.is_empty() {
+            self.folded_title.contains(folded_query) || self.folded_dir.contains(folded_query)
+        } else {
+            Self::fold_key(&self.title).contains(folded_query)
+                || Self::fold_key(&self.dir).contains(folded_query)
+        }
+    }
 }
 
 fn default_version() -> String {
@@ -105,8 +157,9 @@ impl Default for EditingTheme {
 /// (`default/themed/*.tpl`) and its bundled themes write.
 ///
 /// The required keys are always written; the shades, `selection`, `orange`,
-/// `brown` and the splash colours are optional overrides: unset, Omarchy's
-/// resolver (`omarchy-theme-color`) derives them (see
+/// `brown`, the splash colours, and the 11 `icon_*` roles are optional
+/// overrides: unset, Omarchy's resolvers (`omarchy-theme-color` and
+/// `omarchy-theme-icon-palette`) derive them (see
 /// `theme_management::colors::derived`). `color0`-`color15` are legacy
 /// aliases: a theme written by Omarchist 2.2 or earlier is read through
 /// them (`colors::read_colors_toml`, and the `alias`es below for its
@@ -184,6 +237,30 @@ pub struct ColorsConfig {
     pub splash_accent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub splash_error: Option<String>,
+    // Omarchy 4.6 dynamic app icon roles (`omarchy-theme-icon-palette`);
+    // unset, Omarchy derives them from the theme's palette and mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_main: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_main_end: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_mark: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_paper: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_edge: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_ink: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_shadow: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_contrast: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_red: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_orange: Option<String>,
     // Optional Hyprland border overrides. These are the exact keys Quattro's
     // `default/themed/hyprland.lua.tpl` reads (`{{ hypr_gradient
     // hyprland_active_border accent }}`), so they accept any Hyprland color
@@ -244,8 +321,23 @@ pub const REQUIRED_KEYS: [&str; 19] = [
     "bright_foreground",
 ];
 
+/// Omarchy 4.6's eleven optional app icon override keys.
+pub const ICON_KEYS: [&str; 11] = [
+    "icon_main",
+    "icon_main_end",
+    "icon_mark",
+    "icon_paper",
+    "icon_body",
+    "icon_edge",
+    "icon_ink",
+    "icon_shadow",
+    "icon_contrast",
+    "icon_red",
+    "icon_orange",
+];
+
 /// The keys written only when set; unset, Omarchy derives them.
-pub const OPTIONAL_KEYS: [&str; 12] = [
+pub const OPTIONAL_KEYS: [&str; 23] = [
     "selection",
     "orange",
     "brown",
@@ -258,6 +350,17 @@ pub const OPTIONAL_KEYS: [&str; 12] = [
     "splash_foreground",
     "splash_accent",
     "splash_error",
+    "icon_main",
+    "icon_main_end",
+    "icon_mark",
+    "icon_paper",
+    "icon_body",
+    "icon_edge",
+    "icon_ink",
+    "icon_shadow",
+    "icon_contrast",
+    "icon_red",
+    "icon_orange",
 ];
 
 impl ColorsConfig {
@@ -329,6 +432,17 @@ impl ColorsConfig {
             "splash_foreground" => &self.splash_foreground,
             "splash_accent" => &self.splash_accent,
             "splash_error" => &self.splash_error,
+            "icon_main" => &self.icon_main,
+            "icon_main_end" => &self.icon_main_end,
+            "icon_mark" => &self.icon_mark,
+            "icon_paper" => &self.icon_paper,
+            "icon_body" => &self.icon_body,
+            "icon_edge" => &self.icon_edge,
+            "icon_ink" => &self.icon_ink,
+            "icon_shadow" => &self.icon_shadow,
+            "icon_contrast" => &self.icon_contrast,
+            "icon_red" => &self.icon_red,
+            "icon_orange" => &self.icon_orange,
             _ => return None,
         };
         Some(value)
@@ -348,6 +462,17 @@ impl ColorsConfig {
             "splash_foreground" => &mut self.splash_foreground,
             "splash_accent" => &mut self.splash_accent,
             "splash_error" => &mut self.splash_error,
+            "icon_main" => &mut self.icon_main,
+            "icon_main_end" => &mut self.icon_main_end,
+            "icon_mark" => &mut self.icon_mark,
+            "icon_paper" => &mut self.icon_paper,
+            "icon_body" => &mut self.icon_body,
+            "icon_edge" => &mut self.icon_edge,
+            "icon_ink" => &mut self.icon_ink,
+            "icon_shadow" => &mut self.icon_shadow,
+            "icon_contrast" => &mut self.icon_contrast,
+            "icon_red" => &mut self.icon_red,
+            "icon_orange" => &mut self.icon_orange,
             _ => return None,
         };
         Some(value)
@@ -408,6 +533,17 @@ impl Default for ColorsConfig {
             splash_foreground: None,
             splash_accent: None,
             splash_error: None,
+            icon_main: None,
+            icon_main_end: None,
+            icon_mark: None,
+            icon_paper: None,
+            icon_body: None,
+            icon_edge: None,
+            icon_ink: None,
+            icon_shadow: None,
+            icon_contrast: None,
+            icon_red: None,
+            icon_orange: None,
             hyprland_active_border: None,
             hyprland_inactive_border: None,
             extra: Vec::new(),

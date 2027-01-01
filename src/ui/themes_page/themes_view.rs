@@ -103,6 +103,13 @@ impl ThemesPage {
         let index = index.min(TAB_COUNT - 1);
         if self.active_tab != index {
             self.active_tab = index;
+            let filter = match self.active_tab {
+                1 => ThemeFilter::Only(ThemeOrigin::Omarchist),
+                _ => ThemeFilter::All,
+            };
+            self.theme_grid.update(cx, |grid, cx| {
+                grid.set_filter(filter, cx);
+            });
             cx.notify();
         }
     }
@@ -157,8 +164,8 @@ impl ThemesPage {
     }
 
     pub fn set_sidebar_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
-        self.theme_grid.update(cx, |grid, _| {
-            grid.set_sidebar_collapsed(collapsed);
+        self.theme_grid.update(cx, |grid, cx| {
+            grid.set_sidebar_collapsed(collapsed, cx);
         });
     }
 
@@ -174,7 +181,7 @@ impl ThemesPage {
             Err(e) => errors.push(format!("Could not read your themes: {e}")),
         }
         // One list, A to Z, with the running theme marked.
-        themes.sort_by_key(|theme| theme.title.to_lowercase());
+        themes.sort_by(|a, b| a.folded_title.cmp(&b.folded_title));
         let applied = crate::system::ui_theme_watcher::get_active_omarchy_theme_name();
         for theme in &mut themes {
             theme.applied = applied.as_deref() == Some(theme.dir.as_str());
@@ -186,15 +193,6 @@ impl ThemesPage {
 
 impl Render for ThemesPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let filter = match self.active_tab {
-            1 => ThemeFilter::Only(ThemeOrigin::Omarchist),
-            _ => ThemeFilter::All,
-        };
-
-        self.theme_grid.update(cx, |grid, _| {
-            grid.set_filter(filter);
-        });
-
         v_flex()
             .id("themes-page")
             .key_context(KEY_CONTEXT)

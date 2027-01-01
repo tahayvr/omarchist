@@ -1,3 +1,4 @@
+use crate::system::themes::color_utils::contrast_ratio;
 use crate::system::themes::theme_management::colors::{derived, effective};
 use crate::system::themes::theme_management::update_theme;
 use crate::types::themes::{ColorsConfig, EditingTheme};
@@ -7,17 +8,19 @@ use crate::ui::color_utils::{
 };
 use crate::ui::heading;
 use crate::ui::notify;
+use crate::ui::text::selectable;
 use crate::ui::theme_edit_page::shared::{
     Override, color_field, field_grid, field_label, focus_section, tab_container, tab_grid_columns,
 };
 use gpui::*;
 use gpui_component::{
-    Colorize,
+    ActiveTheme, Colorize,
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
     h_flex,
     input::{Input, InputEvent, InputState},
     v_flex,
 };
+use gpui_kit::TestSupportExt;
 
 /// One colour on the tab: the `colors.toml` key it writes and its picker.
 struct Slot {
@@ -35,7 +38,7 @@ type Section = (
     bool,
 );
 
-const SECTIONS: [Section; 5] = [
+const SECTIONS: [Section; 6] = [
     (
         "Primary colors",
         "colors-primary",
@@ -77,6 +80,24 @@ const SECTIONS: [Section; 5] = [
             ("bright_foreground", "Foreground"),
         ],
         false,
+    ),
+    (
+        "App icons",
+        "colors-icons",
+        &[
+            ("icon_main", "Main"),
+            ("icon_main_end", "Main gradient end"),
+            ("icon_mark", "Mark"),
+            ("icon_paper", "Paper"),
+            ("icon_body", "Body"),
+            ("icon_edge", "Edge"),
+            ("icon_ink", "Ink"),
+            ("icon_shadow", "Shadow"),
+            ("icon_contrast", "Contrast"),
+            ("icon_red", "Red"),
+            ("icon_orange", "Orange"),
+        ],
+        true,
     ),
     (
         "Shades",
@@ -143,7 +164,8 @@ impl ColorsTab {
             Some(_) => effective(colors, key),
             None => colors.required(key).unwrap_or_default().to_string(),
         };
-        let color = hex_to_hsla(&hex).unwrap_or(gpui::rgb(0x0F0F19).into());
+        let fallback = cx.theme().background;
+        let color = hex_to_hsla(&hex).unwrap_or(fallback);
         let picker = cx.new(|cx| ColorPickerState::new(window, cx).default_value(color));
 
         cx.subscribe_in(
@@ -220,6 +242,60 @@ impl ColorsTab {
         }
     }
 
+    /// Replaces the displayed palette after an external update (such as
+    /// extracting a palette from a background image).
+    pub fn set_colors(
+        &mut self,
+        colors: ColorsConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.theme_data.is_light_theme = colors.mode == "light";
+        self.theme_data.colors = colors;
+        let current = &self.theme_data.colors;
+        for slot in self.sections.iter().flatten() {
+            let hex = match current.optional(slot.key) {
+                Some(_) => effective(current, slot.key),
+                None => current.required(slot.key).unwrap_or_default().to_string(),
+            };
+            if let Some(color) = hex_to_hsla(&hex) {
+                slot.picker
+                    .update(cx, |picker, cx| picker.set_value(color, window, cx));
+            }
+        }
+        let active_str = current.hyprland_active_border.clone().unwrap_or_default();
+        self.active_border_input.update(cx, |input, cx| {
+            input.set_value(active_str.clone(), window, cx)
+        });
+        self.active_border_picker
+            .update(cx, |picker, cx| match hypr_color(&active_str) {
+                Some(color) => picker.set_value(color, window, cx),
+                None => picker.clear_value(window, cx),
+            });
+
+        let inactive_str = current.hyprland_inactive_border.clone().unwrap_or_default();
+        self.inactive_border_input.update(cx, |input, cx| {
+            input.set_value(inactive_str.clone(), window, cx)
+        });
+        self.inactive_border_picker
+            .update(cx, |picker, cx| match hypr_color(&inactive_str) {
+                Some(color) => picker.set_value(color, window, cx),
+                None => picker.clear_value(window, cx),
+            });
+
+        self.saved_generation = self.edit_generation;
+        cx.notify();
+    }
+
+    /// Syncs light/dark mode when toggled on `GeneralTab` so derived icon
+    /// roles and live preview follow immediately.
+    pub fn set_light_mode(&mut self, is_light: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.theme_data.is_light_theme = is_light;
+        self.theme_data.colors.mode = if is_light { "light" } else { "dark" }.to_string();
+        self.refresh_derived(window, cx);
+        cx.notify();
+    }
+
     /// Hands an optional key back to Omarchy: its override is dropped and
     /// the picker shows what Omarchy derives.
     pub fn reset_override(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -236,7 +312,8 @@ impl ColorsTab {
     }
 
     /// Moves every picker of an unset optional key to what Omarchy now
-    /// derives for it (a darker background follows the background).
+    /// derives for it (a darker background follows the background; icon roles
+    /// follow the palette and upstream icon overrides).
     fn refresh_derived(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let colors = &self.theme_data.colors;
         for slot in self.sections.iter().flatten() {
@@ -375,6 +452,298 @@ impl ColorsTab {
             })
         })
     }
+
+    fn render_live_preview(&self, cx: &App) -> AnyElement {
+        let ui_theme = cx.theme();
+        let colors = &self.theme_data.colors;
+        let parse = |hex: &str, fallback: Hsla| hex_to_hsla(hex).unwrap_or(fallback);
+
+        let bg = parse(&colors.background, ui_theme.background);
+        let fg = parse(&colors.foreground, ui_theme.foreground);
+        let accent = parse(&colors.accent, ui_theme.ring);
+        let muted = parse(&colors.muted, ui_theme.muted_foreground);
+        let sel_bg = parse(&colors.selection_background, ui_theme.secondary);
+        let sel_fg = parse(&colors.selection_foreground, ui_theme.foreground);
+
+        let dark_bg = parse(&effective(colors, "dark_background"), ui_theme.muted);
+        let darker_bg = parse(&effective(colors, "darker_background"), ui_theme.background);
+
+        let red = parse(&colors.red, ui_theme.red);
+        let yellow = parse(&colors.yellow, ui_theme.yellow);
+        let green = parse(&colors.green, ui_theme.green);
+        let cyan = parse(&colors.cyan, ui_theme.cyan);
+        let blue = parse(&colors.blue, ui_theme.blue);
+        let magenta = parse(&colors.magenta, ui_theme.magenta);
+
+        let active_border = colors
+            .hyprland_active_border
+            .as_deref()
+            .and_then(hypr_color)
+            .unwrap_or(accent);
+
+        let icon_paper = parse(&effective(colors, "icon_paper"), fg);
+        let icon_body = parse(&effective(colors, "icon_body"), bg);
+        let icon_edge = parse(&effective(colors, "icon_edge"), muted);
+        let icon_ink = parse(&effective(colors, "icon_ink"), fg);
+        let icon_main = parse(&effective(colors, "icon_main"), accent);
+        let icon_main_end = parse(&effective(colors, "icon_main_end"), accent);
+        let icon_mark = parse(&effective(colors, "icon_mark"), magenta);
+        let icon_shadow = parse(&effective(colors, "icon_shadow"), darker_bg);
+        let icon_red = parse(&effective(colors, "icon_red"), red);
+        let icon_orange = parse(&effective(colors, "icon_orange"), yellow);
+
+        let text_ratio = contrast_ratio(&colors.foreground, &colors.background).unwrap_or(1.0);
+        let sel_ratio = contrast_ratio(&colors.selection_foreground, &colors.selection_background)
+            .unwrap_or(1.0);
+
+        let contrast_badge = |id: &'static str, noun: &str, ratio: f64| -> AnyElement {
+            let (tone, text) = if ratio >= 7.0 {
+                (ui_theme.success, format!("{noun} {ratio:.1}:1 AAA"))
+            } else if ratio >= 4.5 {
+                (ui_theme.success, format!("{noun} {ratio:.1}:1 AA"))
+            } else {
+                (
+                    ui_theme.warning,
+                    format!("Low contrast ({}) {ratio:.1}:1", noun.to_lowercase()),
+                )
+            };
+            div()
+                .id(id)
+                .test_support()
+                .px_2()
+                .py_0p5()
+                .rounded(ui_theme.radius)
+                .border_1()
+                .border_color(tone.opacity(0.45))
+                .bg(tone.opacity(0.12))
+                .text_xs()
+                .text_color(tone)
+                .child(selectable(SharedString::from(format!("{id}-value")), text))
+                .into_any_element()
+        };
+
+        let icon_tile = |base: Hsla, inner: Div| -> Div {
+            div()
+                .w(px(38.))
+                .h(px(38.))
+                .rounded(px(9.))
+                .bg(icon_shadow)
+                .pb(px(2.))
+                .child(
+                    div()
+                        .size_full()
+                        .rounded(px(8.))
+                        .bg(base)
+                        .border_1()
+                        .border_color(icon_edge)
+                        .p_1p5()
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .child(inner),
+                )
+        };
+
+        // 4 miniature vector/tile app icon swatches painted dynamically in icon_* roles.
+        let app_icons = h_flex()
+            .gap_2()
+            .items_center()
+            .flex_wrap()
+            // 1. Terminal app icon (icon_body, icon_main, icon_mark, icon_shadow)
+            .child(icon_tile(
+                icon_body,
+                v_flex()
+                    .size_full()
+                    .justify_between()
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(div().w(px(7.)).h(px(3.)).rounded_xs().bg(icon_main))
+                            .child(div().w(px(5.)).h(px(3.)).rounded_xs().bg(icon_mark)),
+                    )
+                    .child(
+                        div()
+                            .w(px(14.))
+                            .h(px(2.))
+                            .rounded_xs()
+                            .bg(icon_paper.opacity(0.7)),
+                    ),
+            ))
+            // 2. Document / Editor app icon (icon_paper, icon_main, icon_main_end, icon_ink)
+            .child(icon_tile(
+                icon_paper,
+                v_flex()
+                    .size_full()
+                    .justify_between()
+                    .child(
+                        h_flex()
+                            .gap_0p5()
+                            .child(div().flex_1().h(px(4.)).rounded_xs().bg(icon_main))
+                            .child(div().w(px(6.)).h(px(4.)).rounded_xs().bg(icon_main_end)),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(div().w_full().h(px(2.)).rounded_xs().bg(icon_ink))
+                            .child(div().w(px(12.)).h(px(2.)).rounded_xs().bg(icon_ink)),
+                    ),
+            ))
+            // 3. Studio / Palette app icon (icon_paper, icon_main, icon_mark, icon_orange)
+            .child(icon_tile(
+                icon_paper,
+                v_flex()
+                    .size_full()
+                    .justify_between()
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .child(div().size(px(7.)).rounded_full().bg(icon_main))
+                            .child(div().size(px(7.)).rounded_full().bg(icon_mark)),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .child(div().size(px(7.)).rounded_full().bg(icon_orange))
+                            .child(div().size(px(7.)).rounded_full().bg(icon_red)),
+                    ),
+            ))
+            // 4. System / Monitor app icon (icon_body, icon_red, icon_orange, icon_main)
+            .child(icon_tile(
+                icon_body,
+                h_flex()
+                    .size_full()
+                    .items_end()
+                    .justify_between()
+                    .gap_0p5()
+                    .child(div().w(px(5.)).h(px(9.)).rounded_xs().bg(icon_main))
+                    .child(div().w(px(5.)).h(px(15.)).rounded_xs().bg(icon_orange))
+                    .child(div().w(px(5.)).h(px(19.)).rounded_xs().bg(icon_red)),
+            ));
+
+        v_flex()
+            .id("colors-live-preview")
+            .test_support()
+            .gap_3()
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .child(heading::section("Live preview", cx))
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .items_center()
+                            .child(contrast_badge("colors-contrast-text", "Text", text_ratio))
+                            .child(contrast_badge(
+                                "colors-contrast-selection",
+                                "Selection",
+                                sel_ratio,
+                            )),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .p_3()
+                    .gap_2p5()
+                    .rounded(ui_theme.radius_lg)
+                    .border_1()
+                    .border_color(ui_theme.border)
+                    .bg(darker_bg)
+                    // Mock Waybar / Omarchy top bar pill
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .flex_wrap()
+                            .px_3()
+                            .py_1()
+                            .gap_3()
+                            .items_center()
+                            .justify_between()
+                            .rounded(ui_theme.radius)
+                            .bg(dark_bg)
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .items_center()
+                                    .child(div().w(px(16.)).h(px(6.)).rounded_full().bg(accent))
+                                    .child(div().size(px(6.)).rounded_full().bg(muted))
+                                    .child(div().size(px(6.)).rounded_full().bg(muted)),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .text_xs()
+                                    .child(div().text_color(muted).child("omarchy"))
+                                    .child(div().text_color(fg).child("12:45")),
+                            ),
+                    )
+                    // Active window + App icon dock swatches
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .flex_wrap()
+                            .gap_3()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w(px(220.))
+                                    .px_3()
+                                    .py_2()
+                                    .gap_1p5()
+                                    .rounded(ui_theme.radius)
+                                    .border_2()
+                                    .border_color(active_border)
+                                    .bg(bg)
+                                    .text_xs()
+                                    .child(
+                                        h_flex()
+                                            .flex_wrap()
+                                            .gap_1p5()
+                                            .items_center()
+                                            .child(div().text_color(green).child("~"))
+                                            .child(div().text_color(blue).child("omarchy"))
+                                            .child(div().text_color(magenta).child(">"))
+                                            .child(div().text_color(fg).child("echo"))
+                                            .child(
+                                                div()
+                                                    .px_1p5()
+                                                    .rounded_xs()
+                                                    .bg(sel_bg)
+                                                    .text_color(sel_fg)
+                                                    .child("selected"),
+                                            ),
+                                    )
+                                    .child(
+                                        h_flex().flex_wrap().gap_2().items_center().children(
+                                            [
+                                                ("err", red),
+                                                ("warn", yellow),
+                                                ("ok", green),
+                                                ("info", cyan),
+                                                ("link", blue),
+                                                ("tag", magenta),
+                                            ]
+                                            .into_iter()
+                                            .map(|(word, c)| div().text_color(c).child(word)),
+                                        ),
+                                    ),
+                            )
+                            .child(app_icons),
+                    ),
+            )
+            .into_any_element()
+    }
 }
 
 /// What `omarchy-theme-color` accepts for a border value; anything else it
@@ -402,7 +771,12 @@ impl Render for ColorsTab {
         };
         let colors = &self.theme_data.colors;
 
-        let mut tab = tab_container().gap_8();
+        let mut tab = tab_container().child(focus_section(
+            "colors-preview",
+            &self.scroll,
+            self.render_live_preview(cx),
+        ));
+
         for ((title, prefix, _, optional), slots) in SECTIONS.iter().zip(&self.sections) {
             let cells = slots
                 .iter()

@@ -1,8 +1,14 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
+use crate::system::themes::theme_file_ops::open_theme_folder;
 use crate::types::themes::{ThemeEntry, ThemeOrigin};
+use crate::ui::app_events::{AppEvent, emit};
+use crate::ui::app_view::ActivePage;
 use crate::ui::dialogs::create_theme_dialog::open_create_theme_dialog;
 use crate::ui::focus;
 use crate::ui::text::folds;
-use crate::ui::themes_page::theme_card::ThemeCard;
+use crate::ui::themes_page::theme_card::{ThemeCard, confirm_delete_theme};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::{ActiveTheme, button::Button, h_flex, scroll::ScrollableElement, v_flex};
@@ -29,7 +35,7 @@ actions!(
 );
 
 // `Only(origin)` restricts display to themes matching that origin.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ThemeFilter {
     All,
     Only(ThemeOrigin),
@@ -97,66 +103,90 @@ impl GridNav {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Reveal {
+    row: usize,
+    frames: u8,
+}
+
 pub struct ThemeGrid {
     themes: Vec<ThemeEntry>,
     filter: ThemeFilter,
     /// The search box's text, folded (`text::folds`); empty shows every theme.
     query: String,
-    cards: Vec<Entity<ThemeCard>>,
+    /// Pre-filtered indices into `themes`, updated on data/filter/query events.
+    filtered_indices: Vec<usize>,
+    /// Virtualized multi-column rows of `filtered_indices`.
+    rows: Vec<Vec<usize>>,
+    rows_columns: usize,
+    /// Bumped whenever `themes` or `filter`/`query` changes so row layout syncs.
+    data_generation: u64,
+    rows_generation: u64,
+    last_image_height_bits: u32,
     /// False until the first scan lands, so a slow disk shows "Loading"
     /// rather than "no themes".
     loaded: bool,
     sidebar_collapsed: bool,
     pub focus: FocusHandle,
     nav: GridNav,
-    scroll: ScrollHandle,
+    list: ListState,
+    pane_size: Rc<Cell<Size<Pixels>>>,
+    reveal: Option<Reveal>,
     rows_per_page: usize,
 }
 
 impl ThemeGrid {
     pub fn new(themes: Vec<ThemeEntry>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let item_count = themes.len();
-        let cards = Self::make_cards(&themes, cx);
         let focus = focus::tab_stop(cx);
 
-        // Tabbing into the grid lands on the first (or last focused) card.
+        // Tabbing into or out of the grid updates focus highlight via events.
         cx.on_focus(&focus, window, |this, _, cx| {
-            if this.nav.focused_index.is_none() && this.nav.set(0) {
-                cx.notify();
-            }
+            let _ = this.nav.focused_index.is_none() && this.nav.set(0);
+            cx.notify();
+        })
+        .detach();
+        cx.on_blur(&focus, window, |_, _, cx| {
+            cx.notify();
         })
         .detach();
 
-        Self {
+        let mut this = Self {
             themes,
             filter: ThemeFilter::All,
             query: String::new(),
-            cards,
+            filtered_indices: Vec::new(),
+            rows: Vec::new(),
+            rows_columns: 0,
+            data_generation: 1,
+            rows_generation: 0,
+            last_image_height_bits: 0,
             loaded: false,
             sidebar_collapsed: true,
             focus,
-            nav: GridNav::new(item_count, 3),
-            scroll: ScrollHandle::new(),
+            nav: GridNav::new(0, 3),
+            list: ListState::new(0, ListAlignment::Top, px(600.)),
+            pane_size: Rc::new(Cell::new(Size::default())),
+            reveal: None,
             rows_per_page: 1,
+        };
+        this.recompute_filtered();
+        this
+    }
+
+    pub fn set_sidebar_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        if self.sidebar_collapsed != collapsed {
+            self.sidebar_collapsed = collapsed;
+            cx.notify();
         }
     }
 
-    fn make_cards(themes: &[ThemeEntry], cx: &mut Context<Self>) -> Vec<Entity<ThemeCard>> {
-        themes
-            .iter()
-            .enumerate()
-            .map(|(index, theme)| cx.new(|_| ThemeCard::new(theme.clone(), px(200.0), index)))
-            .collect()
-    }
-
-    pub fn set_sidebar_collapsed(&mut self, collapsed: bool) {
-        self.sidebar_collapsed = collapsed;
-    }
-
-    pub fn set_filter(&mut self, filter: ThemeFilter) {
+    pub fn set_filter(&mut self, filter: ThemeFilter, cx: &mut Context<Self>) {
         if self.filter != filter {
             self.filter = filter;
             self.nav.focused_index = None;
+            self.recompute_filtered();
+            self.reveal = Some(Reveal { row: 0, frames: 1 });
+            cx.notify();
         }
     }
 
@@ -166,7 +196,8 @@ impl ThemeGrid {
         if self.query != query {
             self.query = query;
             self.nav.focused_index = None;
-            self.scroll.set_offset(point(px(0.), px(0.)));
+            self.recompute_filtered();
+            self.reveal = Some(Reveal { row: 0, frames: 1 });
             cx.notify();
         }
     }
@@ -174,16 +205,13 @@ impl ThemeGrid {
     pub fn update_themes(&mut self, themes: Vec<ThemeEntry>, cx: &mut Context<Self>) {
         self.themes = themes;
         self.loaded = true;
-        self.nav.item_count = self.themes.len();
-        if self.nav.item_count == 0 {
-            self.nav.focused_index = None;
-        }
-        self.cards = Self::make_cards(&self.themes, cx);
+        self.recompute_filtered();
         cx.notify();
     }
 
-    fn filtered_indices(&self) -> Vec<usize> {
-        self.themes
+    fn recompute_filtered(&mut self) {
+        self.filtered_indices = self
+            .themes
             .iter()
             .enumerate()
             .filter(|(_, theme)| match &self.filter {
@@ -192,13 +220,42 @@ impl ThemeGrid {
             })
             .filter(|(_, theme)| matches_query(theme, &self.query))
             .map(|(i, _)| i)
-            .collect()
+            .collect();
+        self.nav.item_count = self.filtered_indices.len();
+        if self.nav.item_count == 0 {
+            self.nav.focused_index = None;
+        } else if let Some(index) = self.nav.focused_index
+            && index >= self.nav.item_count
+        {
+            self.nav.focused_index = Some(self.nav.item_count - 1);
+        }
+        self.data_generation = self.data_generation.wrapping_add(1);
     }
 
-    fn focused_card(&self) -> Option<Entity<ThemeCard>> {
+    fn sync_rows(&mut self, columns: usize, image_height: Pixels) {
+        let columns = columns.max(1);
+        self.nav.columns = columns;
+        let height_bits = f32::from(image_height).to_bits();
+        if self.rows_columns != columns || self.rows_generation != self.data_generation {
+            self.rows = self
+                .filtered_indices
+                .chunks(columns)
+                .map(|c| c.to_vec())
+                .collect();
+            self.rows_columns = columns;
+            self.rows_generation = self.data_generation;
+            self.last_image_height_bits = height_bits;
+            self.list.reset(self.rows.len());
+        } else if self.last_image_height_bits != height_bits {
+            self.last_image_height_bits = height_bits;
+            self.list.remeasure_items(0..self.rows.len());
+        }
+    }
+
+    fn focused_theme(&self) -> Option<&ThemeEntry> {
         let filtered = self.nav.focused_index?;
-        let actual = *self.filtered_indices().get(filtered)?;
-        self.cards.get(actual).cloned()
+        let actual = *self.filtered_indices.get(filtered)?;
+        self.themes.get(actual)
     }
 
     /// Applies a movement to the roving index and scrolls its row into view.
@@ -207,7 +264,9 @@ impl ThemeGrid {
             return;
         }
         if let Some(index) = self.nav.focused_index {
-            self.scroll.scroll_to_item(index / self.nav.columns);
+            let row = index / self.nav.columns.max(1);
+            self.list.scroll_to_reveal_item(row);
+            self.reveal = Some(Reveal { row, frames: 2 });
         }
         cx.notify();
     }
@@ -218,7 +277,7 @@ impl ThemeGrid {
         self.move_focus(moved, cx);
     }
 
-    fn get_column_count(&self, width: Pixels) -> usize {
+    fn columns_for(width: Pixels) -> usize {
         let width_f32: f32 = width.into();
         if width_f32 < BREAKPOINT_SM {
             1
@@ -228,100 +287,137 @@ impl ThemeGrid {
             3
         }
     }
-}
 
-impl Render for ThemeGrid {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let viewport_size = window.viewport_size();
+    fn compute_metrics(&self, window: &Window) -> (usize, Pixels, usize) {
+        let measured = self.pane_size.get();
+        let viewport = window.viewport_size();
         let sidebar_width = if self.sidebar_collapsed {
             px(48.0)
         } else {
             px(255.0)
         };
-        let width = (viewport_size.width - sidebar_width).max(px(0.0));
-        let column_count = self.get_column_count(width);
-        let width_f32: f32 = width.into();
-        let available_width = (width_f32
-            - PAGE_PADDING_LEFT
-            - PAGE_PADDING_RIGHT
-            - (GRID_GAP * (column_count.saturating_sub(1) as f32)))
-            .max(0.0);
+        let fallback_width = (viewport.width - sidebar_width).max(px(0.0));
+        let pane_width = if measured.width > px(0.0) {
+            measured.width
+        } else {
+            (fallback_width - px(PAGE_PADDING_LEFT + PAGE_PADDING_RIGHT)).max(px(0.0))
+        };
+        // Breakpoints compare against the content area width (matching earlier layout).
+        let bp_width = if measured.width > px(0.0) {
+            measured.width + px(PAGE_PADDING_LEFT + PAGE_PADDING_RIGHT)
+        } else {
+            fallback_width
+        };
+        let column_count = Self::columns_for(bp_width);
+        let available_width =
+            (f32::from(pane_width) - (GRID_GAP * (column_count.saturating_sub(1) as f32))).max(0.0);
         let card_width = if column_count > 0 {
             available_width / column_count as f32
         } else {
             0.0
         };
         let image_height = px((card_width * 9.0 / 16.0).max(0.0));
-        let row_height = f32::from(image_height) + CARD_CHROME_HEIGHT + GRID_GAP;
-        let viewport_height = f32::from(self.scroll.bounds().size.height);
-        self.rows_per_page = ((viewport_height / row_height).floor() as usize).max(1);
+        let row_height = (f32::from(image_height) + CARD_CHROME_HEIGHT + GRID_GAP).max(1.0);
+        let viewport_height = if measured.height > px(0.0) {
+            f32::from(measured.height)
+        } else {
+            (f32::from(viewport.height) - 120.0).max(row_height)
+        };
+        let rows_per_page = ((viewport_height / row_height).floor() as usize).max(1);
+        (column_count, image_height, rows_per_page)
+    }
 
-        self.nav.columns = column_count.max(1);
+    fn render_row(
+        &mut self,
+        row_ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(row_indices) = self.rows.get(row_ix).cloned() else {
+            return div().into_any_element();
+        };
+        let (column_count, image_height, _) = self.compute_metrics(window);
+        let grid_focused = self.focus.is_focused(window);
+        let focused_filtered = self.nav.focused_index;
 
-        let filtered_indices = self.filtered_indices();
-        self.nav.item_count = filtered_indices.len();
-        if let Some(index) = self.nav.focused_index
-            && index >= self.nav.item_count
-        {
-            self.nav.focused_index = self.nav.item_count.checked_sub(1);
+        let mut row_children: Vec<AnyElement> = row_indices
+            .iter()
+            .enumerate()
+            .filter_map(|(col_ix, &actual_idx)| {
+                let theme = self.themes.get(actual_idx)?.clone();
+                let filtered_idx = row_ix * column_count + col_ix;
+                let is_focused = grid_focused && focused_filtered == Some(filtered_idx);
+                let id = format!("theme-card-{}", theme.dir);
+                let card = ThemeCard::new(theme, image_height, actual_idx).focused(is_focused);
+                Some(
+                    div()
+                        .id(SharedString::from(id))
+                        .flex_1()
+                        .min_w_0()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_card(filtered_idx, window, cx);
+                        }))
+                        .child(card)
+                        .test_support()
+                        .into_any_element(),
+                )
+            })
+            .collect();
+
+        let missing = column_count.saturating_sub(row_indices.len());
+        for _ in 0..missing {
+            row_children.push(div().flex_1().min_w_0().into_any_element());
         }
 
-        let grid_focused = self.focus.is_focused(window);
-        let focused_filtered_index = self.nav.focused_index;
+        div()
+            .flex()
+            .flex_row()
+            .gap_4()
+            .pb_4()
+            .w_full()
+            .min_w_0()
+            .children(row_children)
+            .into_any_element()
+    }
+}
 
-        for (filtered_idx, &actual_idx) in filtered_indices.iter().enumerate() {
-            if let Some(card) = self.cards.get(actual_idx) {
-                let is_focused = focused_filtered_index == Some(filtered_idx) && grid_focused;
-                card.update(cx, |card, _cx| {
-                    card.set_image_height(image_height);
-                    card.set_focused(is_focused);
-                });
+impl Render for ThemeGrid {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (column_count, image_height, rows_per_page) = self.compute_metrics(window);
+        self.rows_per_page = rows_per_page;
+        self.sync_rows(column_count, image_height);
+
+        if let Some(reveal) = self.reveal.as_mut() {
+            let target_row = reveal.row.min(self.rows.len().saturating_sub(1));
+            self.list.scroll_to_reveal_item(target_row);
+            reveal.frames = reveal.frames.saturating_sub(1);
+            if reveal.frames == 0 {
+                self.reveal = None;
+            } else {
+                window.request_animation_frame();
             }
         }
 
-        let is_empty = filtered_indices.is_empty();
+        let is_empty = self.filtered_indices.is_empty();
         let muted = cx.theme().muted_foreground;
 
-        let rows: Vec<AnyElement> = filtered_indices
-            .chunks(column_count)
-            .enumerate()
-            .map(|(row_ix, row_indices)| {
-                let mut row_children: Vec<AnyElement> = row_indices
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(col_ix, &idx)| {
-                        let filtered_idx = row_ix * column_count + col_ix;
-                        self.cards.get(idx).map(|card| {
-                            let id = format!("theme-card-{}", self.themes[idx].dir);
-                            div()
-                                .id(SharedString::from(id))
-                                .flex_1()
-                                .min_w_0()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.select_card(filtered_idx, window, cx);
-                                }))
-                                .child(card.clone())
-                                .test_support()
-                                .into_any_element()
-                        })
-                    })
-                    .collect();
-
-                let missing = column_count.saturating_sub(row_indices.len());
-                for _ in 0..missing {
-                    row_children.push(div().flex_1().into_any_element());
+        let record = self.pane_size.clone();
+        let measure = canvas(
+            move |bounds, window, _| {
+                if record.get() != bounds.size {
+                    let prev_w = record.get().width;
+                    record.set(bounds.size);
+                    if (f32::from(prev_w) - f32::from(bounds.size.width)).abs() > 0.5 {
+                        window.request_animation_frame();
+                    }
                 }
-
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_4()
-                    .w_full()
-                    .min_w_0()
-                    .children(row_children)
-                    .into_any_element()
-            })
-            .collect();
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
 
         div()
             .id("theme-grid")
@@ -363,29 +459,37 @@ impl Render for ThemeGrid {
                 this.move_focus(moved, cx);
             }))
             .on_action(cx.listener(|this, _: &Apply, window, cx| {
-                if let Some(card) = this.focused_card() {
-                    let dir = card.read(cx).theme_dir();
-                    crate::ui::theme_apply::apply_theme(dir, window, cx);
+                if let Some(theme) = this.focused_theme() {
+                    crate::ui::theme_apply::apply_theme(theme.dir.clone(), window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &Edit, _, cx| {
-                if let Some(card) = this.focused_card() {
-                    card.update(cx, |card, cx| card.edit(cx));
+                if let Some(theme) = this.focused_theme()
+                    && theme.origin.is_editable()
+                {
+                    emit(
+                        cx,
+                        AppEvent::Navigate(ActivePage::ThemeEdit(theme.dir.clone())),
+                    );
                 }
             }))
             .on_action(cx.listener(|this, _: &Delete, window, cx| {
-                if let Some(card) = this.focused_card() {
-                    card.update(cx, |card, cx| card.confirm_delete(window, cx));
+                if let Some(theme) = this.focused_theme().cloned()
+                    && theme.origin.is_deletable()
+                {
+                    confirm_delete_theme(&theme, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &OpenFolder, _, cx| {
-                if let Some(card) = this.focused_card() {
-                    card.update(cx, |card, _| card.open_folder());
+            .on_action(cx.listener(|this, _: &OpenFolder, _, _| {
+                if let Some(theme) = this.focused_theme() {
+                    let is_system = matches!(theme.origin, ThemeOrigin::System);
+                    let _ = open_theme_folder(&theme.dir, is_system);
                 }
             }))
             .relative()
             .size_full()
             .min_w_0()
+            .child(measure)
             .when(is_empty, |this| {
                 let message = if !self.loaded {
                     "Loading themes…"
@@ -416,25 +520,24 @@ impl Render for ThemeGrid {
             })
             .when(!is_empty, |this| {
                 this.child(
-                    div()
-                        .id("theme-grid-scroll")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll)
-                        .flex()
-                        .flex_col()
-                        .gap_4()
-                        .pb_4()
-                        .children(rows),
+                    div().id("theme-grid-scroll").size_full().child(
+                        list(
+                            self.list.clone(),
+                            cx.processor(|this, row_ix, window, cx| {
+                                this.render_row(row_ix, window, cx)
+                            }),
+                        )
+                        .size_full(),
+                    ),
                 )
-                .vertical_scrollbar(&self.scroll)
+                .vertical_scrollbar(&self.list)
             })
     }
 }
 
-/// Whether a theme's name or folder holds a folded query.
+/// Whether a theme's pre-folded name or folder holds a folded query.
 fn matches_query(theme: &ThemeEntry, query: &str) -> bool {
-    query.is_empty() || folds(&theme.title).contains(query) || folds(&theme.dir).contains(query)
+    theme.matches_folded_query(query)
 }
 
 #[cfg(test)]
@@ -445,14 +548,13 @@ mod tests {
 
     #[test]
     fn search_reads_the_name_and_the_folder_loosely() {
-        let theme = ThemeEntry {
-            dir: "tokyo-night".into(),
-            title: "Tokyo Night".into(),
-            origin: ThemeOrigin::System,
-            image: String::new(),
-            colors: None,
-            applied: false,
-        };
+        let theme = ThemeEntry::new(
+            "tokyo-night".into(),
+            "Tokyo Night".into(),
+            ThemeOrigin::System,
+            String::new(),
+            None,
+        );
         assert!(matches_query(&theme, ""));
         assert!(matches_query(&theme, &folds("tokyonight")));
         assert!(matches_query(&theme, &folds("Night")));

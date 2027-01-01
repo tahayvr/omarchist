@@ -93,34 +93,50 @@ pub fn open_create_theme_dialog(window: &mut Window, cx: &mut App) {
                                         .label("Create manually")
                                         .cursor_pointer()
                                         .on_click(|_, window, cx| {
-                                            let theme_name = generate_unique_theme_name();
-
-                                            match create_theme_from_defaults(&theme_name) {
-                                                Ok(created_theme_name) => {
-                                                    emit(
-                                                        cx,
-                                                        AppEvent::Navigate(ActivePage::ThemeEdit(
-                                                            created_theme_name.clone(),
-                                                        )),
-                                                    );
-
-                                                    window.close_dialog(cx);
-
-                                                    let msg =
-                                                        format!("Created '{created_theme_name}'");
-                                                    notify::success(window, msg, cx);
-
-                                                    cx.refresh_windows();
-                                                }
-                                                Err(e) => {
-                                                    window.close_dialog(cx);
-                                                    notify::error(
-                                                        window,
-                                                        format!("Could not create the theme: {e}"),
-                                                        cx,
-                                                    );
-                                                }
-                                            }
+                                            window.close_dialog(cx);
+                                            let handle = window.window_handle();
+                                            cx.spawn(async move |cx| {
+                                                let result = cx
+                                                    .background_spawn(async {
+                                                        let theme_name =
+                                                            generate_unique_theme_name();
+                                                        create_theme_from_defaults(&theme_name)
+                                                    })
+                                                    .await;
+                                                handle
+                                                    .update(cx, |_, window, cx| match result {
+                                                        Ok(created_theme_name) => {
+                                                            notify::success(
+                                                                window,
+                                                                format!(
+                                                                    "Created '{created_theme_name}'"
+                                                                ),
+                                                                cx,
+                                                            );
+                                                            emit(cx, AppEvent::RefreshThemes);
+                                                            emit(
+                                                                cx,
+                                                                AppEvent::Navigate(
+                                                                    ActivePage::ThemeEdit(
+                                                                        created_theme_name,
+                                                                    ),
+                                                                ),
+                                                            );
+                                                            cx.refresh_windows();
+                                                        }
+                                                        Err(e) => {
+                                                            notify::error(
+                                                                window,
+                                                                format!(
+                                                                    "Could not create the theme: {e}"
+                                                                ),
+                                                                cx,
+                                                            );
+                                                        }
+                                                    })
+                                                    .ok();
+                                            })
+                                            .detach();
                                         }),
                                 ),
                         ),
