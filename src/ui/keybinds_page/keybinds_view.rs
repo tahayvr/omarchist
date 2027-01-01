@@ -1098,9 +1098,6 @@ impl Render for KeybindsView {
                                 }))
                             })
                             .child(toolbar::spacer())
-                            .when(self.view_mode == ViewMode::Table, |bar| {
-                                bar.child(self.render_filters(window, cx))
-                            })
                             .child({
                                 let is_keyboard = self.view_mode == ViewMode::Keyboard;
                                 let btn = Button::new("kb-view-toggle")
@@ -1165,6 +1162,9 @@ impl Render for KeybindsView {
                                     ),
                             ),
                     )
+                    .when(self.view_mode == ViewMode::Table, |this| {
+                        this.child(h_flex().child(self.render_filters(window, cx)))
+                    })
                     .children(self.render_notice(cx))
                     .child(if self.view_mode == ViewMode::Keyboard {
                         let index = self.index.clone();

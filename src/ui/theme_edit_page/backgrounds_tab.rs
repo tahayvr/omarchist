@@ -490,11 +490,11 @@ impl BackgroundsTab {
     }
 
     fn images_per_row(&self, window: &mut Window) -> usize {
-        // Each image card is approximately 170px wide (150px image + padding)
+        // Each image card is approximately 216px wide (192px card + 24px gap)
         // Calculate how many fit in the current window width
         let window_width_f32: f32 = window.viewport_size().width.into();
         let window_width = window_width_f32 as usize;
-        let card_width = 170;
+        let card_width = 216;
         let min_cards = 2;
         let max_cards = 6;
 
@@ -535,10 +535,16 @@ impl BackgroundsTab {
         .into_iter()
         .flatten()
         .collect();
-        let mut content = AttachmentContent::new().title(AttachmentTitle::new(filename.clone()));
-        if !clips.is_empty() {
-            content = content.description(AttachmentDescription::new(clips.join(", ")));
-        }
+        let description = if !clips.is_empty() {
+            clips.join(", ")
+        } else if background.kind == BackgroundKind::Video {
+            "Video".to_string()
+        } else {
+            "Still".to_string()
+        };
+        let content = AttachmentContent::new()
+            .title(AttachmentTitle::new(filename.clone()))
+            .description(AttachmentDescription::new(description));
 
         let mut actions = AttachmentActions::new();
 
@@ -638,6 +644,7 @@ impl BackgroundsTab {
             .id(("bg-image", ix))
             .axis(Axis::Vertical)
             .large()
+            .w(px(192.))
             .media(media)
             .content(content)
             .tooltip(filename.clone());
@@ -691,12 +698,11 @@ impl Render for BackgroundsTab {
             let total = backgrounds.len();
             let mut grid = v_flex().gap_6();
             for (row_ix, row_items) in backgrounds.chunks(images_per_row).enumerate() {
-                let row = h_flex()
-                    .gap_6()
-                    .flex_wrap()
-                    .children(row_items.iter().enumerate().map(|(ix, background)| {
+                let row = h_flex().gap_6().flex_wrap().items_start().children(
+                    row_items.iter().enumerate().map(|(ix, background)| {
                         self.card(row_ix * images_per_row + ix, total, background, cx)
-                    }));
+                    }),
+                );
                 grid = grid.child(row);
             }
             grid.into_any_element()

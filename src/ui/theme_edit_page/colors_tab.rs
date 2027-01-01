@@ -795,10 +795,15 @@ impl Render for ColorsTab {
                     color_field(id, slot.label, &slot.picker, override_state).into_any_element()
                 })
                 .collect();
+            let section_cols = if matches!(*prefix, "colors-normal" | "colors-bright") {
+                columns
+            } else {
+                columns.min(4)
+            };
             let section = v_flex()
                 .gap_3()
                 .child(heading::section(*title, cx))
-                .child(field_grid(columns, cells));
+                .child(field_grid(section_cols, cells));
             tab = tab.child(focus_section(*prefix, &self.scroll, section));
         }
 
