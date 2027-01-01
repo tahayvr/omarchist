@@ -6,7 +6,7 @@ use crate::ui::editable_title::{Title, TitleState};
 use crate::ui::focus::{self, tab_strip_container};
 use crate::ui::menu::app_menu;
 use crate::ui::theme_apply::apply_theme;
-use crate::ui::theme_edit_page::backgrounds_tab::BackgroundsTab;
+use crate::ui::theme_edit_page::backgrounds_tab::{BackgroundsTab, BackgroundsTabEvent};
 use crate::ui::theme_edit_page::colors_tab::ColorsTab;
 use crate::ui::theme_edit_page::general_tab::{GeneralTab, GeneralTabEvent};
 use crate::ui::toolbar;
@@ -104,20 +104,45 @@ impl ThemeEditPage {
         .detach();
         let general_tab = cx
             .new(|cx| GeneralTab::new(theme_name.clone(), theme_data.clone(), &scroll, window, cx));
-        // Reopening the page under the new name rebuilds every tab from disk.
-        cx.subscribe(
-            &general_tab,
-            |_, _, event: &GeneralTabEvent, cx| match event {
-                GeneralTabEvent::Renamed(name) => {
-                    emit(cx, AppEvent::Navigate(ActivePage::ThemeEdit(name.clone())));
-                }
-            },
-        )
-        .detach();
         let colors_tab = cx
             .new(|cx| ColorsTab::new(theme_name.clone(), theme_data.clone(), &scroll, window, cx));
         let backgrounds_tab =
             cx.new(|cx| BackgroundsTab::new(theme_name.clone(), is_system, &scroll, window, cx));
+
+        // Reopening the page under the new name rebuilds every tab from disk;
+        // toggling Light mode keeps `ColorsTab`'s derived icon roles in sync.
+        cx.subscribe_in(
+            &general_tab,
+            window,
+            |this, _, event: &GeneralTabEvent, window, cx| match event {
+                GeneralTabEvent::Renamed(name) => {
+                    emit(cx, AppEvent::Navigate(ActivePage::ThemeEdit(name.clone())));
+                }
+                GeneralTabEvent::ModeChanged(is_light) => {
+                    this.colors_tab
+                        .update(cx, |tab, cx| tab.set_light_mode(*is_light, window, cx));
+                }
+            },
+        )
+        .detach();
+
+        // Extracting a palette on `BackgroundsTab` updates `ColorsTab` and `GeneralTab` live.
+        cx.subscribe_in(
+            &backgrounds_tab,
+            window,
+            |this, _, event: &BackgroundsTabEvent, window, cx| match event {
+                BackgroundsTabEvent::PaletteExtracted {
+                    colors,
+                    is_light_theme,
+                } => {
+                    this.colors_tab
+                        .update(cx, |tab, cx| tab.set_colors(colors.clone(), window, cx));
+                    this.general_tab
+                        .update(cx, |tab, cx| tab.set_light_mode(*is_light_theme, cx));
+                }
+            },
+        )
+        .detach();
 
         let tab_count = ThemeEditTab::ALL.len();
 
@@ -264,9 +289,9 @@ impl Render for ThemeEditPage {
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .size_full()
+            .min_w_0()
             .bg(theme.background)
             .gap_4()
-            .overflow_x_hidden()
             .on_action(
                 cx.listener(|this, _: &app_menu::ThemeEditNextTab, window, cx| {
                     this.next_tab(window, cx);
@@ -301,9 +326,15 @@ impl Render for ThemeEditPage {
                             this.navigate_back(window, cx);
                         })),
                     )
-                    .child(title)
+                    .child(div().min_w_0().child(title))
                     .child(
-                        tab_strip_container("theme-edit-tabs-strip", &self.tabs_focus, window, cx)
+                        div().min_w_0().child(
+                            tab_strip_container(
+                                "theme-edit-tabs-strip",
+                                &self.tabs_focus,
+                                window,
+                                cx,
+                            )
                             .on_action(cx.listener(
                                 |this, _: &focus::tab_strip::Prev, window, cx| {
                                     this.prev_tab(window, cx);
@@ -342,8 +373,9 @@ impl Render for ThemeEditPage {
                                             .map(|tab| Tab::new().label(tab.as_str())),
                                     ),
                             ),
+                        ),
                     )
-                    .child(div().flex_1())
+                    .child(toolbar::spacer())
                     .child(if applied {
                         // The theme is the one on screen: applying it again
                         // is a refresh, as on the Keybinds and Configuration
@@ -383,10 +415,11 @@ impl Render for ThemeEditPage {
                     .id("tab-content")
                     .track_focus(&self.content_focus)
                     .flex_1()
+                    .min_w_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .pt_4()
-                    .pb_8()
+                    .pb_6()
                     .child(
                         focus::scroll_area(&self.scroll).child(self.render_tab_content(window, cx)),
                     ),

@@ -73,7 +73,30 @@ pub fn with_alpha(hex: &str, alpha_hex: &str) -> String {
     }
 }
 
-// Returns true if the color's perceived luminance (ITU-R BT.709) is below 0.5.
+/// WCAG 2.1 relative luminance in `[0.0, 1.0]` from linearized sRGB channels.
+pub fn relative_luminance(hex: &str) -> Option<f64> {
+    let (r, g, b) = hex_to_rgb(hex)?;
+    let linear = |byte: u8| -> f64 {
+        let c = f64::from(byte) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    Some(0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b))
+}
+
+/// WCAG 2.1 contrast ratio `(L1 + 0.05) / (L2 + 0.05)` in `[1.0, 21.0]`.
+pub fn contrast_ratio(hex_a: &str, hex_b: &str) -> Option<f64> {
+    let la = relative_luminance(hex_a)?;
+    let lb = relative_luminance(hex_b)?;
+    let (lighter, darker) = if la >= lb { (la, lb) } else { (lb, la) };
+    Some((lighter + 0.05) / (darker + 0.05))
+}
+
+// Returns true if the color's WCAG relative luminance is below middle perceptual grey (~0.18),
+// or fallback true on malformed hex.
 pub fn is_dark_color(hex: &str) -> bool {
     let hex = hex.trim_start_matches('#');
     if hex.len() < 6 || !hex.is_ascii() {
@@ -99,13 +122,23 @@ pub fn mix_hex(start: &str, end: &str, amount: f32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::mix_hex;
+    use super::{contrast_ratio, mix_hex, relative_luminance};
 
     #[test]
     fn mix_hex_endpoints_and_midpoint() {
         assert_eq!(mix_hex("#000000", "#ffffff", 0.0), "#000000");
         assert_eq!(mix_hex("#000000", "#ffffff", 1.0), "#ffffff");
         assert_eq!(mix_hex("#000000", "#ffffff", 0.5), "#808080");
+    }
+
+    #[test]
+    fn wcag_contrast_ratios_follow_the_standard() {
+        assert_eq!(relative_luminance("#000000"), Some(0.0));
+        assert!((relative_luminance("#ffffff").unwrap() - 1.0).abs() < 1e-6);
+        assert!((contrast_ratio("#000000", "#ffffff").unwrap() - 21.0).abs() < 1e-6);
+        assert!((contrast_ratio("#ffffff", "#000000").unwrap() - 21.0).abs() < 1e-6);
+        assert!((contrast_ratio("#1a1b26", "#1a1b26").unwrap() - 1.0).abs() < 1e-6);
+        assert!(contrast_ratio("invalid", "#ffffff").is_none());
     }
 }
 

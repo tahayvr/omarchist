@@ -1,18 +1,21 @@
 use crate::error::{Error, Result};
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use chrono::Utc;
 
 use crate::types::themes::EditingTheme;
 
-use super::colors::{read_colors_toml, update_colors_toml};
+use super::colors::{read_colors_toml, render_colors_toml, update_colors_toml};
 use super::paths::get_custom_themes_dir;
 use crate::assets::extract_default_dir;
 use crate::system::fs::write_atomic;
-use crate::system::themes::theme_file_ops::{is_system_theme, omarchist_theme_dir};
+use crate::system::themes::parse_colors::read_source_colors_config;
+use crate::system::themes::theme_file_ops::{
+    INTROS_DIR, LOOPS_DIR, background_kind, is_system_theme, omarchist_theme_dir,
+};
 
 pub fn generate_unique_theme_name() -> String {
     let themes_dir = match get_custom_themes_dir() {
@@ -27,7 +30,7 @@ pub fn generate_unique_theme_name() -> String {
         let name = format!("{}-{}", base_name, counter);
         let theme_path = themes_dir.join(&name);
 
-        if !theme_path.exists() {
+        if !name_is_taken(&themes_dir, &name) && !theme_path.exists() {
             return name;
         }
 
@@ -82,8 +85,14 @@ pub fn unique_theme_name(base: &str) -> String {
 /// A name is taken by a folder in the user's themes dir or by one of
 /// Omarchy's own themes: `omarchy-theme-set` copies the official theme first
 /// and overlays the user's folder of the same name, so the two would merge.
-fn name_is_taken(themes_dir: &Path, name: &str) -> bool {
+pub(crate) fn name_is_taken(themes_dir: &Path, name: &str) -> bool {
     themes_dir.join(name).exists() || is_system_theme(name)
+}
+
+/// Whether `name` (already slugified) collides with a stock or user theme.
+pub fn is_theme_name_taken(name: &str) -> Result<bool> {
+    let themes_dir = get_custom_themes_dir().ok_or(Error::UnknownDirectory("custom themes"))?;
+    Ok(name_is_taken(&themes_dir, name))
 }
 
 pub fn create_theme_from_defaults(theme_name: &str) -> Result<String> {
@@ -99,6 +108,134 @@ pub fn create_theme_from_defaults(theme_name: &str) -> Result<String> {
     update_theme_metadata(&new_theme_dir, theme_name)?;
 
     Ok(theme_name.to_string())
+}
+
+fn find_source_theme_dir(source_dir: &str) -> Result<PathBuf> {
+    if source_dir.is_empty() || source_dir.contains('/') || source_dir == "." || source_dir == ".."
+    {
+        return Err(Error::ThemeNotFound(source_dir.to_string()));
+    }
+    if let Some(user_dir) = get_custom_themes_dir() {
+        let candidate = user_dir.join(source_dir);
+        if candidate.is_dir() {
+            return Ok(candidate);
+        }
+    }
+    let system_candidate = crate::system::omarchy_paths::system_themes_dir().join(source_dir);
+    if system_candidate.is_dir() {
+        return Ok(system_candidate);
+    }
+    Err(Error::ThemeNotFound(source_dir.to_string()))
+}
+
+/// Duplicates any stock (`System`), git (`Community`), or `Omarchist` theme
+/// into a new user-editable Omarchist theme under `~/.config/omarchy/themes/<slug>/`.
+/// Stock and community themes remain untouched and read-only.
+pub fn duplicate_theme(source_dir: &str, new_name: &str) -> Result<String> {
+    if !new_name.chars().any(|c| c.is_ascii_alphanumeric()) {
+        return Err(Error::Invalid(
+            "A theme name needs at least one letter or digit".into(),
+        ));
+    }
+    let new_slug = slugify_theme_name(new_name);
+    let themes_dir = get_custom_themes_dir().ok_or(Error::UnknownDirectory("custom themes"))?;
+    if name_is_taken(&themes_dir, &new_slug) {
+        return Err(Error::ThemeExists(new_slug));
+    }
+
+    let source_path = find_source_theme_dir(source_dir)?;
+    let dest_path = themes_dir.join(&new_slug);
+    duplicate_theme_into(&source_path, &dest_path, &new_slug)?;
+    Ok(new_slug)
+}
+
+fn duplicate_theme_into(source_path: &Path, dest_path: &Path, new_slug: &str) -> Result<()> {
+    let colors = read_source_colors_config(source_path);
+    let is_light_theme = colors.mode == "light";
+    let now = Utc::now().to_rfc3339();
+
+    let editing_theme = EditingTheme {
+        version: "2.0.0".to_string(),
+        name: new_slug.to_string(),
+        created_at: now.clone(),
+        modified_at: now,
+        author: None,
+        colors,
+        is_light_theme,
+    };
+
+    fs::create_dir_all(dest_path.join("backgrounds"))
+        .map_err(|e| Error::io("Failed to create theme directory", e))?;
+
+    let result = (|| -> Result<()> {
+        let src_backgrounds = source_path.join("backgrounds");
+        if src_backgrounds.is_dir() {
+            copy_backgrounds_tree(&src_backgrounds, &dest_path.join("backgrounds"))?;
+        }
+
+        let json_content = serde_json::to_string_pretty(&editing_theme)
+            .map_err(|e| Error::json("Failed to serialize theme data", e))?;
+        write_atomic(
+            &dest_path.join("omarchist.json"),
+            json_content,
+            "omarchist.json",
+        )?;
+        write_atomic(
+            &dest_path.join("colors.toml"),
+            render_colors_toml(&editing_theme.colors),
+            "colors.toml",
+        )?;
+        Ok(())
+    })();
+
+    if let Err(err) = result {
+        let _ = fs::remove_dir_all(dest_path);
+        return Err(err);
+    }
+
+    Ok(())
+}
+
+fn copy_backgrounds_tree(src_bg: &Path, dst_bg: &Path) -> Result<()> {
+    let entries =
+        fs::read_dir(src_bg).map_err(|e| Error::io("Failed to read source backgrounds", e))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') || name == "omarchist.json" {
+            continue;
+        }
+        if path.is_file() && background_kind(&path).is_some() {
+            fs::copy(&path, dst_bg.join(name))
+                .map_err(|e| Error::io("Failed to copy background", e))?;
+        }
+    }
+
+    for subdir in [INTROS_DIR, LOOPS_DIR] {
+        let src_sub = src_bg.join(subdir);
+        if src_sub.is_dir() {
+            let dst_sub = dst_bg.join(subdir);
+            let sub_entries = fs::read_dir(&src_sub)
+                .map_err(|e| Error::io(format!("Failed to read source {subdir}"), e))?;
+            for entry in sub_entries.flatten() {
+                let path = entry.path();
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if name.starts_with('.') || !path.is_file() {
+                    continue;
+                }
+                fs::create_dir_all(&dst_sub)
+                    .map_err(|e| Error::io(format!("Failed to create {subdir}"), e))?;
+                fs::copy(&path, dst_sub.join(name))
+                    .map_err(|e| Error::io(format!("Failed to copy {subdir} clip"), e))?;
+            }
+        }
+    }
+
+    Ok(())
 }
 
 fn update_theme_metadata(theme_dir: &Path, theme_name: &str) -> Result<()> {
@@ -274,7 +411,9 @@ fn remove_legacy_light_mode_file(theme_dir: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::slugify_theme_name;
+    use super::{duplicate_theme_into, slugify_theme_name};
+    use crate::types::themes::EditingTheme;
+    use std::fs;
 
     #[test]
     fn slugify_lowercases_and_collapses_separators() {
@@ -297,5 +436,54 @@ mod tests {
     fn slugify_falls_back_when_nothing_survives() {
         assert_eq!(slugify_theme_name("☕☕"), "custom-theme");
         assert_eq!(slugify_theme_name(""), "custom-theme");
+    }
+
+    #[test]
+    fn duplicate_theme_into_copies_backgrounds_clips_and_theme_toml_while_skipping_git() {
+        let root = std::env::temp_dir().join(format!("omarchist-dup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let src = root.join("community-src");
+        let dst = root.join("my-fork");
+
+        fs::create_dir_all(src.join(".git")).unwrap();
+        fs::write(src.join(".git/HEAD"), "ref: refs/heads/main").unwrap();
+        fs::write(
+            src.join("omarchist.json"),
+            r#"{"name":"old","author":"someone"}"#,
+        )
+        .unwrap();
+        fs::write(
+            src.join("theme.toml"),
+            "[theme]\nmode = 'light'\n[colors]\nbackground = '#fffcf0'\nforeground = '#100f0f'\naccent = '#205ea6'\nred = '#af3029'\n",
+        )
+        .unwrap();
+        fs::create_dir_all(src.join("backgrounds/intros")).unwrap();
+        fs::create_dir_all(src.join("backgrounds/loops")).unwrap();
+        fs::write(src.join("backgrounds/1-dawn.png"), "still").unwrap();
+        fs::write(src.join("backgrounds/rain.mp4"), "video").unwrap();
+        fs::write(src.join("backgrounds/notes.txt"), "skip").unwrap();
+        fs::write(src.join("backgrounds/intros/1-dawn.webm"), "intro").unwrap();
+        fs::write(src.join("backgrounds/loops/1-dawn.mp4"), "loop").unwrap();
+
+        duplicate_theme_into(&src, &dst, "my-fork").unwrap();
+
+        assert!(!dst.join(".git").exists(), ".git must not be copied");
+        assert!(dst.join("colors.toml").is_file());
+        assert!(dst.join("omarchist.json").is_file());
+        assert!(dst.join("backgrounds/1-dawn.png").is_file());
+        assert!(dst.join("backgrounds/rain.mp4").is_file());
+        assert!(!dst.join("backgrounds/notes.txt").exists());
+        assert!(dst.join("backgrounds/intros/1-dawn.webm").is_file());
+        assert!(dst.join("backgrounds/loops/1-dawn.mp4").is_file());
+
+        let manifest: EditingTheme =
+            serde_json::from_str(&fs::read_to_string(dst.join("omarchist.json")).unwrap()).unwrap();
+        assert_eq!(manifest.name, "my-fork");
+        assert_eq!(manifest.author, None, "old omarchist.json is not copied");
+        assert_eq!(manifest.colors.mode, "light");
+        assert_eq!(manifest.colors.background, "#fffcf0");
+        assert_eq!(manifest.colors.accent, "#205ea6");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

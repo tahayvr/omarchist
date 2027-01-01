@@ -1,9 +1,13 @@
 use crate::system::themes::theme_file_ops::{delete_theme, open_theme_folder};
+use crate::system::themes::theme_management::{
+    duplicate_theme, is_theme_name_taken, slugify_theme_name,
+};
 use crate::types::themes::{ThemeEntry, ThemeOrigin};
 use crate::ui::app_events::{AppEvent, emit};
 use crate::ui::app_view::ActivePage;
 use crate::ui::color_utils::hex_to_hsla;
 use crate::ui::dialogs::confirm_dialog::{ConfirmDialog, open_confirm_dialog};
+use crate::ui::focus;
 use crate::ui::notify;
 use crate::ui::palette::Area;
 use crate::ui::text::selectable;
@@ -11,11 +15,179 @@ use crate::ui::theme_apply::apply_theme;
 use gpui::prelude::*;
 use gpui::*;
 use gpui_component::{
-    ActiveTheme, IconName, Sizable, button::*, h_flex, menu::DropdownMenu, menu::PopupMenuItem,
+    ActiveTheme, Icon, IconName, Sizable, WindowExt,
+    button::*,
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    menu::DropdownMenu,
+    menu::PopupMenuItem,
     v_flex,
 };
 use std::path::PathBuf;
 
+pub struct DuplicateThemeDialog {
+    source_dir: String,
+    name_input: Entity<InputState>,
+    body_focus: FocusHandle,
+    _subscription: Subscription,
+}
+
+impl DuplicateThemeDialog {
+    fn new(
+        source_dir: String,
+        source_title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let default_name = format!("{source_title} copy");
+        let name_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Theme name")
+                .default_value(default_name)
+        });
+        let subscription = cx.subscribe_in(
+            &name_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit(window, cx);
+                }
+            },
+        );
+        Self {
+            source_dir,
+            name_input,
+            body_focus: cx.focus_handle(),
+            _subscription: subscription,
+        }
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw_name = self.name_input.read(cx).value().trim().to_string();
+        if !raw_name.chars().any(|c| c.is_ascii_alphanumeric()) {
+            notify::error(
+                window,
+                "Give the theme a name with at least one letter or digit",
+                cx,
+            );
+            return;
+        }
+        let slug = slugify_theme_name(&raw_name);
+        match is_theme_name_taken(&slug) {
+            Ok(true) => {
+                notify::error(window, format!("A theme named '{slug}' already exists"), cx);
+                return;
+            }
+            Err(e) => {
+                notify::error(window, format!("Could not duplicate the theme: {e}"), cx);
+                return;
+            }
+            Ok(false) => {}
+        }
+
+        let source_dir = self.source_dir.clone();
+        window.close_dialog(cx);
+        let handle = window.window_handle();
+        cx.spawn(async move |_this, cx| {
+            let result = cx
+                .background_spawn(async move { duplicate_theme(&source_dir, &raw_name) })
+                .await;
+            handle
+                .update(cx, |_, window, cx| match result {
+                    Ok(new_slug) => {
+                        notify::success(window, format!("Created '{new_slug}'"), cx);
+                        emit(cx, AppEvent::RefreshThemes);
+                        emit(cx, AppEvent::Navigate(ActivePage::ThemeEdit(new_slug)));
+                    }
+                    Err(e) => {
+                        notify::error(window, format!("Could not duplicate the theme: {e}"), cx);
+                    }
+                })
+                .ok();
+        })
+        .detach();
+    }
+}
+
+impl Render for DuplicateThemeDialog {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        focus::dialog_body(
+            "duplicate-theme-dialog",
+            &self.body_focus,
+            move |window, cx| {
+                view.update(cx, |this, cx| this.submit(window, cx));
+            },
+        )
+        .child(
+            v_flex()
+                .gap_4()
+                .child(
+                    v_flex()
+                        .gap_1p5()
+                        .child(div().text_sm().child("New theme name"))
+                        .child(
+                            Input::new(&self.name_input)
+                                .id("duplicate-theme-name")
+                                .small()
+                                .cleanable(true),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("duplicate-theme-cancel")
+                                .outline()
+                                .small()
+                                .label("Cancel")
+                                .cursor_pointer()
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("duplicate-theme-submit")
+                                .primary()
+                                .small()
+                                .label("Duplicate")
+                                .cursor_pointer()
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.submit(window, cx)),
+                                ),
+                        ),
+                ),
+        )
+    }
+}
+
+pub fn open_duplicate_theme_dialog(
+    source_dir: String,
+    source_title: String,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<DuplicateThemeDialog> {
+    let title_heading = format!("Duplicate '{source_title}'");
+    let dialog = cx.new(|cx| DuplicateThemeDialog::new(source_dir, source_title, window, cx));
+    let view = dialog.clone();
+    let input = dialog.read(cx).name_input.clone();
+    window.open_dialog(cx, move |d, window, _| {
+        d.title(title_heading.clone())
+            .w(focus::dialog_width(480., window))
+            .overlay(true)
+            .keyboard(true)
+            .close_button(true)
+            .overlay_closable(true)
+            .child(view.clone())
+    });
+    input.update(cx, |input, cx| input.focus(window, cx));
+    let focus_input = input.clone();
+    window.on_next_frame(move |window, cx| {
+        focus_input.update(cx, |input, cx| input.focus(window, cx));
+    });
+    dialog
+}
+
+#[derive(IntoElement)]
 pub struct ThemeCard {
     theme: ThemeEntry,
     image_height: Pixels,
@@ -31,6 +203,11 @@ impl ThemeCard {
             index,
             is_focused: false,
         }
+    }
+
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.is_focused = focused;
+        self
     }
 
     pub fn set_image_height(&mut self, height: Pixels) {
@@ -69,7 +246,7 @@ impl ThemeCard {
     }
 }
 
-fn confirm_delete_theme(theme: &ThemeEntry, window: &mut Window, cx: &mut App) {
+pub(crate) fn confirm_delete_theme(theme: &ThemeEntry, window: &mut Window, cx: &mut App) {
     let dir = theme.dir.clone();
     let title = theme.title.clone();
     let is_system = matches!(theme.origin, crate::types::themes::ThemeOrigin::System);
@@ -154,24 +331,26 @@ fn color_palette_display(colors: &crate::types::themes::ThemeColors) -> Div {
     row
 }
 
-impl Render for ThemeCard {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl RenderOnce for ThemeCard {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let border_color = if self.is_focused {
+            theme.ring
+        } else {
+            theme.border
+        };
+        let card_bg = if self.is_focused {
+            theme.secondary
+        } else {
+            theme.background
+        };
 
         v_flex()
             .w_full()
             .border_1()
-            .border_color(if self.is_focused {
-                theme.ring
-            } else {
-                theme.border
-            })
+            .border_color(border_color)
             .rounded(theme.radius)
-            .bg(if self.is_focused {
-                theme.secondary
-            } else {
-                theme.background
-            })
+            .bg(card_bg)
             .child(
                 div()
                     .p_3()
@@ -216,6 +395,7 @@ impl Render for ThemeCard {
                         let is_deletable = self.theme.origin.is_deletable();
                         let is_system = matches!(self.theme.origin, ThemeOrigin::System);
                         let theme_dir_clone = self.theme.dir.clone();
+                        let theme_title_clone = self.theme.title.clone();
                         let theme_entry = self.theme.clone();
                         Button::new(("menu", self.index))
                             .icon(IconName::EllipsisVertical)
@@ -225,6 +405,8 @@ impl Render for ThemeCard {
                             .dropdown_menu(move |menu, _, _cx| {
                                 let theme_dir_open = theme_dir_clone.clone();
                                 let theme_dir_edit = theme_dir_clone.clone();
+                                let theme_dir_dup = theme_dir_clone.clone();
+                                let theme_title_dup = theme_title_clone.clone();
                                 let theme_to_delete = theme_entry.clone();
                                 menu.item(PopupMenuItem::new("Open Folder").on_click(
                                     move |_event, _window, _cx| {
@@ -243,13 +425,24 @@ impl Render for ThemeCard {
                                         },
                                     ))
                                 })
-                                .separator()
+                                .item(PopupMenuItem::new("Duplicate…").on_click(
+                                    move |_event, window, cx| {
+                                        open_duplicate_theme_dialog(
+                                            theme_dir_dup.clone(),
+                                            theme_title_dup.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                ))
                                 .when(is_deletable, |this| {
-                                    this.item(PopupMenuItem::new("Delete Theme").on_click(
-                                        move |_event, window, cx| {
-                                            confirm_delete_theme(&theme_to_delete, window, cx);
-                                        },
-                                    ))
+                                    this.separator().item(
+                                        PopupMenuItem::new("Delete Theme").on_click(
+                                            move |_event, window, cx| {
+                                                confirm_delete_theme(&theme_to_delete, window, cx);
+                                            },
+                                        ),
+                                    )
                                 })
                             })
                     }),
@@ -258,7 +451,7 @@ impl Render for ThemeCard {
             .child(
                 // Image 16:9 aspect ratio
                 div()
-                    .w(self.image_height / 9.0 * 16.0)
+                    .w_full()
                     .h(self.image_height)
                     .flex()
                     .items_center()
@@ -292,6 +485,8 @@ impl Render for ThemeCard {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
+                    .gap_2()
                     .items_center()
                     .justify_between()
                     .p_3()
@@ -313,7 +508,22 @@ impl Render for ThemeCard {
                                     );
                                 })
                         } else {
-                            Button::new(("empty", self.index)).label("").hidden()
+                            let theme_dir = self.theme.dir.clone();
+                            let theme_title = self.theme.title.clone();
+                            Button::new(("duplicate", self.index))
+                                .label("Duplicate…")
+                                .small()
+                                .outline()
+                                .icon(Icon::new(Icon::empty()).path("icons/copy.svg"))
+                                .cursor_pointer()
+                                .on_click(move |_event, window, cx| {
+                                    open_duplicate_theme_dialog(
+                                        theme_dir.clone(),
+                                        theme_title.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                })
                         }
                     })
                     .child({

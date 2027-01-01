@@ -1,9 +1,45 @@
 use crate::error::Result;
-
 use crate::types::themes::ColorsConfig;
 
 use crate::system::fs::write_atomic;
 use crate::system::themes::theme_file_ops::omarchist_theme_dir;
+
+/// The eleven app icon roles Omarchy 4.6's `omarchy-theme-icon-palette`
+/// derives when a theme leaves them unset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DerivedIconRoles {
+    pub icon_main: String,
+    pub icon_main_end: String,
+    pub icon_mark: String,
+    pub icon_paper: String,
+    pub icon_body: String,
+    pub icon_edge: String,
+    pub icon_ink: String,
+    pub icon_shadow: String,
+    pub icon_contrast: String,
+    pub icon_red: String,
+    pub icon_orange: String,
+}
+
+impl DerivedIconRoles {
+    pub fn get(&self, key: &str) -> Option<&str> {
+        let value = match key {
+            "icon_main" => &self.icon_main,
+            "icon_main_end" => &self.icon_main_end,
+            "icon_mark" => &self.icon_mark,
+            "icon_paper" => &self.icon_paper,
+            "icon_body" => &self.icon_body,
+            "icon_edge" => &self.icon_edge,
+            "icon_ink" => &self.icon_ink,
+            "icon_shadow" => &self.icon_shadow,
+            "icon_contrast" => &self.icon_contrast,
+            "icon_red" => &self.icon_red,
+            "icon_orange" => &self.icon_orange,
+            _ => return None,
+        };
+        Some(value)
+    }
+}
 
 /// Serializes the palette in the exact shape Omarchy 4.6's bundled themes use
 /// and `omarchy-theme-color` parses: one `key = "value"` per line, no TOML
@@ -14,7 +50,7 @@ use crate::system::themes::theme_file_ops::omarchist_theme_dir;
 pub fn render_colors_toml(colors: &ColorsConfig) -> String {
     let opt = |value: &Option<String>| value.clone();
     let req = |value: &String| Some(value.clone());
-    let groups: [Vec<(&str, Option<String>)>; 7] = [
+    let groups: [Vec<(&str, Option<String>)>; 8] = [
         vec![
             ("accent", req(&colors.accent)),
             ("selection_foreground", req(&colors.selection_foreground)),
@@ -57,6 +93,20 @@ pub fn render_colors_toml(colors: &ColorsConfig) -> String {
             ("bright_cyan", req(&colors.bright_cyan)),
             ("bright_blue", req(&colors.bright_blue)),
             ("bright_magenta", req(&colors.bright_magenta)),
+        ],
+        // Optional Omarchy 4.6 app icon role overrides.
+        vec![
+            ("icon_main", opt(&colors.icon_main)),
+            ("icon_main_end", opt(&colors.icon_main_end)),
+            ("icon_mark", opt(&colors.icon_mark)),
+            ("icon_paper", opt(&colors.icon_paper)),
+            ("icon_body", opt(&colors.icon_body)),
+            ("icon_edge", opt(&colors.icon_edge)),
+            ("icon_ink", opt(&colors.icon_ink)),
+            ("icon_shadow", opt(&colors.icon_shadow)),
+            ("icon_contrast", opt(&colors.icon_contrast)),
+            ("icon_red", opt(&colors.icon_red)),
+            ("icon_orange", opt(&colors.icon_orange)),
         ],
         // Optional Hyprland border overrides, read by `hyprland.lua.tpl`.
         vec![
@@ -125,7 +175,7 @@ pub fn read_colors_toml(content: &str, fallback: &ColorsConfig) -> ColorsConfig 
     };
 
     let mut colors = fallback.clone();
-    if let Some(mode) = get(&["mode"]) {
+    if let Some(mode) = get(&["mode", "theme_type"]) {
         colors.mode = mode;
     }
     for (key, aliases) in REQUIRED_ALIASES {
@@ -244,6 +294,17 @@ const OPTIONAL_ALIASES: &[(&str, &[&str])] = &[
     ("splash_foreground", &["splash_foreground"]),
     ("splash_accent", &["splash_accent"]),
     ("splash_error", &["splash_error"]),
+    ("icon_main", &["icon_main"]),
+    ("icon_main_end", &["icon_main_end"]),
+    ("icon_mark", &["icon_mark"]),
+    ("icon_paper", &["icon_paper"]),
+    ("icon_body", &["icon_body"]),
+    ("icon_edge", &["icon_edge"]),
+    ("icon_ink", &["icon_ink"]),
+    ("icon_shadow", &["icon_shadow"]),
+    ("icon_contrast", &["icon_contrast"]),
+    ("icon_red", &["icon_red"]),
+    ("icon_orange", &["icon_orange"]),
 ];
 
 /// Keys Omarchist owns in `colors.toml`, including the legacy aliases it
@@ -252,22 +313,398 @@ const OPTIONAL_ALIASES: &[(&str, &[&str])] = &[
 fn is_known_key(key: &str) -> bool {
     matches!(
         key,
-        "mode" | "hyprland_active_border" | "hyprland_inactive_border"
+        "mode" | "theme_type" | "hyprland_active_border" | "hyprland_inactive_border"
     ) || REQUIRED_ALIASES
         .iter()
         .chain(OPTIONAL_ALIASES)
         .any(|(_, aliases)| aliases.contains(&key))
 }
 
-/// What Omarchy's resolver gives an optional key the palette leaves unset,
-/// for a palette as Omarchist writes it (every required key present, no
-/// `color0`-`color15`). Mirrors `omarchy-theme-color`'s cascade; a test
-/// compares it with the script.
-pub fn derived(colors: &ColorsConfig, key: &str) -> String {
+/// Derives Omarchy 4.6's eleven app icon roles from `colors`, matching
+/// `/usr/share/omarchy/bin/omarchy-theme-icon-palette` for both light and
+/// dark themes.
+///
+/// Each field in [`DerivedIconRoles`] is the fallback Omarchy uses when
+/// *that specific role* is unset in `colors.toml`, while downstream roles
+/// respect any upstream `icon_*` overrides already present on `colors`
+/// (e.g. `icon_paper` feeds `icon_edge`, `icon_ink`, and `icon_main_end`).
+pub fn derived_icon_roles(colors: &ColorsConfig) -> DerivedIconRoles {
+    use icon_math::*;
+
+    let bg = valid_or(&normalize(&colors.background), "#0f0f19");
+    let fg = valid_or(&normalize(&colors.foreground), "#ededfe");
+    let accent = valid_or(&normalize(&colors.accent), "#33a1ff");
+    let is_light = colors.mode.trim() == "light";
+
+    let lighter_bg = normalize(&effective_base(colors, "lighter_background"));
+    let dark_bg = normalize(&effective_base(colors, "dark_background"));
+    let darker_bg = normalize(&effective_base(colors, "darker_background"));
+    let dark_fg = normalize(&effective_base(colors, "dark_foreground"));
+    let bright_fg = normalize(&colors.bright_foreground);
+    let muted = normalize(&colors.muted);
+    let blue = normalize(&colors.blue);
+
+    let (auto_paper, auto_body, auto_shadow) = if is_light {
+        let paper = bg.clone();
+        let body = distinct(&lighter_bg, &bg, 0.02, &mix_f(&bg, &fg, 0.06));
+        let shadow_base = distinct(&dark_bg, &bg, 0.02, &mix_f(&bg, &fg, 0.1));
+        let shadow = mix_f(&shadow_base, &fg, 0.35);
+        (paper, body, shadow)
+    } else {
+        let paper = distinct(&bright_fg, &bg, 0.3, &fg);
+        let body = bg.clone();
+        let shadow = if !is_hex(&darker_bg) || light(&darker_bg) > light(&bg) + 0.05 {
+            mix_f(&bg, "#000000", 0.5)
+        } else {
+            darker_bg
+        };
+        (paper, body, shadow)
+    };
+
+    let paper = opt_hex(&colors.icon_paper).unwrap_or_else(|| auto_paper.clone());
+    let body = opt_hex(&colors.icon_body).unwrap_or_else(|| auto_body.clone());
+    let shadow = opt_hex(&colors.icon_shadow).unwrap_or_else(|| auto_shadow.clone());
+    let auto_contrast = if is_light { fg.clone() } else { shadow.clone() };
+
+    let auto_edge = if !is_hex(&muted)
+        || dist(&muted, &body) <= 0.08
+        || dist(&muted, &paper) <= 0.15
+        || dist(&muted, &fg) <= 0.05
+    {
+        mix_f(&body, &fg, 0.25)
+    } else {
+        muted
+    };
+
+    let auto_ink = if !is_hex(&dark_fg) || dist(&dark_fg, &paper) <= 0.15 {
+        mix_f(&paper, &body, 0.55)
+    } else {
+        dark_fg
+    };
+
+    let mut auto_main = accent.clone();
+    if (sat(&auto_main) < 0.2 || dist(&auto_main, &paper) <= 0.25) && is_hex(&blue) {
+        auto_main = blue.clone();
+    }
+    let main = opt_hex(&colors.icon_main).unwrap_or_else(|| auto_main.clone());
+    let auto_main_end = mix_f(&main, &paper, 0.3);
+
+    let orange_eff = normalize(&effective_base(colors, "orange"));
+    let chromatic = [
+        ("red", normalize(&colors.red)),
+        ("orange", orange_eff.clone()),
+        ("yellow", normalize(&colors.yellow)),
+        ("green", normalize(&colors.green)),
+        ("cyan", normalize(&colors.cyan)),
+        ("blue", blue),
+        ("magenta", normalize(&colors.magenta)),
+        ("bright_red", normalize(&colors.bright_red)),
+        ("bright_yellow", normalize(&colors.bright_yellow)),
+        ("bright_green", normalize(&colors.bright_green)),
+        ("bright_cyan", normalize(&colors.bright_cyan)),
+        ("bright_blue", normalize(&colors.bright_blue)),
+        ("bright_magenta", normalize(&colors.bright_magenta)),
+    ];
+
+    let lookup = |name: &str| -> &str {
+        chromatic
+            .iter()
+            .find(|(k, _)| *k == name)
+            .map_or("", |(_, v)| v.as_str())
+    };
+
+    // In Omarchist's colors.toml, all chromatic keys are written explicitly
+    // (`raw_red`, etc. exist when non-empty); when empty (blank palette), fall
+    // back to the script's hue heuristic.
+    let has_any_raw_chromatic = [
+        &colors.red,
+        colors.orange.as_deref().unwrap_or(""),
+        &colors.yellow,
+        &colors.green,
+        &colors.cyan,
+        &colors.blue,
+        &colors.magenta,
+        &colors.bright_red,
+        &colors.bright_yellow,
+        &colors.bright_green,
+        &colors.bright_cyan,
+        &colors.bright_blue,
+        &colors.bright_magenta,
+    ]
+    .iter()
+    .any(|v| !v.trim().is_empty());
+
+    let is_bare = if has_any_raw_chromatic {
+        false
+    } else {
+        let red_c = lookup("red");
+        !(is_hex(red_c) && dist(red_c, &fg) > 0.05)
+            && !chromatic
+                .iter()
+                .any(|(_, c)| is_hex(c) && sat(c) >= 0.2 && dist(c, &accent) > 0.05)
+    };
+
+    let pick = |keys: &[&str], lo: f64, hi: f64| -> Option<String> {
+        for key in keys {
+            let c = lookup(key);
+            if is_hex(c) && sat(c) >= 0.12 {
+                let h = hue(c);
+                if h >= lo && h <= hi && gap(c, &main) >= 25.0 {
+                    return Some(c.to_string());
+                }
+            }
+        }
+        None
+    };
+
+    let vivid = || -> Option<String> {
+        let mut best: Option<String> = None;
+        for (_, c) in &chromatic {
+            if is_hex(c) && sat(c) >= 0.35 && gap(c, &main) >= 40.0 {
+                let l = light(c);
+                if (0.3..=0.85).contains(&l) && best.as_ref().is_none_or(|b| sat(c) > sat(b)) {
+                    best = Some(c.clone());
+                }
+            }
+        }
+        best
+    };
+
+    let auto_mark = pick(&["bright_magenta", "magenta"], 245.0, 290.0)
+        .or_else(|| pick(&["yellow", "bright_yellow", "green", "orange"], 30.0, 55.0))
+        .or_else(vivid)
+        .or_else(|| {
+            (is_bare && sat(&main) >= 0.2)
+                .then(|| from_hls(hue(&main) + 40.0, light(&main), sat(&main)))
+        })
+        .unwrap_or_else(|| mix_f(&fg, &auto_edge, 0.5));
+
+    let red_raw = lookup("red");
+    let auto_red = if !is_hex(red_raw) || (is_bare && sat(red_raw) < 0.2) {
+        drawn(355.0, &main)
+    } else {
+        red_raw.to_string()
+    };
+
+    let auto_orange = if !is_hex(&orange_eff) || (is_bare && sat(&orange_eff) < 0.2) {
+        drawn(25.0, &main)
+    } else {
+        orange_eff
+    };
+
+    DerivedIconRoles {
+        icon_main: auto_main,
+        icon_main_end: auto_main_end,
+        icon_mark: auto_mark,
+        icon_paper: auto_paper,
+        icon_body: auto_body,
+        icon_edge: auto_edge,
+        icon_ink: auto_ink,
+        icon_shadow: auto_shadow,
+        icon_contrast: auto_contrast,
+        icon_red: auto_red,
+        icon_orange: auto_orange,
+    }
+}
+
+mod icon_math {
+    pub fn is_hex(color: &str) -> bool {
+        let bytes = color.as_bytes();
+        bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit)
+    }
+
+    pub fn valid_or(color: &str, fallback: &str) -> String {
+        if is_hex(color) {
+            color.to_string()
+        } else {
+            fallback.to_string()
+        }
+    }
+
+    pub fn opt_hex(opt: &Option<String>) -> Option<String> {
+        let norm = normalize(opt.as_deref()?);
+        is_hex(&norm).then_some(norm)
+    }
+
+    pub fn normalize(raw: &str) -> String {
+        let c = raw.trim();
+        let bytes = c.as_bytes();
+        if is_hex(c) {
+            return c.to_string();
+        }
+        if bytes.len() == 9 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit) {
+            return c[..7].to_string();
+        }
+        if bytes.len() == 10
+            && (c.starts_with("0x") || c.starts_with("0X"))
+            && bytes[2..].iter().all(u8::is_ascii_hexdigit)
+        {
+            return format!("#{}", &c[4..10]);
+        }
+        if let Some(open) = c.find('(')
+            && c.ends_with(')')
+        {
+            let head = &c[..open];
+            if head.eq_ignore_ascii_case("rgb") || head.eq_ignore_ascii_case("rgba") {
+                let inner = &c[open + 1..c.len() - 1];
+                if (inner.len() == 6 || inner.len() == 8)
+                    && inner.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    return format!("#{}", &inner[..6]);
+                }
+                let parts: Vec<&str> = inner.split(',').collect();
+                if (parts.len() == 3 || parts.len() == 4)
+                    && parts[..3].iter().all(|p| {
+                        !p.trim().is_empty() && p.trim().bytes().all(|b| b.is_ascii_digit())
+                    })
+                {
+                    let ch = |s: &str| s.trim().parse::<u32>().unwrap_or(0).min(255);
+                    return format!(
+                        "#{:02x}{:02x}{:02x}",
+                        ch(parts[0]),
+                        ch(parts[1]),
+                        ch(parts[2])
+                    );
+                }
+            }
+        }
+        c.to_string()
+    }
+
+    fn channels(color: &str) -> [f64; 3] {
+        if !is_hex(color) {
+            return [0.0; 3];
+        }
+        let hex = &color[1..];
+        let at = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or(0) as f64 / 255.0;
+        [at(0), at(2), at(4)]
+    }
+
+    fn hls(color: &str) -> (f64, f64, f64) {
+        let [r, g, b] = channels(color);
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let l = (max + min) / 2.0;
+        if (max - min).abs() < f64::EPSILON {
+            return (0.0, l, 0.0);
+        }
+        let d = max - min;
+        let s = if l <= 0.5 {
+            d / (max + min)
+        } else {
+            d / (2.0 - max - min)
+        };
+        let mut h = if (max - r).abs() < f64::EPSILON {
+            (g - b) / d
+        } else if (max - g).abs() < f64::EPSILON {
+            2.0 + (b - r) / d
+        } else {
+            4.0 + (r - g) / d
+        };
+        h = (h / 6.0) * 360.0;
+        if h < 0.0 {
+            h += 360.0;
+        }
+        (h, l, s)
+    }
+
+    pub fn hue(c: &str) -> f64 {
+        hls(c).0
+    }
+
+    pub fn light(c: &str) -> f64 {
+        hls(c).1
+    }
+
+    pub fn sat(c: &str) -> f64 {
+        hls(c).2
+    }
+
+    fn hue_to(p: f64, q: f64, mut t: f64) -> f64 {
+        if t < 0.0 {
+            t += 1.0;
+        }
+        if t > 1.0 {
+            t -= 1.0;
+        }
+        if t < 1.0 / 6.0 {
+            return p + (q - p) * 6.0 * t;
+        }
+        if t < 0.5 {
+            return q;
+        }
+        if t < 2.0 / 3.0 {
+            return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+        }
+        p
+    }
+
+    pub fn from_hls(h: f64, l: f64, s: f64) -> String {
+        let mut h = (h % 360.0) / 360.0;
+        if h < 0.0 {
+            h += 1.0;
+        }
+        let (r, g, b) = if s == 0.0 {
+            (l, l, l)
+        } else {
+            let q = if l < 0.5 {
+                l * (1.0 + s)
+            } else {
+                l + s - l * s
+            };
+            let p = 2.0 * l - q;
+            (
+                hue_to(p, q, h + 1.0 / 3.0),
+                hue_to(p, q, h),
+                hue_to(p, q, h - 1.0 / 3.0),
+            )
+        };
+        let byte = |v: f64| (v * 255.0 + 0.5).floor().clamp(0.0, 255.0) as u8;
+        format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b))
+    }
+
+    pub fn gap(a: &str, b: &str) -> f64 {
+        let d = (hue(a) - hue(b)).abs();
+        if d > 180.0 { 360.0 - d } else { d }
+    }
+
+    pub fn dist(a: &str, b: &str) -> f64 {
+        let ca = channels(a);
+        let cb = channels(b);
+        ((ca[0] - cb[0]).powi(2) + (ca[1] - cb[1]).powi(2) + (ca[2] - cb[2]).powi(2)).sqrt()
+    }
+
+    pub fn mix_f(a: &str, b: &str, p: f64) -> String {
+        let ca = channels(a);
+        let cb = channels(b);
+        let ch = |i: usize| {
+            ((ca[i] * (1.0 - p) + cb[i] * p) * 255.0 + 0.5)
+                .floor()
+                .clamp(0.0, 255.0) as u8
+        };
+        format!("#{:02x}{:02x}{:02x}", ch(0), ch(1), ch(2))
+    }
+
+    pub fn distinct(c: &str, from: &str, apart: f64, fallback: &str) -> String {
+        if is_hex(c) && dist(c, from) > apart {
+            c.to_string()
+        } else {
+            fallback.to_string()
+        }
+    }
+
+    pub fn drawn(h: f64, main: &str) -> String {
+        let s = sat(main).max(0.55);
+        let l = light(main).clamp(0.5, 0.65);
+        from_hls(h, l, s)
+    }
+}
+
+fn derived_base(colors: &ColorsConfig, key: &str) -> String {
     match key {
         "selection" => colors.selection_background.clone(),
         "orange" => colors.yellow.clone(),
-        "brown" => mix(&effective(colors, "orange"), "#000000", 50),
+        "brown" => mix(&effective_base(colors, "orange"), "#000000", 50),
         "dark_background" => mix(&colors.background, "#000000", 25),
         "darker_background" => mix(&colors.background, "#000000", 50),
         // `lighter_background` falls back to `color0`, which the resolver
@@ -284,17 +721,38 @@ pub fn derived(colors: &ColorsConfig, key: &str) -> String {
     }
 }
 
+fn effective_base(colors: &ColorsConfig, key: &str) -> String {
+    colors
+        .optional(key)
+        .and_then(|value| value.clone())
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| derived_base(colors, key))
+}
+
+/// What Omarchy's resolvers (`omarchy-theme-color` and
+/// `omarchy-theme-icon-palette`) give an optional key the palette leaves
+/// unset, for a palette as Omarchist writes it.
+pub fn derived(colors: &ColorsConfig, key: &str) -> String {
+    if key.starts_with("icon_")
+        && let Some(role) = derived_icon_roles(colors).get(key)
+    {
+        return role.to_string();
+    }
+    derived_base(colors, key)
+}
+
 /// An optional key's override, or what Omarchy derives for it.
 pub fn effective(colors: &ColorsConfig, key: &str) -> String {
     colors
         .optional(key)
         .and_then(|value| value.clone())
+        .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| derived(colors, key))
 }
 
 /// `omarchy-theme-color`'s `mix_color` for a whole percentage: each channel
 /// rounded half up, a value that is not `#rrggbb` read as black.
-fn mix(start: &str, end: &str, percent: u32) -> String {
+pub(crate) fn mix(start: &str, end: &str, percent: u32) -> String {
     let channels = |hex: &str| -> [u32; 3] {
         let hex = hex.trim_start_matches('#');
         if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -320,8 +778,10 @@ pub fn update_colors_toml(theme_name: &str, colors: &ColorsConfig) -> Result<()>
 
 #[cfg(test)]
 mod tests {
-    use super::{derived, effective, mix, read_colors_toml, render_colors_toml};
-    use crate::types::themes::{ColorsConfig, OPTIONAL_KEYS};
+    use super::{
+        derived, derived_icon_roles, effective, mix, read_colors_toml, render_colors_toml,
+    };
+    use crate::types::themes::{ColorsConfig, ICON_KEYS, OPTIONAL_KEYS};
 
     /// Omarchy 4.6's `tokyo-night/colors.toml`, as shipped.
     const TOKYO_NIGHT: &str = r##"mode = "dark"
@@ -414,6 +874,29 @@ orange = "#ffa500"
     }
 
     #[test]
+    fn icon_overrides_round_trip_and_omit_when_none() {
+        let mut colors = ColorsConfig {
+            icon_main: Some("#7aa2f7".to_string()),
+            icon_paper: Some("#f5f5f5".to_string()),
+            ..ColorsConfig::default()
+        };
+        let toml = render_colors_toml(&colors);
+        assert!(toml.contains("icon_main = \"#7aa2f7\"\n"), "{toml}");
+        assert!(toml.contains("icon_paper = \"#f5f5f5\"\n"), "{toml}");
+        assert!(!toml.contains("icon_mark"), "{toml}");
+
+        let parsed = read_colors_toml(&toml, &ColorsConfig::blank());
+        assert_eq!(parsed.icon_main.as_deref(), Some("#7aa2f7"));
+        assert_eq!(parsed.icon_paper.as_deref(), Some("#f5f5f5"));
+        assert_eq!(parsed.icon_mark, None);
+        assert!(parsed.extra.is_empty());
+
+        colors.icon_main = None;
+        colors.icon_paper = None;
+        assert!(!render_colors_toml(&colors).contains("icon_"));
+    }
+
+    #[test]
     fn an_omarchist_2_theme_loads_and_saves_without_losing_anything() {
         let colors = read_colors_toml(OMARCHIST_2, &ColorsConfig::blank());
         assert_eq!(colors.mode, "light");
@@ -485,6 +968,7 @@ orange = "#ffa500"
         assert!(toml.contains("bright_foreground = \"#F8F8FF\"\n"));
         assert!(!toml.contains("orange"));
         assert!(!toml.contains("splash"));
+        assert!(!toml.contains("icon_"));
         assert!(!toml.contains("\n\n\n"), "{toml}");
         assert!(
             toml.contains("hyprland_active_border = \"rgba(26a269ee) rgba(2ec27eee) 45deg\"\n")
@@ -550,18 +1034,139 @@ orange = "#ffa500"
         )
     }
 
+    fn resolve_icons(content: &str) -> Option<std::collections::HashMap<String, String>> {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        if Command::new("omarchy-theme-color")
+            .arg("--help")
+            .output()
+            .is_err()
+        {
+            return None;
+        }
+        let icon_script = crate::system::omarchy_paths::omarchy_install_dir()
+            .join("bin")
+            .join("omarchy-theme-icon-palette");
+        if !icon_script.is_file() {
+            return None;
+        }
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "omarchist-icon-colors-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("colors.toml");
+        std::fs::write(&file, content).unwrap();
+
+        let all = Command::new("omarchy-theme-color")
+            .arg("--file")
+            .arg(&file)
+            .arg("--all")
+            .output()
+            .ok()?;
+        let raw = Command::new("omarchy-theme-color")
+            .arg("--file")
+            .arg(&file)
+            .arg("--raw")
+            .output()
+            .ok()?;
+        let _ = std::fs::remove_dir_all(&dir);
+        if !all.status.success() || !raw.status.success() {
+            return None;
+        }
+
+        let mut input = String::from_utf8_lossy(&all.stdout).into_owned();
+        for line in String::from_utf8_lossy(&raw.stdout).lines() {
+            if !line.is_empty() {
+                input.push_str("raw_");
+                input.push_str(line);
+                input.push('\n');
+            }
+        }
+
+        let mut child = Command::new(&icon_script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .ok()?;
+        child.stdin.as_mut()?.write_all(input.as_bytes()).ok()?;
+        let out = child.wait_with_output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        Some(
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter_map(|l| l.split_once('\t'))
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        )
+    }
+
     #[test]
     fn derived_values_match_omarchys_resolver() {
         let colors = ColorsConfig::default();
         let Some(resolved) = resolve(&render_colors_toml(&colors)) else {
             return;
         };
-        for key in OPTIONAL_KEYS.iter().filter(|k| !k.starts_with("splash_")) {
+        for key in OPTIONAL_KEYS
+            .iter()
+            .filter(|k| !k.starts_with("splash_") && !k.starts_with("icon_"))
+        {
             assert_eq!(
                 derived(&colors, key).to_lowercase(),
                 resolved[*key].to_lowercase(),
                 "{key}"
             );
+        }
+    }
+
+    #[test]
+    fn derived_icon_roles_match_omarchy_icon_palette_for_dark_and_light() {
+        let dark = read_colors_toml(TOKYO_NIGHT, &ColorsConfig::default());
+        let light = ColorsConfig {
+            mode: "light".to_string(),
+            background: "#fffcf0".to_string(),
+            foreground: "#100f0f".to_string(),
+            bright_foreground: "#100f0f".to_string(),
+            selection_foreground: "#100f0f".to_string(),
+            selection_background: "#e6e2cc".to_string(),
+            muted: "#878580".to_string(),
+            accent: "#205ea6".to_string(),
+            red: "#af3029".to_string(),
+            green: "#66800b".to_string(),
+            yellow: "#ad8301".to_string(),
+            blue: "#205ea6".to_string(),
+            magenta: "#5e409d".to_string(),
+            cyan: "#24837b".to_string(),
+            bright_red: "#d14d41".to_string(),
+            bright_green: "#879a39".to_string(),
+            bright_yellow: "#d0a215".to_string(),
+            bright_blue: "#4385be".to_string(),
+            bright_magenta: "#8b7ec8".to_string(),
+            bright_cyan: "#3aa99f".to_string(),
+            ..ColorsConfig::default()
+        };
+
+        for sample in [&ColorsConfig::default(), &dark, &light] {
+            let roles = derived_icon_roles(sample);
+            for key in ICON_KEYS {
+                assert!(roles.get(key).unwrap().starts_with('#'), "{key}");
+                assert_eq!(derived(sample, key), roles.get(key).unwrap());
+            }
+            if let Some(script_roles) = resolve_icons(&render_colors_toml(sample)) {
+                for key in ICON_KEYS {
+                    assert_eq!(
+                        derived(sample, key).to_lowercase(),
+                        script_roles[key].to_lowercase(),
+                        "mismatch for {key} in mode {}",
+                        sample.mode
+                    );
+                }
+            }
         }
     }
 

@@ -1,8 +1,10 @@
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
+use ::notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use gpui::{App, AppContext};
 use gpui_component::{Theme, ThemeConfig, ThemeMode, ThemeSet};
 use smol::Timer;
@@ -10,10 +12,14 @@ use smol::Timer;
 use crate::system::themes::color_utils::{
     adjust_lightness, darken, is_dark_color, lighten, with_alpha,
 };
+use crate::system::themes::parse_colors::parse_theme_toml_map;
 use crate::system::themes::theme_management::colors::read_colors_toml;
 use crate::types::themes::{ANSI_KEYS, ColorsConfig};
 
-const POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// Coalesces a burst of writes during `omarchy-theme-set` into one reload.
+const DEBOUNCE_DELAY: Duration = Duration::from_millis(50);
+/// Fallback poll interval only if the OS denies creating an inotify handle.
+const FALLBACK_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// `~/.local/state/omarchy/current/theme.name`: the folder name of the
 /// theme Omarchy runs.
@@ -32,9 +38,9 @@ pub fn get_active_omarchy_theme_name() -> Option<String> {
 /// watcher runs (tests, a command without a window).
 static WATCHED_THEME_NAME: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
 
-/// The applied theme's name for drawing: the watcher's copy, read at most a
-/// second ago, so a page that marks the applied theme reads no file per
-/// frame; the file itself when no watcher runs.
+/// The applied theme's name for drawing: the watcher's copy so a page that
+/// marks the applied theme reads no file per frame; the file itself when no
+/// watcher runs.
 pub fn active_theme_name() -> Option<String> {
     let watched = WATCHED_THEME_NAME
         .lock()
@@ -47,14 +53,44 @@ fn set_watched_theme_name(name: &Option<String>) {
     *WATCHED_THEME_NAME.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.clone());
 }
 
-// `~/.local/state/omarchy/current/theme/colors.toml`
-fn get_colors_toml_path() -> Option<PathBuf> {
-    Some(crate::system::omarchy_paths::current_theme_dir()?.join("colors.toml"))
+/// Reads the palette from `theme_dir`: prefers `colors.toml`, and falls back
+/// to `theme.toml` via `parse_colors` when `colors.toml` is absent.
+fn read_theme_colors_in(theme_dir: &Path) -> Option<HashMap<String, String>> {
+    let colors_path = theme_dir.join("colors.toml");
+    if let Ok(content) = std::fs::read_to_string(&colors_path) {
+        let mut map = resolved_colors(&content);
+        if !map.contains_key("mode") && theme_dir.join("light.mode").exists() {
+            map.insert("mode".to_string(), "light".to_string());
+        }
+        return Some(map);
+    }
+
+    let theme_toml_path = theme_dir.join("theme.toml");
+    let (mode, table_colors) = parse_theme_toml_map(&theme_toml_path)?;
+    Some(resolved_colors_from_theme_toml(
+        mode.as_deref(),
+        &table_colors,
+        theme_dir.join("light.mode").exists(),
+    ))
 }
 
-fn parse_colors_toml(path: &PathBuf) -> Option<HashMap<String, String>> {
-    let content = std::fs::read_to_string(path).ok()?;
-    Some(resolved_colors(&content))
+fn resolved_colors_from_theme_toml(
+    mode: Option<&str>,
+    table_colors: &HashMap<String, String>,
+    light_marker: bool,
+) -> HashMap<String, String> {
+    let mut synthetic = String::new();
+    if let Some(m) = mode {
+        synthetic.push_str(&format!("mode = \"{m}\"\n"));
+    } else if light_marker {
+        synthetic.push_str("mode = \"light\"\n");
+    }
+    for (k, v) in table_colors {
+        if k != "mode" {
+            synthetic.push_str(&format!("{k} = \"{v}\"\n"));
+        }
+    }
+    resolved_colors(&synthetic)
 }
 
 /// The palette as Omarchy's own resolver reads it. Quattro's themes name
@@ -105,7 +141,7 @@ fn build_theme_config(colors: &HashMap<String, String>, theme_name: &str) -> The
             .unwrap_or_else(|| "#7e9cd8".to_string())
     });
 
-    // Terminal palette from colors.toml
+    // Terminal palette from colors.toml / theme.toml
     let c1 = colors
         .get("color1")
         .cloned()
@@ -352,7 +388,7 @@ fn build_theme_config(colors: &HashMap<String, String>, theme_name: &str) -> The
     let theme_json = serde_json::Value::Object(theme_map);
 
     serde_json::from_value(theme_json).unwrap_or_else(|e| {
-        log::error!("Failed to build ThemeConfig from colors.toml: {}", e);
+        log::error!("Failed to build ThemeConfig from theme colors: {}", e);
         ThemeConfig::default()
     })
 }
@@ -388,8 +424,8 @@ fn embedded_themes() -> &'static (Option<ThemeConfig>, Option<ThemeConfig>) {
 
 /// Applies the look Settings holds (`theme_mode`): `light` and
 /// `dark` are the app's own themes, with their own palette; `omarchy`
-/// follows the desktop theme, built from its `colors.toml` with its
-/// palette, and falls back to the app's dark theme when that cannot be
+/// follows the desktop theme, built from its `colors.toml` (or `theme.toml`
+/// fallback), and falls back to the app's dark theme when neither can be
 /// read. Every `Theme::change` re-applies the theme's own `font.size`, so
 /// the user's size is put back afterwards.
 pub fn apply_ui_theme(cx: &mut App) {
@@ -409,8 +445,8 @@ pub fn apply_ui_theme(cx: &mut App) {
         _ => {
             let theme_name =
                 get_active_omarchy_theme_name().unwrap_or_else(|| "omarchy".to_string());
-            let omarchy = get_colors_toml_path()
-                .and_then(|path| parse_colors_toml(&path))
+            let omarchy = crate::system::omarchy_paths::current_theme_dir()
+                .and_then(|dir| read_theme_colors_in(&dir))
                 .map(|colors| build_theme_config(&colors, &theme_name));
             match omarchy {
                 Some(config) => {
@@ -454,63 +490,180 @@ fn set_font_size(size: &str, cx: &mut App) {
     Theme::global_mut(cx).font_size = gpui::px(font_size_px(size));
 }
 
-/// The modification time of the user's themes folder: a theme created,
-/// renamed, installed or deleted by anything (the CLI, `omarchy theme
-/// install`, a file manager) changes it.
-fn user_themes_dir_modified() -> Option<std::time::SystemTime> {
-    let dir = crate::system::omarchy_paths::user_themes_dir()?;
-    std::fs::metadata(dir).and_then(|m| m.modified()).ok()
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    ino: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    len: u64,
 }
 
-/// When the running theme's `colors.toml` last changed: editing the
-/// applied theme in the Designer and re-applying it rewrite the file
-/// without changing the theme's name.
-fn current_colors_modified() -> Option<std::time::SystemTime> {
-    let path = get_colors_toml_path()?;
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+fn stamp_of(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        ino: meta.ino(),
+        mtime: meta.mtime(),
+        mtime_nsec: meta.mtime_nsec(),
+        len: meta.len(),
+    })
 }
 
-// Check the omarchy current theme every second: a switch (or a re-apply
-// of the same theme) reloads the app's own look and moves the "Applied"
-// marker; a change to the themes folder refreshes the Themes page.
-// The files are read off the UI thread, and not at all while the window is
-// on a workspace nobody looks at: the first tick after it shows catches up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WatchedState {
+    theme_name: Option<String>,
+    colors_stamp: Option<FileStamp>,
+    icons_revision: Option<FileStamp>,
+    user_themes_stamp: Option<FileStamp>,
+}
+
+fn read_watched_state() -> WatchedState {
+    let theme_dir = crate::system::omarchy_paths::current_theme_dir();
+    let colors_stamp = theme_dir.and_then(|dir| {
+        stamp_of(&dir.join("colors.toml")).or_else(|| stamp_of(&dir.join("theme.toml")))
+    });
+    let icons_revision =
+        crate::system::omarchy_paths::icons_revision_file().and_then(|p| stamp_of(&p));
+    let user_themes_stamp =
+        crate::system::omarchy_paths::user_themes_dir().and_then(|p| stamp_of(&p));
+    WatchedState {
+        theme_name: get_active_omarchy_theme_name(),
+        colors_stamp,
+        icons_revision,
+        user_themes_stamp,
+    }
+}
+
+/// Manages non-recursive inotify watches on `~/.local/state/omarchy/current`,
+/// its staged `theme/` target, and `~/.config/omarchy/themes`, watching the
+/// nearest existing ancestor when a directory has not been created yet.
+struct ThemeDirWatcher {
+    watcher: RecommendedWatcher,
+    targets: Vec<PathBuf>,
+    watched: HashSet<PathBuf>,
+}
+
+impl ThemeDirWatcher {
+    fn new(targets: Vec<PathBuf>, tx: smol::channel::Sender<()>) -> Option<Self> {
+        let watcher =
+            ::notify::recommended_watcher(move |event: ::notify::Result<::notify::Event>| {
+                let Ok(event) = event else { return };
+                if matches!(event.kind, EventKind::Access(_)) {
+                    return;
+                }
+                let _ = tx.try_send(());
+            })
+            .map_err(|e| log::warn!("Could not initialize inotify theme watcher: {e}"))
+            .ok()?;
+
+        let mut this = Self {
+            watcher,
+            targets,
+            watched: HashSet::new(),
+        };
+        this.rearm();
+        Some(this)
+    }
+
+    fn rearm(&mut self) {
+        // Drop watches on directories that disappeared or resolved to a new symlink target.
+        let mut wanted = HashSet::new();
+        for target in &self.targets {
+            if target.is_dir() {
+                if let Ok(canonical) = std::fs::canonicalize(target) {
+                    wanted.insert(canonical);
+                }
+                wanted.insert(target.clone());
+            } else if let Some(ancestor) = target.ancestors().skip(1).find(|a| a.is_dir()) {
+                wanted.insert(ancestor.to_path_buf());
+            }
+        }
+
+        let stale: Vec<PathBuf> = self
+            .watched
+            .iter()
+            .filter(|dir| !wanted.contains(*dir) || !dir.is_dir())
+            .cloned()
+            .collect();
+        for dir in stale {
+            let _ = self.watcher.unwatch(&dir);
+            self.watched.remove(&dir);
+        }
+
+        for dir in wanted {
+            if !self.watched.contains(&dir)
+                && self
+                    .watcher
+                    .watch(&dir, RecursiveMode::NonRecursive)
+                    .is_ok()
+            {
+                self.watched.insert(dir);
+            }
+        }
+    }
+}
+
+/// Watches `~/.local/state/omarchy/current` (and `~/.config/omarchy/themes`)
+/// via `notify::RecommendedWatcher` (`inotify`) with zero idle polling:
+/// - Invalidates the desktop app icon cache when `icons.revision` changes.
+/// - Reloads the app's UI theme when `theme.name` or the active palette changes.
+/// - Emits `RefreshThemes` only when `theme.name` actually changes (or a folder
+///   in `~/.config/omarchy/themes` is created/deleted/renamed).
+/// - Falls back safely if `~/.local/state/omarchy/current` does not exist yet
+///   (watching its nearest existing ancestor and re-arming on creation), or to
+///   a gentle timer if the OS refuses inotify.
 pub fn spawn_ui_theme_watcher(cx: &mut App) {
-    let read = || {
-        (
-            get_active_omarchy_theme_name(),
-            user_themes_dir_modified(),
-            current_colors_modified(),
-        )
-    };
+    let mut targets = Vec::new();
+    if let Some(state_dir) = crate::system::omarchy_paths::omarchy_state_dir() {
+        let current = state_dir.join("current");
+        targets.push(current.join("theme"));
+        targets.push(current);
+    }
+    if let Some(user_themes) = crate::system::omarchy_paths::user_themes_dir() {
+        targets.push(user_themes);
+    }
+
+    let (tx, rx) = smol::channel::bounded::<()>(1);
+    let mut dir_watcher = ThemeDirWatcher::new(targets, tx);
+
     cx.spawn(async move |cx| {
-        let (mut last_theme_name, mut last_dir_modified, mut last_colors_modified) =
-            cx.background_spawn(async move { read() }).await;
-        set_watched_theme_name(&last_theme_name);
+        let mut last = cx.background_spawn(async { read_watched_state() }).await;
+        set_watched_theme_name(&last.theme_name);
 
         loop {
-            Timer::after(POLL_INTERVAL).await;
-            if !cx.update(|cx| crate::ui::visibility::window_shown(cx)) {
-                continue;
+            if let Some(watcher) = dir_watcher.as_mut() {
+                if rx.recv().await.is_err() {
+                    break;
+                }
+                // Coalesce bursty writes during `omarchy-theme-set`.
+                Timer::after(DEBOUNCE_DELAY).await;
+                while rx.try_recv().is_ok() {}
+                watcher.rearm();
+            } else {
+                Timer::after(FALLBACK_POLL_INTERVAL).await;
+                if !cx.update(|cx| crate::ui::visibility::window_shown(cx)) {
+                    continue;
+                }
             }
 
-            let (current_theme_name, dir_modified, colors_modified) =
-                cx.background_spawn(async move { read() }).await;
-            set_watched_theme_name(&current_theme_name);
+            let now = cx.background_spawn(async { read_watched_state() }).await;
+            set_watched_theme_name(&now.theme_name);
 
-            if current_theme_name != last_theme_name || colors_modified != last_colors_modified {
-                last_theme_name = current_theme_name;
-                last_colors_modified = colors_modified;
+            if now.icons_revision != last.icons_revision {
+                crate::system::apps::invalidate_apps_cache();
+            }
+
+            let name_changed = now.theme_name != last.theme_name;
+            let colors_changed = now.colors_stamp != last.colors_stamp;
+            let user_dir_changed = now.user_themes_stamp != last.user_themes_stamp;
+            last = now;
+
+            if name_changed || colors_changed {
                 crate::ui::app_events::emit_async(
                     cx,
                     crate::ui::app_events::AppEvent::ReloadUiTheme,
                 );
-                crate::ui::app_events::emit_async(
-                    cx,
-                    crate::ui::app_events::AppEvent::RefreshThemes,
-                );
-            } else if dir_modified != last_dir_modified {
-                last_dir_modified = dir_modified;
+            }
+            if name_changed || user_dir_changed {
                 crate::ui::app_events::emit_async(
                     cx,
                     crate::ui::app_events::AppEvent::RefreshThemes,
@@ -523,7 +676,9 @@ pub fn spawn_ui_theme_watcher(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_theme_config, resolved_colors};
+    use super::{ThemeDirWatcher, build_theme_config, read_theme_colors_in, resolved_colors};
+    use std::fs;
+    use std::time::Duration;
 
     /// A Quattro theme names its colours; none of the numbered keys appear.
     const MATTE: &str = r##"mode = "dark"
@@ -558,5 +713,66 @@ bright_blue = "#f59e0b"
         assert_eq!(json["colors"]["base.green"], "#FFC107");
         assert_eq!(json["colors"]["base.blue.light"], "#f59e0b");
         assert_eq!(json["colors"]["selection.background"], "#2a2a2a");
+    }
+
+    #[test]
+    fn theme_toml_fallback_builds_ui_theme_when_colors_toml_is_absent() {
+        let dir =
+            std::env::temp_dir().join(format!("omarchist-ui-watcher-toml-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("theme.toml"),
+            "[theme]\nmode = 'light'\n[colors]\nbackground = '#fffcf0'\nforeground = '#100f0f'\naccent = '#205ea6'\nred = '#af3029'\nblue = '#205ea6'\n",
+        )
+        .unwrap();
+
+        let colors = read_theme_colors_in(&dir).expect("theme.toml should resolve");
+        assert_eq!(colors["mode"], "light");
+        assert_eq!(colors["background"], "#fffcf0");
+        assert_eq!(colors["accent"], "#205ea6");
+        let config = build_theme_config(&colors, "flexoki");
+        assert!(!config.mode.is_dark());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn watcher_rearms_when_missing_current_directory_is_created_later() {
+        let root =
+            std::env::temp_dir().join(format!("omarchist-ui-dir-watch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let current = root.join("omarchy").join("current");
+
+        let (tx, rx) = smol::channel::bounded(4);
+        let Some(mut watcher) = ThemeDirWatcher::new(vec![current.clone()], tx) else {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+
+        let wait_event = || {
+            smol::block_on(async {
+                smol::future::or(async { rx.recv().await.is_ok() }, async {
+                    smol::Timer::after(Duration::from_secs(3)).await;
+                    false
+                })
+                .await
+            })
+        };
+
+        fs::create_dir_all(root.join("omarchy")).unwrap();
+        assert!(wait_event());
+        watcher.rearm();
+        while rx.try_recv().is_ok() {}
+
+        fs::create_dir_all(&current).unwrap();
+        assert!(wait_event());
+        watcher.rearm();
+        while rx.try_recv().is_ok() {}
+
+        fs::write(current.join("theme.name"), "tokyo-night\n").unwrap();
+        assert!(wait_event());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

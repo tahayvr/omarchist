@@ -2,9 +2,9 @@ use crate::error::{Error, Result};
 use std::path::Path;
 
 use image::imageops::FilterType;
-use palette::{FromColor, Hsl, Srgb};
+use palette::{FromColor, Hsl, Oklch, Srgb};
 
-use crate::system::themes::color_utils::{darken_color, lighten_color, mix_hex};
+use crate::system::themes::color_utils::{contrast_ratio, hex_to_rgb, mix_hex};
 use crate::types::themes::TerminalPalette;
 
 // How the image's color distribution shapes the ANSI palette: a monochrome
@@ -22,19 +22,10 @@ struct ColorInfo {
     g: u8,
     b: u8,
     hsl: Hsl,
+    oklch: Oklch,
 }
 
 impl ColorInfo {
-    fn from_hsl(hsl: Hsl) -> Self {
-        let srgb: Srgb = Srgb::from_color(hsl);
-        Self {
-            r: (srgb.red.clamp(0.0, 1.0) * 255.0).round() as u8,
-            g: (srgb.green.clamp(0.0, 1.0) * 255.0).round() as u8,
-            b: (srgb.blue.clamp(0.0, 1.0) * 255.0).round() as u8,
-            hsl,
-        }
-    }
-
     fn from_rgb(r: u8, g: u8, b: u8) -> Self {
         let srgb = Srgb::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
         Self {
@@ -42,15 +33,26 @@ impl ColorInfo {
             g,
             b,
             hsl: Hsl::from_color(srgb),
+            oklch: Oklch::from_color(srgb),
         }
     }
 
-    // Hue in [0, 360). `palette` reports hues in (-180, 180], which breaks
+    fn from_oklch(l: f32, c: f32, hue_deg: f32) -> Self {
+        let (r, g, b) = oklch_to_gamut_rgb(l, c, hue_deg);
+        Self::from_rgb(r, g, b)
+    }
+
+    // sRGB/HSL hue in [0, 360). `palette` reports hues in (-180, 180], which breaks
     // bucket arithmetic and hue-distance comparisons if used directly.
     fn hue(&self) -> f32 {
         self.hsl.hue.into_positive_degrees()
     }
 
+    fn oklch_hue(&self) -> f32 {
+        self.oklch.hue.into_positive_degrees()
+    }
+
+    #[cfg(test)]
     fn lightness(&self) -> f32 {
         self.hsl.lightness
     }
@@ -59,21 +61,90 @@ impl ColorInfo {
         self.hsl.saturation
     }
 
-    fn with_lightness(&self, lightness: f32) -> Self {
-        let mut hsl = self.hsl;
-        hsl.lightness = lightness;
-        Self::from_hsl(hsl)
+    fn oklch_l(&self) -> f32 {
+        self.oklch.l
     }
 
-    fn with_max_saturation(&self, max_saturation: f32) -> Self {
-        let mut hsl = self.hsl;
-        hsl.saturation = hsl.saturation.min(max_saturation);
-        Self::from_hsl(hsl)
+    fn oklch_c(&self) -> f32 {
+        self.oklch.chroma
     }
 
     fn hex(&self) -> String {
         format!("#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
     }
+}
+
+/// Converts `(L, C, H)` in Oklch into an in-gamut sRGB byte triple by binary
+/// searching chroma downward whenever `(L, C, H)` exceeds sRGB `[0.0, 1.0]`.
+/// Preserves exact perceptual lightness `L` and hue `H` without channel clipping.
+fn oklch_to_gamut_rgb(l: f32, c: f32, hue_deg: f32) -> (u8, u8, u8) {
+    let l = l.clamp(0.0, 1.0);
+    let c = c.max(0.0);
+    let in_gamut = |cand_c: f32| -> Option<Srgb> {
+        let srgb = Srgb::from_color(Oklch::new(l, cand_c, hue_deg));
+        let eps = 1e-4;
+        (srgb.red >= -eps
+            && srgb.red <= 1.0 + eps
+            && srgb.green >= -eps
+            && srgb.green <= 1.0 + eps
+            && srgb.blue >= -eps
+            && srgb.blue <= 1.0 + eps)
+            .then_some(srgb)
+    };
+
+    let srgb = if let Some(valid) = in_gamut(c) {
+        valid
+    } else {
+        let mut lo = 0.0_f32;
+        let mut hi = c;
+        for _ in 0..18 {
+            let mid = 0.5 * (lo + hi);
+            if in_gamut(mid).is_some() {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Srgb::from_color(Oklch::new(l, lo, hue_deg))
+    };
+
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    (byte(srgb.red), byte(srgb.green), byte(srgb.blue))
+}
+
+/// Adjusts `hex` along perceptual Oklch lightness `L` (preserving Oklch hue
+/// and gamut-mapping chroma) so its WCAG 2.1 contrast ratio against `bg_hex`
+/// is at least `min_ratio`.
+pub fn ensure_contrast(hex: &str, bg_hex: &str, min_ratio: f64, is_light_theme: bool) -> String {
+    if contrast_ratio(hex, bg_hex).is_some_and(|r| r >= min_ratio) {
+        return hex.to_string();
+    }
+    let Some((r, g, b)) = hex_to_rgb(hex) else {
+        return hex.to_string();
+    };
+    let info = ColorInfo::from_rgb(r, g, b);
+    let hue = info.oklch_hue();
+    let chroma = info.oklch_c();
+
+    // Binary search perceptual lightness L toward white (dark theme) or black (light theme).
+    let (mut near, mut far) = if is_light_theme {
+        (info.oklch_l(), 0.08_f32)
+    } else {
+        (info.oklch_l(), 0.97_f32)
+    };
+
+    let mut best = ColorInfo::from_oklch(far, chroma, hue).hex();
+    for _ in 0..20 {
+        let mid = 0.5 * (near + far);
+        let cand = ColorInfo::from_oklch(mid, chroma, hue).hex();
+        if contrast_ratio(&cand, bg_hex).unwrap_or(1.0) >= min_ratio {
+            best = cand;
+            far = mid;
+        } else {
+            near = mid;
+        }
+    }
+    best
 }
 
 // What the theme generator consumes. `black`/`white` in both palettes are
@@ -91,13 +162,31 @@ pub struct ColorPalette {
     pub is_light_theme: bool,
 }
 
-fn synthesize(hue_deg: f32, saturation: f32, lightness: f32) -> ColorInfo {
-    ColorInfo::from_hsl(Hsl::new(hue_deg, saturation, lightness))
+/// Synthesizes a color with sRGB hue `srgb_hue_deg`, target saturation, and
+/// perceptual Oklch lightness `oklch_l`.
+fn synthesize_perceptual(srgb_hue_deg: f32, hsl_sat: f32, oklch_l: f32) -> ColorInfo {
+    // Convert canonical sRGB hue + saturation at mid lightness into Oklch to
+    // obtain its true perceptual Oklab hue angle and chroma scale.
+    let ref_srgb = Srgb::from_color(Hsl::new(srgb_hue_deg, hsl_sat.clamp(0.0, 1.0), 0.5));
+    let ref_oklch = Oklch::from_color(ref_srgb);
+    let target_c = (ref_oklch.chroma * 0.92).clamp(0.05, 0.20);
+    ColorInfo::from_oklch(oklch_l, target_c, ref_oklch.hue.into_positive_degrees())
 }
 
 fn hue_distance(h1: f32, h2: f32) -> f32 {
     let diff = (h1 - h2).abs() % 360.0;
     diff.min(360.0 - diff)
+}
+
+/// Shortest-arc angular interpolation from `from_deg` toward `to_deg` by `t` in `[0, 1]`.
+fn lerp_hue(from_deg: f32, to_deg: f32, t: f32) -> f32 {
+    let mut delta = (to_deg - from_deg) % 360.0;
+    if delta > 180.0 {
+        delta -= 360.0;
+    } else if delta < -180.0 {
+        delta += 360.0;
+    }
+    (from_deg + delta * t).rem_euclid(360.0)
 }
 
 fn hue_bucket(color: &ColorInfo) -> usize {
@@ -108,7 +197,10 @@ fn hue_bucket(color: &ColorInfo) -> usize {
 // falling back to a neutral blue when nothing is chromatic.
 fn dominant_hue(colors: &[ColorInfo]) -> f32 {
     let mut counts = [0u32; 12];
-    for c in colors.iter().filter(|c| c.saturation() > 0.2) {
+    for c in colors
+        .iter()
+        .filter(|c| c.saturation() > 0.2 || c.oklch_c() > 0.04)
+    {
         counts[hue_bucket(c)] += 1;
     }
     let best = counts
@@ -123,8 +215,14 @@ fn dominant_hue(colors: &[ColorInfo]) -> f32 {
 
 fn analyze_image_type(colors: &[ColorInfo]) -> ImageType {
     let total = colors.len().max(1) as f32;
-    let low_sat = colors.iter().filter(|c| c.saturation() < 0.3).count() as f32;
-    let chromatic = colors.iter().filter(|c| c.saturation() > 0.2).count();
+    let low_sat = colors
+        .iter()
+        .filter(|c| c.saturation() < 0.28 && c.oklch_c() < 0.05)
+        .count() as f32;
+    let chromatic = colors
+        .iter()
+        .filter(|c| c.saturation() > 0.2 || c.oklch_c() > 0.045)
+        .count();
 
     if low_sat / total > 0.7 || chromatic < 3 {
         ImageType::Monochrome
@@ -133,7 +231,7 @@ fn analyze_image_type(colors: &[ColorInfo]) -> ImageType {
     }
 }
 
-// Pixel-weighted mean luminance (BT.709) of the RGB buffer. Deciding light
+// Pixel-weighted mean WCAG relative luminance of the RGB buffer. Deciding light
 // vs dark from an unweighted mean of the quantized palette let a bright sky
 // behind a dark subject flip the whole theme.
 fn mean_luminance(rgb: &[u8]) -> f32 {
@@ -141,13 +239,17 @@ fn mean_luminance(rgb: &[u8]) -> f32 {
         return 0.0;
     }
     let (pixels, _) = rgb.as_chunks::<3>();
+    let linear = |byte: u8| -> f64 {
+        let c = f64::from(byte) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
     let sum: f64 = pixels
         .iter()
-        .map(|p| {
-            0.2126 * p[0] as f64 / 255.0
-                + 0.7152 * p[1] as f64 / 255.0
-                + 0.0722 * p[2] as f64 / 255.0
-        })
+        .map(|p| 0.2126 * linear(p[0]) + 0.7152 * linear(p[1]) + 0.0722 * linear(p[2]))
         .sum();
     (sum / pixels.len() as f64) as f32
 }
@@ -186,24 +288,25 @@ pub fn extract_palette(image_path: &Path) -> Result<ColorPalette> {
         ));
     }
 
-    let is_light_theme = mean_luminance(&buffer) > 0.55;
+    // Linearized WCAG relative luminance > 0.36 corresponds to ~0.64 perceptual lightness.
+    let is_light_theme = mean_luminance(&buffer) > 0.36;
     let image_type = analyze_image_type(&colors);
 
-    let mut by_lightness = colors.clone();
-    by_lightness.sort_by(|a, b| a.lightness().total_cmp(&b.lightness()));
+    let mut by_oklch_l = colors.clone();
+    by_oklch_l.sort_by(|a, b| a.oklch_l().total_cmp(&b.oklch_l()));
 
     let (background, foreground) = if is_light_theme {
-        assign_light_base(&by_lightness)
+        assign_light_base(&by_oklch_l)
     } else {
-        assign_dark_base(&by_lightness)
+        assign_dark_base(&by_oklch_l)
     };
-    let accent = pick_or_synthesize_accent(&by_lightness, is_light_theme);
+    let accent = pick_or_synthesize_accent(&by_oklch_l, &background, is_light_theme);
 
-    let normalized: Vec<ColorInfo> = colors
+    let chroma = chromatic_slots(&colors, image_type, &background, is_light_theme);
+    let bright_chroma = chroma
         .iter()
-        .map(|c| normalize_for_readability(c, is_light_theme))
-        .collect();
-    let chroma = chromatic_slots(&normalized, image_type, is_light_theme);
+        .map(|hex| boost_perceptual(hex, &background, is_light_theme))
+        .collect::<Vec<_>>();
 
     // color8 -> `muted`, color15 -> `bright_foreground` in Omarchy's resolver.
     // The ratios match the stock themes (tokyo-night, flexoki-light).
@@ -211,12 +314,12 @@ pub fn extract_palette(image_path: &Path) -> Result<ColorPalette> {
     let bright_foreground = if is_light_theme {
         foreground.clone()
     } else {
-        mix_hex(&foreground, "#ffffff", 0.25)
-    };
-    let boost = if is_light_theme {
-        darken_color
-    } else {
-        lighten_color
+        ensure_contrast(
+            &mix_hex(&foreground, "#ffffff", 0.25),
+            &background,
+            4.5,
+            false,
+        )
     };
 
     let terminal = TerminalPalette {
@@ -231,12 +334,12 @@ pub fn extract_palette(image_path: &Path) -> Result<ColorPalette> {
     };
     let bright = TerminalPalette {
         black: muted,
-        red: boost(&chroma[0], 0.18),
-        yellow: boost(&chroma[1], 0.18),
-        green: boost(&chroma[2], 0.18),
-        cyan: boost(&chroma[3], 0.18),
-        blue: boost(&chroma[4], 0.18),
-        magenta: boost(&chroma[5], 0.18),
+        red: bright_chroma[0].clone(),
+        yellow: bright_chroma[1].clone(),
+        green: bright_chroma[2].clone(),
+        cyan: bright_chroma[3].clone(),
+        blue: bright_chroma[4].clone(),
+        magenta: bright_chroma[5].clone(),
         white: bright_foreground,
     };
 
@@ -250,144 +353,188 @@ pub fn extract_palette(image_path: &Path) -> Result<ColorPalette> {
     })
 }
 
-// Keep chromatic colors in a lightness band that reads against the theme
-// background, and lift muddy saturation. Near-greys pass through untouched.
-fn normalize_for_readability(color: &ColorInfo, is_light_theme: bool) -> ColorInfo {
-    if color.saturation() < 0.12 {
-        return color.clone();
-    }
-    let mut hsl = color.hsl;
-    hsl.lightness = if is_light_theme {
-        hsl.lightness.clamp(0.28, 0.55)
-    } else {
-        hsl.lightness.clamp(0.45, 0.75)
+fn boost_perceptual(hex: &str, background: &str, is_light_theme: bool) -> String {
+    let Some((r, g, b)) = hex_to_rgb(hex) else {
+        return hex.to_string();
     };
-    if hsl.saturation < 0.45 {
-        hsl.saturation = (hsl.saturation + 0.25).min(0.80);
-    }
-    ColorInfo::from_hsl(hsl)
+    let info = ColorInfo::from_rgb(r, g, b);
+    let delta_l = if is_light_theme { -0.07 } else { 0.08 };
+    let target_l = (info.oklch_l() + delta_l).clamp(0.18, 0.94);
+    let target_c = (info.oklch_c() * 1.08).min(0.22);
+    let boosted = ColorInfo::from_oklch(target_l, target_c, info.oklch_hue()).hex();
+    ensure_contrast(&boosted, background, 3.2, is_light_theme)
 }
 
 // Dark theme: background from the darkest image color, foreground from the
-// lightest, both nearly neutral and pinned to a contrast-safe lightness.
-fn assign_dark_base(by_lightness: &[ColorInfo]) -> (String, String) {
-    let (Some(darkest), Some(lightest)) = (by_lightness.first(), by_lightness.last()) else {
+// lightest, both nearly neutral in Oklch and guaranteed >= 4.5:1 WCAG contrast.
+fn assign_dark_base(by_l: &[ColorInfo]) -> (String, String) {
+    let (Some(darkest), Some(lightest)) = (by_l.first(), by_l.last()) else {
         return ("#1e1e2e".to_string(), "#cdd6f4".to_string());
     };
-    let mut bg = darkest.with_max_saturation(0.15);
-    if bg.lightness() > 0.16 {
-        bg = bg.with_lightness(0.12);
-    }
-    let mut fg = lightest.with_max_saturation(0.15);
-    if fg.lightness() < 0.78 {
-        fg = fg.with_lightness(0.82);
-    }
-    (bg.hex(), fg.hex())
+    let bg_l = darkest.oklch_l().min(0.20);
+    let bg_c = darkest.oklch_c().min(0.024);
+    let bg = ColorInfo::from_oklch(bg_l, bg_c, darkest.oklch_hue()).hex();
+
+    let fg_l = lightest.oklch_l().max(0.87);
+    let fg_c = lightest.oklch_c().min(0.025);
+    let raw_fg = ColorInfo::from_oklch(fg_l, fg_c, lightest.oklch_hue()).hex();
+    let fg = ensure_contrast(&raw_fg, &bg, 7.0, false);
+    (bg, fg)
 }
 
-fn assign_light_base(by_lightness: &[ColorInfo]) -> (String, String) {
-    let (Some(darkest), Some(lightest)) = (by_lightness.first(), by_lightness.last()) else {
+fn assign_light_base(by_l: &[ColorInfo]) -> (String, String) {
+    let (Some(darkest), Some(lightest)) = (by_l.first(), by_l.last()) else {
         return ("#eff1f5".to_string(), "#4c4f69".to_string());
     };
-    let mut bg = lightest.with_max_saturation(0.12);
-    if bg.lightness() < 0.92 {
-        bg = bg.with_lightness(0.95);
-    }
-    let mut fg = darkest.with_max_saturation(0.15);
-    if fg.lightness() > 0.35 {
-        fg = fg.with_lightness(0.30);
-    }
-    (bg.hex(), fg.hex())
+    let bg_l = lightest.oklch_l().max(0.965);
+    let bg_c = lightest.oklch_c().min(0.018);
+    let bg = ColorInfo::from_oklch(bg_l, bg_c, lightest.oklch_hue()).hex();
+
+    let fg_l = darkest.oklch_l().min(0.32);
+    let fg_c = darkest.oklch_c().min(0.028);
+    let raw_fg = ColorInfo::from_oklch(fg_l, fg_c, darkest.oklch_hue()).hex();
+    let fg = ensure_contrast(&raw_fg, &bg, 7.0, true);
+    (bg, fg)
 }
 
-fn accent_lightness_range(is_light_theme: bool) -> (f32, f32) {
-    if is_light_theme {
-        (0.30, 0.55)
+fn pick_or_synthesize_accent(
+    colors: &[ColorInfo],
+    background: &str,
+    is_light_theme: bool,
+) -> String {
+    let (lo_l, hi_l) = if is_light_theme {
+        (0.42_f32, 0.58_f32)
     } else {
-        (0.45, 0.75)
-    }
+        (0.68_f32, 0.82_f32)
+    };
+    let target_l = 0.5 * (lo_l + hi_l);
+
+    let candidate = if let Some(c) = colors
+        .iter()
+        .filter(|c| c.oklch_l() > 0.25 && c.oklch_l() < 0.88)
+        .max_by(|a, b| a.oklch_c().total_cmp(&b.oklch_c()))
+        .filter(|c| c.oklch_c() > 0.045)
+    {
+        ColorInfo::from_oklch(
+            c.oklch_l().clamp(lo_l, hi_l),
+            c.oklch_c().clamp(0.08, 0.20),
+            c.oklch_hue(),
+        )
+        .hex()
+    } else if let Some(c) = colors
+        .iter()
+        .max_by(|a, b| a.oklch_c().total_cmp(&b.oklch_c()))
+        .filter(|c| c.oklch_c() > 0.03)
+    {
+        ColorInfo::from_oklch(target_l, c.oklch_c().clamp(0.08, 0.18), c.oklch_hue()).hex()
+    } else {
+        synthesize_perceptual(dominant_hue(colors), 0.58, target_l).hex()
+    };
+
+    ensure_contrast(&candidate, background, 3.2, is_light_theme)
 }
 
-fn pick_or_synthesize_accent(colors: &[ColorInfo], is_light_theme: bool) -> String {
-    let (lo, hi) = accent_lightness_range(is_light_theme);
-    let target = (lo + hi) / 2.0;
-
-    // Most saturated color that already sits in a readable band.
-    if let Some(c) = colors
-        .iter()
-        .filter(|c| c.lightness() > 0.25 && c.lightness() < 0.75)
-        .max_by(|a, b| a.saturation().total_cmp(&b.saturation()))
-        .filter(|c| c.saturation() > 0.20)
-    {
-        return c.with_lightness(c.lightness().clamp(lo, hi)).hex();
-    }
-
-    // Otherwise the most saturated color anywhere, re-pinned to the band.
-    if let Some(c) = colors
-        .iter()
-        .max_by(|a, b| a.saturation().total_cmp(&b.saturation()))
-        .filter(|c| c.saturation() > 0.15)
-    {
-        return synthesize(c.hue(), c.saturation(), target).hex();
-    }
-
-    // Truly monochrome: synthesize from the dominant hue.
-    synthesize(dominant_hue(colors), 0.60, target).hex()
-}
-
-// ANSI order: red, yellow, green, cyan, blue, magenta. The lightness offsets
-// keep yellow/red bright and cyan darker the way hand-made themes do instead
-// of pinning all six to one value.
+// ANSI order: red, yellow, green, cyan, blue, magenta.
+// Canonical sRGB hue angles and perceptual Oklch lightness offsets so yellow
+// and cyan stay distinct without washing out on light themes or sinking on dark.
 const ANSI_SLOTS: [(f32, f32); 6] = [
-    (0.0, 0.04),
-    (60.0, 0.06),
-    (120.0, 0.00),
-    (180.0, -0.05),
-    (240.0, 0.04),
-    (300.0, 0.04),
+    (0.0, 0.00),    // Red
+    (60.0, 0.06),   // Yellow
+    (120.0, 0.01),  // Green
+    (180.0, -0.03), // Cyan
+    (240.0, 0.00),  // Blue
+    (300.0, 0.02),  // Magenta
 ];
 
-// Beyond this hue distance an image color no longer reads as that ANSI
-// color, so the slot is synthesized at its canonical hue instead of reusing
-// the same image color for several slots.
-const MAX_SLOT_HUE_DISTANCE: f32 = 40.0;
+const MAX_SLOT_HUE_DISTANCE: f32 = 34.0;
 
 fn chromatic_slots(
     colors: &[ColorInfo],
     image_type: ImageType,
+    background: &str,
     is_light_theme: bool,
 ) -> [String; 6] {
-    let base_lightness = if is_light_theme { 0.42 } else { 0.58 };
+    let base_l = if is_light_theme { 0.48_f32 } else { 0.74_f32 };
 
-    let mut chromatic: Vec<&ColorInfo> = colors.iter().filter(|c| c.saturation() > 0.15).collect();
+    let mut raw_chromatic: Vec<&ColorInfo> = colors
+        .iter()
+        .filter(|c| c.saturation() > 0.18 && c.oklch_c() > 0.04)
+        .collect();
     if image_type == ImageType::Monochrome {
-        chromatic.clear();
+        raw_chromatic.clear();
+    }
+
+    // Deduplicate nearby image hues into distinct clusters (within 16°) keeping
+    // the most vivid representative, so one orange blob cannot populate two
+    // identical clusters that both claim Red and Yellow.
+    raw_chromatic.sort_by(|a, b| b.oklch_c().total_cmp(&a.oklch_c()));
+    let mut clusters: Vec<&ColorInfo> = Vec::new();
+    for candidate in raw_chromatic {
+        if !clusters
+            .iter()
+            .any(|existing| hue_distance(existing.hue(), candidate.hue()) < 16.0)
+        {
+            clusters.push(candidate);
+        }
     }
 
     // Saturation for synthesized slots follows the image so fills blend in;
     // a monochrome image gets a moderate, non-neon default.
-    let fill_saturation = if chromatic.is_empty() {
+    let fill_saturation = if clusters.is_empty() {
         0.55
     } else {
-        let mut sats: Vec<f32> = chromatic.iter().map(|c| c.saturation()).collect();
+        let mut sats: Vec<f32> = clusters.iter().map(|c| c.saturation()).collect();
         sats.sort_by(|a, b| a.total_cmp(b));
-        sats[sats.len() / 2].clamp(0.45, 0.75)
+        sats[sats.len() / 2].clamp(0.45, 0.72)
     };
 
-    ANSI_SLOTS.map(|(target_hue, offset)| {
-        let lightness = base_lightness + offset;
-        let nearest = chromatic
-            .iter()
-            .min_by(|a, b| {
-                hue_distance(a.hue(), target_hue).total_cmp(&hue_distance(b.hue(), target_hue))
-            })
-            .filter(|c| hue_distance(c.hue(), target_hue) <= MAX_SLOT_HUE_DISTANCE);
+    // Assign each cluster to at most one ANSI slot (the closest canonical slot
+    // within MAX_SLOT_HUE_DISTANCE) so adjacent slots never collapse onto the
+    // same image hue (e.g. a single 30° orange cluster cannot turn both Red 0°
+    // and Yellow 60° into identical orange).
+    let mut assigned: [Option<&ColorInfo>; 6] = [None; 6];
+    let mut used_cluster = vec![false; clusters.len()];
 
-        match nearest {
-            Some(c) => synthesize(c.hue(), c.saturation().clamp(0.35, 0.80), lightness).hex(),
-            None => synthesize(target_hue, fill_saturation, lightness).hex(),
+    // Build all valid (distance, slot_ix, cluster_ix) pairs sorted by distance.
+    let mut pairs: Vec<(f32, usize, usize)> = Vec::new();
+    for (slot_ix, &(target_hue, _)) in ANSI_SLOTS.iter().enumerate() {
+        for (cluster_ix, cluster) in clusters.iter().enumerate() {
+            let dist = hue_distance(cluster.hue(), target_hue);
+            if dist <= MAX_SLOT_HUE_DISTANCE {
+                pairs.push((dist, slot_ix, cluster_ix));
+            }
         }
-    })
+    }
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, slot_ix, cluster_ix) in pairs {
+        if assigned[slot_ix].is_none() && !used_cluster[cluster_ix] {
+            assigned[slot_ix] = Some(clusters[cluster_ix]);
+            used_cluster[cluster_ix] = true;
+        }
+    }
+
+    let mut out: [String; 6] = std::array::from_fn(|_| String::new());
+    for (slot_ix, &(target_hue, l_offset)) in ANSI_SLOTS.iter().enumerate() {
+        let slot_l = (base_l
+            + if is_light_theme {
+                -l_offset * 0.5
+            } else {
+                l_offset
+            })
+        .clamp(0.32, 0.88);
+        let raw_hex = match assigned[slot_ix] {
+            Some(c) => {
+                // Pull off-center cluster hues toward the slot's canonical ANSI
+                // hue angle so Red still reads as red and Yellow as yellow.
+                let pulled_srgb_hue = lerp_hue(c.hue(), target_hue, 0.40);
+                let sat = c.saturation().clamp(0.42, 0.78);
+                synthesize_perceptual(pulled_srgb_hue, sat, slot_l).hex()
+            }
+            None => synthesize_perceptual(target_hue, fill_saturation, slot_l).hex(),
+        };
+        out[slot_ix] = ensure_contrast(&raw_hex, background, 3.2, is_light_theme);
+    }
+    out
 }
 
 pub fn copy_image_to_backgrounds(source_path: &Path, theme_name: &str) -> Result<String> {
@@ -402,7 +549,7 @@ pub fn copy_image_to_backgrounds(source_path: &Path, theme_name: &str) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system::themes::color_utils::hex_to_rgb;
+    use crate::system::themes::color_utils::{contrast_ratio, hex_to_rgb};
 
     fn lightness_of(hex: &str) -> f32 {
         let (r, g, b) = hex_to_rgb(hex).unwrap();
@@ -412,6 +559,11 @@ mod tests {
     fn saturation_of(hex: &str) -> f32 {
         let (r, g, b) = hex_to_rgb(hex).unwrap();
         ColorInfo::from_rgb(r, g, b).saturation()
+    }
+
+    fn hue_of(hex: &str) -> f32 {
+        let (r, g, b) = hex_to_rgb(hex).unwrap();
+        ColorInfo::from_rgb(r, g, b).hue()
     }
 
     fn write_test_image(name: &str, paint: impl Fn(u32, u32) -> [u8; 3]) -> std::path::PathBuf {
@@ -447,10 +599,16 @@ mod tests {
         let t = &p.terminal;
         let slots = [&t.red, &t.yellow, &t.green, &t.cyan, &t.blue, &t.magenta];
         for (i, a) in slots.iter().enumerate() {
+            assert!(
+                contrast_ratio(a, &p.background).unwrap() >= 3.2,
+                "slot {i} ({a}) must have >= 3.2:1 contrast on {}",
+                p.background
+            );
             for b in &slots[i + 1..] {
                 assert_ne!(a, b, "ANSI slots must not share one image color");
             }
         }
+        assert!(contrast_ratio(&p.foreground, &p.background).unwrap() >= 4.5);
         assert!(
             lightness_of(&p.background) <= 0.16,
             "dark bg must stay dark"
@@ -468,12 +626,49 @@ mod tests {
     }
 
     #[test]
-    fn light_image_with_dark_subject_stays_light() {
-        // Mostly bright cream with a dark stripe: pixel-weighted luminance
-        // must win over the palette's unweighted mean.
-        let path = write_test_image("light.png", |_, y| {
+    fn single_orange_hue_never_collapses_red_and_yellow_into_same_orange() {
+        // Pure 30° orange accents on a dark charcoal ground, plus deep blue to make >=3 chromatic colors.
+        let path = write_test_image("orange-30.png", |x, y| match (x / 12 + y / 12) % 4 {
+            0 => [255, 128, 0],  // exact 30° orange
+            1 => [220, 112, 10], // ~29° orange
+            2 => [20, 40, 180],  // deep blue (tests perceptual contrast lift on dark bg!)
+            _ => [14, 14, 20],
+        });
+        let p = extract_palette(&path).unwrap();
+        assert!(!p.is_light_theme);
+        let red_hue = hue_of(&p.terminal.red);
+        let yellow_hue = hue_of(&p.terminal.yellow);
+        assert!(
+            hue_distance(red_hue, yellow_hue) >= 30.0,
+            "Red ({}, hue {red_hue}) and Yellow ({}, hue {yellow_hue}) collapsed!",
+            p.terminal.red,
+            p.terminal.yellow
+        );
+        // Deep blue on dark background must be perceptually lifted to >= 3.2:1 WCAG contrast!
+        assert!(
+            contrast_ratio(&p.terminal.blue, &p.background).unwrap() >= 3.2,
+            "blue {} on {} lacked WCAG contrast",
+            p.terminal.blue,
+            p.background
+        );
+        assert!(
+            contrast_ratio(&p.terminal.magenta, &p.background).unwrap() >= 3.2,
+            "magenta {} on {} lacked WCAG contrast",
+            p.terminal.magenta,
+            p.background
+        );
+    }
+
+    #[test]
+    fn light_image_with_dark_subject_stays_light_and_keeps_yellow_cyan_readable() {
+        // Mostly bright cream with a bright yellow/cyan accent and dark stripe.
+        let path = write_test_image("light.png", |x, y| {
             if y % 8 == 0 {
                 [20, 20, 30]
+            } else if x % 9 == 0 {
+                [255, 250, 40] // glaring yellow that naive HSL leaves unreadable on white
+            } else if x % 11 == 0 {
+                [40, 250, 250] // glaring cyan
             } else {
                 [250, 246, 236]
             }
@@ -482,6 +677,19 @@ mod tests {
         assert!(p.is_light_theme);
         assert!(lightness_of(&p.background) >= 0.92);
         assert!(lightness_of(&p.foreground) <= 0.35);
+        assert!(contrast_ratio(&p.foreground, &p.background).unwrap() >= 4.5);
+        for (name, c) in [
+            ("yellow", &p.terminal.yellow),
+            ("cyan", &p.terminal.cyan),
+            ("accent", &p.accent),
+        ] {
+            let ratio = contrast_ratio(c, &p.background).unwrap();
+            assert!(
+                ratio >= 3.2,
+                "{name} ({c}) on light bg ({}) had low contrast {ratio:.2}:1",
+                p.background
+            );
+        }
         assert_eq!(p.bright.white, p.foreground);
     }
 
@@ -495,7 +703,7 @@ mod tests {
         for hex in [&p.terminal.red, &p.terminal.green, &p.terminal.blue] {
             let s = saturation_of(hex);
             assert!(
-                (0.4..=0.7).contains(&s),
+                (0.35..=0.78).contains(&s),
                 "synthesized saturation {s} should not be neon"
             );
         }

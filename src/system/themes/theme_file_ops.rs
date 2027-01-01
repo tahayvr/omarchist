@@ -1,4 +1,5 @@
 use crate::error::{Error, Result};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -259,6 +260,160 @@ pub fn add_background_image(
     Ok(dest_path)
 }
 
+/// Strips a leading numeric sort prefix (`01-`, `2_`, `003-`) from a filename
+/// while keeping the extension and never leaving an empty stem.
+fn strip_order_prefix(filename: &str) -> &str {
+    let bytes = filename.as_bytes();
+    let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    if digits > 0
+        && let Some(&sep) = bytes.get(digits)
+        && matches!(sep, b'-' | b'_')
+    {
+        let rest = &filename[digits + 1..];
+        if !file_stem(rest).is_empty() {
+            return rest;
+        }
+    }
+    filename
+}
+
+/// Reorders `filename` to position `new_index` among the theme's backgrounds by
+/// numbering every background `01-…`, `02-…` (so `omarchy-theme-set`'s
+/// lexicographical cycle follows the chosen order) while keeping matching
+/// `intros/<stem>.*` and `loops/<stem>.mp4` files in sync.
+pub fn reorder_background(
+    theme_name: &str,
+    filename: &str,
+    new_index: usize,
+) -> Result<Vec<Background>> {
+    let backgrounds_dir = omarchist_theme_dir(theme_name)?.join("backgrounds");
+    reorder_background_in(&backgrounds_dir, filename, new_index)
+}
+
+fn reorder_background_in(
+    backgrounds_dir: &Path,
+    filename: &str,
+    new_index: usize,
+) -> Result<Vec<Background>> {
+    let filename = plain_filename(filename)?;
+    let mut items = list_backgrounds_in(backgrounds_dir)?;
+    if items.is_empty() {
+        return Err(Error::Invalid(format!(
+            "Background image not found: {filename}"
+        )));
+    }
+    let Some(current_index) = items.iter().position(|b| b.filename == filename) else {
+        return Err(Error::Invalid(format!(
+            "Background image not found: {filename}"
+        )));
+    };
+    let target_index = new_index.min(items.len() - 1);
+    if current_index == target_index {
+        return Ok(items);
+    }
+
+    let moved = items.remove(current_index);
+    items.insert(target_index, moved);
+
+    let width = items.len().to_string().len().max(2);
+    let mut used_names = HashSet::new();
+    let mut target_filenames = Vec::with_capacity(items.len());
+
+    for (ix, item) in items.iter().enumerate() {
+        let clean = strip_order_prefix(&item.filename);
+        let prefix = format!("{:0width$}-", ix + 1, width = width);
+        let mut candidate = format!("{prefix}{clean}");
+        if !used_names.insert(candidate.clone()) {
+            let stem = file_stem(clean);
+            let ext = Path::new(clean)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("");
+            let mut n = 2usize;
+            loop {
+                candidate = if ext.is_empty() {
+                    format!("{prefix}{stem}-{n}")
+                } else {
+                    format!("{prefix}{stem}-{n}.{ext}")
+                };
+                if used_names.insert(candidate.clone()) {
+                    break;
+                }
+                n += 1;
+            }
+        }
+        target_filenames.push(candidate);
+    }
+
+    // Two-phase rename via hidden staging names in the same directory so
+    // swapping `01-a.png` and `02-a.png` (and their intros/loops) never collides.
+    struct StagedMove {
+        staged_bg: PathBuf,
+        final_bg: PathBuf,
+        staged_intro: Option<(PathBuf, PathBuf)>,
+        staged_loop: Option<(PathBuf, PathBuf)>,
+    }
+
+    let pid = std::process::id();
+    let mut staged_moves = Vec::new();
+
+    for (ix, (item, final_name)) in items.iter().zip(&target_filenames).enumerate() {
+        if item.filename == *final_name {
+            continue;
+        }
+        let staged_bg = backgrounds_dir.join(format!(".omarchist-reorder-{pid}-{ix}-bg"));
+        fs::rename(&item.path, &staged_bg)
+            .map_err(|e| Error::io("Failed to stage background reorder", e))?;
+
+        let final_stem = file_stem(final_name);
+
+        let staged_intro = if let Some(intro_path) = &item.intro {
+            let ext = lowercase_extension(intro_path).unwrap_or_else(|| "mp4".to_string());
+            let intros_dir = backgrounds_dir.join(INTROS_DIR);
+            let staged = intros_dir.join(format!(".omarchist-reorder-{pid}-{ix}.{ext}"));
+            let dest = intros_dir.join(format!("{final_stem}.{ext}"));
+            fs::rename(intro_path, &staged)
+                .map_err(|e| Error::io("Failed to stage intro reorder", e))?;
+            Some((staged, dest))
+        } else {
+            None
+        };
+
+        let staged_loop = if let Some(loop_clip) = &item.loop_clip {
+            let loops_dir = backgrounds_dir.join(LOOPS_DIR);
+            let staged = loops_dir.join(format!(".omarchist-reorder-{pid}-{ix}.{LOOP_EXTENSION}"));
+            let dest = loops_dir.join(format!("{final_stem}.{LOOP_EXTENSION}"));
+            fs::rename(loop_clip, &staged)
+                .map_err(|e| Error::io("Failed to stage loop reorder", e))?;
+            Some((staged, dest))
+        } else {
+            None
+        };
+
+        staged_moves.push(StagedMove {
+            staged_bg,
+            final_bg: backgrounds_dir.join(final_name),
+            staged_intro,
+            staged_loop,
+        });
+    }
+
+    for mv in staged_moves {
+        fs::rename(&mv.staged_bg, &mv.final_bg)
+            .map_err(|e| Error::io("Failed to finalize background reorder", e))?;
+        if let Some((staged, dest)) = mv.staged_intro {
+            fs::rename(&staged, &dest)
+                .map_err(|e| Error::io("Failed to finalize intro reorder", e))?;
+        }
+        if let Some((staged, dest)) = mv.staged_loop {
+            fs::rename(&staged, &dest)
+                .map_err(|e| Error::io("Failed to finalize loop reorder", e))?;
+        }
+    }
+
+    list_backgrounds_in(backgrounds_dir)
+}
+
 /// Removes a background, and a still's intro and loop with it.
 pub fn remove_background_image(theme_name: &str, is_system: bool, filename: &str) -> Result<()> {
     omarchist_theme_dir(theme_name)?;
@@ -461,7 +616,7 @@ pub fn is_custom_theme(theme_name: &str) -> bool {
 mod tests {
     use super::{
         BackgroundKind, Clip, intro_for, list_backgrounds_in, loop_for, remove_background_in,
-        set_clip_in,
+        reorder_background_in, set_clip_in,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -571,5 +726,50 @@ mod tests {
         assert!(remove_background_in(&dir, "../dusk.png").is_err());
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&source);
+    }
+
+    #[test]
+    fn reordering_renumbers_backgrounds_and_keeps_intros_and_loops_in_sync() {
+        let dir = scratch("reorder");
+        fs::create_dir_all(dir.join("intros")).unwrap();
+        fs::create_dir_all(dir.join("loops")).unwrap();
+        fs::write(dir.join("1-totoro.webp"), "totoro").unwrap();
+        fs::write(dir.join("2-waves.webp"), "waves").unwrap();
+        fs::write(dir.join("dusk.png"), "dusk").unwrap();
+        fs::write(dir.join("intros/1-totoro.webm"), "totoro-intro").unwrap();
+        fs::write(dir.join("loops/1-totoro.mp4"), "totoro-loop").unwrap();
+        fs::write(dir.join("intros/dusk.mp4"), "dusk-intro").unwrap();
+
+        let reordered = reorder_background_in(&dir, "dusk.png", 0).unwrap();
+        let names: Vec<_> = reordered.iter().map(|b| b.filename.as_str()).collect();
+        assert_eq!(names, ["01-dusk.png", "02-totoro.webp", "03-waves.webp"]);
+        assert_eq!(fs::read_to_string(dir.join("01-dusk.png")).unwrap(), "dusk");
+        assert_eq!(
+            reordered[0].intro,
+            Some(dir.join("intros/01-dusk.mp4")),
+            "moved still keeps its intro under the new numbered stem"
+        );
+        assert_eq!(
+            reordered[1].intro,
+            Some(dir.join("intros/02-totoro.webm")),
+            "shifted still keeps its intro under the new numbered stem"
+        );
+        assert_eq!(
+            reordered[1].loop_clip,
+            Some(dir.join("loops/02-totoro.mp4")),
+            "shifted still keeps its loop under the new numbered stem"
+        );
+
+        // Moving later works cleanly even when stems share the same base name.
+        fs::write(dir.join("04-waves.webp"), "waves-second").unwrap();
+        let again = reorder_background_in(&dir, "03-waves.webp", 3).unwrap();
+        assert_eq!(again.len(), 4);
+        assert_eq!(
+            fs::read_to_string(&again[3].path).unwrap(),
+            "waves",
+            "two files with the same stripped stem never overwrite each other"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,15 +1,24 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use crate::system::themes::color_extractor::extract_palette;
 use crate::system::themes::theme_file_ops::{
     Background, BackgroundKind, Clip, LOOP_EXTENSION, VIDEO_EXTENSIONS, add_background_image,
-    list_backgrounds, remove_background_image, remove_clip, set_clip,
+    list_backgrounds, remove_background_image, remove_clip, reorder_background, set_clip,
 };
+use crate::system::themes::theme_generator::colors_from_palette;
+use crate::system::themes::theme_management::update_theme;
+use crate::system::themes::thumbnails;
+use crate::types::themes::ColorsConfig;
 use crate::ui::app_events::{AppEvent, emit};
 use crate::ui::dialogs::confirm_dialog::{ConfirmDialog, open_confirm_dialog};
 use crate::ui::heading;
+use crate::ui::notify;
 use crate::ui::theme_edit_page::shared::{IMAGE_EXTENSIONS, focus_section, tab_container};
 use anyhow;
 use gpui::*;
 use gpui_component::{
-    ActiveTheme, Icon, Selectable, Sizable,
+    ActiveTheme, Disableable, Icon, Selectable, Sizable,
     attachment::{
         Attachment, AttachmentActions, AttachmentContent, AttachmentDescription, AttachmentMedia,
         AttachmentTitle,
@@ -20,6 +29,15 @@ use gpui_component::{
     v_flex,
 };
 
+pub enum BackgroundsTabEvent {
+    PaletteExtracted {
+        colors: ColorsConfig,
+        is_light_theme: bool,
+    },
+}
+
+impl EventEmitter<BackgroundsTabEvent> for BackgroundsTab {}
+
 /// Both cases of every video extension: the portal's filters are
 /// case-sensitive globs.
 fn video_filter() -> Vec<String> {
@@ -29,10 +47,41 @@ fn video_filter() -> Vec<String> {
         .collect()
 }
 
+/// Resolves background list + cached 640px thumbnails off the UI thread so
+/// GPUI never decodes multi-megabyte 4K/8K RGBA wallpapers directly.
+fn load_backgrounds_with_thumbnails(
+    theme_name: &str,
+    is_system: bool,
+) -> crate::error::Result<(Vec<Background>, HashMap<PathBuf, PathBuf>)> {
+    let backgrounds = list_backgrounds(theme_name, is_system)?;
+    let previews = build_preview_map(&backgrounds);
+    Ok((backgrounds, previews))
+}
+
+fn build_preview_map(backgrounds: &[Background]) -> HashMap<PathBuf, PathBuf> {
+    let Some(base_dir) = thumbnails::thumbs_dir() else {
+        return HashMap::new();
+    };
+    // Kept in a dedicated subfolder so `ThemesPage`'s top-level thumbnail prune
+    // never removes non-primary wallpaper thumbnails while the studio is open.
+    let studio_dir = base_dir.join("backgrounds");
+    let mut map = HashMap::with_capacity(backgrounds.len());
+    for bg in backgrounds {
+        if bg.kind != BackgroundKind::Video {
+            let thumb = thumbnails::thumbnail(&bg.path, &studio_dir);
+            map.insert(bg.path.clone(), thumb);
+        }
+    }
+    map
+}
+
 pub struct BackgroundsTab {
     theme_name: String,
     is_system_theme: bool,
     backgrounds: Vec<Background>,
+    /// Source wallpaper path -> downscaled cached thumbnail path.
+    previews: HashMap<PathBuf, PathBuf>,
+    load_generation: u64,
     is_loading: bool,
     scroll: ScrollHandle,
 }
@@ -49,6 +98,8 @@ impl BackgroundsTab {
             theme_name: theme_name.clone(),
             is_system_theme,
             backgrounds: Vec::new(),
+            previews: HashMap::new(),
+            load_generation: 0,
             is_loading: true,
             scroll: scroll.clone(),
         };
@@ -59,18 +110,39 @@ impl BackgroundsTab {
     }
 
     fn load_images(&mut self, cx: &mut Context<Self>) {
+        self.load_generation = self.load_generation.wrapping_add(1);
+        let generation = self.load_generation;
         self.is_loading = true;
-
-        match list_backgrounds(&self.theme_name, self.is_system_theme) {
-            Ok(backgrounds) => self.backgrounds = backgrounds,
-            Err(e) => emit(
-                cx,
-                AppEvent::Error(format!("Could not load the backgrounds: {e}")),
-            ),
-        }
-
-        self.is_loading = false;
         cx.notify();
+
+        let theme_name = self.theme_name.clone();
+        let is_system_theme = self.is_system_theme;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    load_backgrounds_with_thumbnails(&theme_name, is_system_theme)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.load_generation != generation {
+                    return;
+                }
+                match result {
+                    Ok((backgrounds, previews)) => {
+                        this.backgrounds = backgrounds;
+                        this.previews = previews;
+                    }
+                    Err(e) => emit(
+                        cx,
+                        AppEvent::Error(format!("Could not load the backgrounds: {e}")),
+                    ),
+                }
+                this.is_loading = false;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn add_images(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -201,19 +273,163 @@ impl BackgroundsTab {
             },
             move |_, cx| {
                 tab.update(cx, |tab, cx| {
-                    if let Err(e) = remove_clip(&tab.theme_name, &still, clip) {
-                        emit(
-                            cx,
-                            AppEvent::Error(format!("Could not remove the {}: {e}", clip.noun())),
-                        );
-                    }
-                    tab.load_images(cx);
+                    tab.remove_clip_async(still.clone(), clip, cx);
                 })
                 .ok();
             },
             window,
             cx,
         );
+    }
+
+    fn remove_clip_async(&mut self, still: String, clip: Clip, cx: &mut Context<Self>) {
+        let theme_name = self.theme_name.clone();
+        let is_system = self.is_system_theme;
+        self.load_generation = self.load_generation.wrapping_add(1);
+        let generation = self.load_generation;
+        cx.spawn(async move |this, cx| {
+            let (clip_res, loaded) = cx
+                .background_spawn(async move {
+                    let clip_res = remove_clip(&theme_name, &still, clip);
+                    let loaded = load_backgrounds_with_thumbnails(&theme_name, is_system);
+                    (clip_res, loaded)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if let Err(e) = clip_res {
+                    emit(
+                        cx,
+                        AppEvent::Error(format!("Could not remove the {}: {e}", clip.noun())),
+                    );
+                }
+                if this.load_generation == generation {
+                    match loaded {
+                        Ok((backgrounds, previews)) => {
+                            this.backgrounds = backgrounds;
+                            this.previews = previews;
+                        }
+                        Err(e) => emit(
+                            cx,
+                            AppEvent::Error(format!("Could not load the backgrounds: {e}")),
+                        ),
+                    }
+                    this.is_loading = false;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn confirm_extract_palette(
+        &self,
+        image_path: PathBuf,
+        filename: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = cx.entity().downgrade();
+        open_confirm_dialog(
+            ConfirmDialog {
+                title: "Extract palette from this image?",
+                message: format!(
+                    "Replace this theme's colors with a palette extracted from {filename}?"
+                ),
+                confirm_label: "Extract palette",
+                danger: false,
+            },
+            move |window, cx| {
+                tab.update(cx, |tab, cx| {
+                    tab.extract_palette_from_image(
+                        image_path.clone(),
+                        filename.clone(),
+                        window,
+                        cx,
+                    );
+                })
+                .ok();
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn extract_palette_from_image(
+        &mut self,
+        image_path: PathBuf,
+        filename: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let theme_name = self.theme_name.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let palette = extract_palette(&image_path)?;
+                    let is_light = palette.is_light_theme;
+                    let new_colors = colors_from_palette(&palette);
+                    let mut saved_colors = new_colors.clone();
+                    update_theme(&theme_name, |theme| {
+                        // Preserve any existing Hyprland border overrides or unknown keys.
+                        let mut merged = new_colors;
+                        merged.hyprland_active_border = theme.colors.hyprland_active_border.clone();
+                        merged.hyprland_inactive_border =
+                            theme.colors.hyprland_inactive_border.clone();
+                        merged.extra = theme.colors.extra.clone();
+                        saved_colors = merged.clone();
+                        theme.colors = merged;
+                        theme.is_light_theme = is_light;
+                    })?;
+                    Ok::<(ColorsConfig, bool), crate::error::Error>((saved_colors, is_light))
+                })
+                .await;
+
+            this.update_in(cx, |_, window, cx| match result {
+                Ok((colors, is_light_theme)) => {
+                    notify::success(window, format!("Extracted palette from '{filename}'"), cx);
+                    cx.emit(BackgroundsTabEvent::PaletteExtracted {
+                        colors,
+                        is_light_theme,
+                    });
+                }
+                Err(e) => {
+                    notify::error(window, format!("Could not extract palette: {e}"), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn move_background(&mut self, filename: String, target_index: usize, cx: &mut Context<Self>) {
+        let theme_name = self.theme_name.clone();
+        self.load_generation = self.load_generation.wrapping_add(1);
+        let generation = self.load_generation;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let backgrounds = reorder_background(&theme_name, &filename, target_index)?;
+                    let previews = build_preview_map(&backgrounds);
+                    Ok::<_, crate::error::Error>((backgrounds, previews))
+                })
+                .await;
+            this.update(cx, |this, cx| match result {
+                Ok((backgrounds, previews)) => {
+                    if this.load_generation == generation {
+                        this.backgrounds = backgrounds;
+                        this.previews = previews;
+                        cx.notify();
+                    }
+                }
+                Err(e) => emit(
+                    cx,
+                    AppEvent::Error(format!("Could not reorder the background: {e}")),
+                ),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Asks first: the file was copied into the theme, so the source may be
@@ -241,7 +457,7 @@ impl BackgroundsTab {
                 danger: true,
             },
             move |window, cx| {
-                tab.update(cx, |tab, cx| tab.delete_image(&filename, window, cx))
+                tab.update(cx, |tab, cx| tab.delete_image(filename.clone(), window, cx))
                     .ok();
             },
             window,
@@ -249,18 +465,28 @@ impl BackgroundsTab {
         );
     }
 
-    fn delete_image(&mut self, filename: &str, _window: &mut Window, cx: &mut Context<Self>) {
-        match remove_background_image(&self.theme_name, self.is_system_theme, filename) {
-            Ok(()) => {
-                self.backgrounds.retain(|b| b.filename != filename);
-            }
-            Err(e) => emit(
-                cx,
-                AppEvent::Error(format!("Could not remove the background: {e}")),
-            ),
-        }
-
-        cx.notify();
+    fn delete_image(&mut self, filename: String, _window: &mut Window, cx: &mut Context<Self>) {
+        let theme_name = self.theme_name.clone();
+        let is_system = self.is_system_theme;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    remove_background_image(&theme_name, is_system, &filename).map(|()| filename)
+                })
+                .await;
+            this.update(cx, |this, cx| match result {
+                Ok(removed) => {
+                    this.backgrounds.retain(|b| b.filename != removed);
+                    cx.notify();
+                }
+                Err(e) => emit(
+                    cx,
+                    AppEvent::Error(format!("Could not remove the background: {e}")),
+                ),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn images_per_row(&self, window: &mut Window) -> usize {
@@ -275,10 +501,16 @@ impl BackgroundsTab {
         ((window_width / card_width).max(min_cards)).min(max_cards)
     }
 
-    /// One background's card: a still's picture, or a film icon for a video
-    /// (gpui draws no video); a still carries its intro and loop buttons,
-    /// and names the clips it has under its file name.
-    fn card(&self, ix: usize, background: &Background, cx: &mut Context<Self>) -> AnyElement {
+    /// One background's card: a still's thumbnail, or a film icon for a video
+    /// (gpui draws no video); a still carries its intro, loop, and palette
+    /// extraction buttons, and every background can be reordered.
+    fn card(
+        &self,
+        ix: usize,
+        total: usize,
+        background: &Background,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let filename = background.filename.clone();
         let media = match background.kind {
             BackgroundKind::Video => AttachmentMedia::new().child(
@@ -287,7 +519,14 @@ impl BackgroundsTab {
                     .size_8()
                     .text_color(cx.theme().muted_foreground),
             ),
-            _ => AttachmentMedia::new().src(background.path.clone()),
+            _ => {
+                let preview = self
+                    .previews
+                    .get(&background.path)
+                    .cloned()
+                    .unwrap_or_else(|| background.path.clone());
+                AttachmentMedia::new().src(preview)
+            }
         };
         let clips: Vec<&str> = [
             background.intro.as_ref().map(|_| "Intro"),
@@ -301,13 +540,46 @@ impl BackgroundsTab {
             content = content.description(AttachmentDescription::new(clips.join(", ")));
         }
 
-        let mut card = Attachment::new()
-            .id(("bg-image", ix))
-            .axis(Axis::Vertical)
-            .large()
-            .media(media)
-            .content(content)
-            .tooltip(filename.clone());
+        let mut actions = AttachmentActions::new();
+
+        if total > 1 {
+            let earlier_file = filename.clone();
+            let later_file = filename.clone();
+            let is_first = ix == 0;
+            let is_last = ix + 1 >= total;
+
+            actions = actions
+                .child(
+                    Button::new(("bg-move-earlier", ix))
+                        .xsmall()
+                        .icon(Icon::new(Icon::empty()).path("icons/arrow-up.svg"))
+                        .disabled(is_first)
+                        .tooltip(if is_first {
+                            "Already first"
+                        } else {
+                            "Move earlier"
+                        })
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.move_background(earlier_file.clone(), ix.saturating_sub(1), cx);
+                        })),
+                )
+                .child(
+                    Button::new(("bg-move-later", ix))
+                        .xsmall()
+                        .icon(Icon::new(Icon::empty()).path("icons/arrow-down.svg"))
+                        .disabled(is_last)
+                        .tooltip(if is_last {
+                            "Already last"
+                        } else {
+                            "Move later"
+                        })
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.move_background(later_file.clone(), ix + 1, cx);
+                        })),
+                );
+        }
 
         if background.kind == BackgroundKind::Still {
             let clip_button = |clip: Clip, has: bool, icon: &'static str| {
@@ -332,19 +604,46 @@ impl BackgroundsTab {
                     this.toggle_clip(still.clone(), clip, has, window, cx);
                 }))
             };
-            card = card.actions(
-                AttachmentActions::new()
-                    .child(clip_button(
-                        Clip::Intro,
-                        background.intro.is_some(),
-                        "icons/film.svg",
-                    ))
-                    .child(clip_button(
-                        Clip::Loop,
-                        background.loop_clip.is_some(),
-                        "icons/repeat.svg",
-                    )),
-            );
+            let extract_path = background.path.clone();
+            let extract_name = filename.clone();
+            actions = actions
+                .child(clip_button(
+                    Clip::Intro,
+                    background.intro.is_some(),
+                    "icons/film.svg",
+                ))
+                .child(clip_button(
+                    Clip::Loop,
+                    background.loop_clip.is_some(),
+                    "icons/repeat.svg",
+                ))
+                .child(
+                    Button::new(("bg-extract", ix))
+                        .xsmall()
+                        .icon(Icon::new(Icon::empty()).path("icons/palette.svg"))
+                        .tooltip("Extract palette")
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.confirm_extract_palette(
+                                extract_path.clone(),
+                                extract_name.clone(),
+                                window,
+                                cx,
+                            );
+                        })),
+                );
+        }
+
+        let mut card = Attachment::new()
+            .id(("bg-image", ix))
+            .axis(Axis::Vertical)
+            .large()
+            .media(media)
+            .content(content)
+            .tooltip(filename.clone());
+
+        if total > 1 || background.kind == BackgroundKind::Still {
+            card = card.actions(actions);
         }
 
         card.on_remove(cx.listener(move |this, _, window, cx| {
@@ -373,23 +672,30 @@ impl Render for BackgroundsTab {
                 .child(
                     div()
                         .size_16()
+                        .rounded(cx.theme().radius)
                         .bg(cx.theme().muted)
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(Label::new("🖼️").text_2xl()),
+                        .child(
+                            Icon::new(Icon::empty())
+                                .path("icons/image.svg")
+                                .size_8()
+                                .text_color(cx.theme().muted_foreground),
+                        ),
                 )
                 .child(Label::new("No backgrounds").text_color(cx.theme().muted_foreground))
                 .into_any_element()
         } else {
             let backgrounds = self.backgrounds.clone();
+            let total = backgrounds.len();
             let mut grid = v_flex().gap_6();
             for (row_ix, row_items) in backgrounds.chunks(images_per_row).enumerate() {
                 let row = h_flex()
                     .gap_6()
                     .flex_wrap()
                     .children(row_items.iter().enumerate().map(|(ix, background)| {
-                        self.card(row_ix * images_per_row + ix, background, cx)
+                        self.card(row_ix * images_per_row + ix, total, background, cx)
                     }));
                 grid = grid.child(row);
             }
@@ -401,6 +707,8 @@ impl Render for BackgroundsTab {
                 "backgrounds-header",
                 &self.scroll,
                 h_flex()
+                    .flex_wrap()
+                    .gap_2()
                     .items_center()
                     .justify_between()
                     .child(heading::section("Backgrounds", cx))

@@ -1,7 +1,8 @@
-//! The Dashboard's Change theme dialog: a search box over a grid of every
-//! theme with its preview, the current one marked. The grid is one tab
-//! stop; the arrow keys move through it, and Enter (or a click) applies
-//! the highlighted theme through `ui::theme_apply` and closes the dialog.
+//! The Dashboard's Change theme dialog: a search box over a virtualized
+//! grid of every theme with its preview, the current one marked. The grid
+//! is one tab stop; the arrow keys move through it, and Enter (or a click)
+//! applies the highlighted theme through `ui::theme_apply` and closes the
+//! dialog.
 use std::path::PathBuf;
 
 use gpui::prelude::FluentBuilder;
@@ -9,6 +10,7 @@ use gpui::*;
 use gpui_component::{
     ActiveTheme, Icon, WindowExt, h_flex,
     input::{InputEvent, InputState},
+    scroll::ScrollableElement,
     v_flex,
 };
 use gpui_kit::TestSupportExt;
@@ -45,7 +47,7 @@ fn load_themes() -> Vec<ThemeEntry> {
         .into_iter()
         .chain(get_user_themes().unwrap_or_default())
         .collect();
-    themes.sort_by_key(|theme| theme.title.to_lowercase());
+    themes.sort_by(|a, b| a.folded_title.cmp(&b.folded_title));
     themes.dedup_by(|a, b| a.dir == b.dir);
     let applied = get_active_omarchy_theme_name();
     for theme in &mut themes {
@@ -55,29 +57,39 @@ fn load_themes() -> Vec<ThemeEntry> {
     themes
 }
 
-/// The themes whose title or folder holds `query`, ignoring case and
-/// spacing.
+/// The themes whose pre-folded title or folder holds `query`, ignoring case
+/// and spacing without per-theme string allocations.
+#[cfg(test)]
 pub(crate) fn matching<'a>(themes: &'a [ThemeEntry], query: &str) -> Vec<&'a ThemeEntry> {
     let query = folds(query.trim());
     themes
         .iter()
-        .filter(|theme| {
-            query.is_empty()
-                || folds(&theme.title).contains(&query)
-                || folds(&theme.dir).contains(&query)
-        })
+        .filter(|theme| theme.matches_folded_query(&query))
         .collect()
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Reveal {
+    row: usize,
+    frames: u8,
 }
 
 pub struct ThemePicker {
     search: Entity<InputState>,
     themes: Vec<ThemeEntry>,
+    query: String,
+    filtered_indices: Vec<usize>,
+    rows: Vec<Vec<usize>>,
+    rows_columns: usize,
+    data_generation: u64,
+    rows_generation: u64,
     loaded: bool,
     grid_focus: FocusHandle,
-    /// The highlighted theme, as an index into the filtered list.
+    /// The highlighted theme, as an index into `filtered_indices`.
     selected: usize,
     body_focus: FocusHandle,
-    scroll: ScrollHandle,
+    list: ListState,
+    reveal: Option<Reveal>,
     _subscription: Subscription,
 }
 
@@ -87,20 +99,30 @@ impl ThemePicker {
         let subscription = cx.subscribe_in(
             &search,
             window,
-            |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => this.select(0, cx),
+            |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.query = folds(input.read(cx).value().trim());
+                    this.recompute_filtered();
+                    this.selected = 0;
+                    this.schedule_reveal(window);
+                    cx.notify();
+                }
                 InputEvent::PressEnter { .. } => this.pick(window, cx),
                 _ => {}
             },
         );
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let themes = cx.background_spawn(async { load_themes() }).await;
-            this.update(cx, |this, cx| {
-                this.selected = themes.iter().position(|theme| theme.applied).unwrap_or(0);
+            this.update_in(cx, |this, window, cx| {
                 this.themes = themes;
                 this.loaded = true;
-                let row = this.selected / 3;
-                this.scroll.scroll_to_item(row);
+                this.recompute_filtered();
+                this.selected = this
+                    .filtered_indices
+                    .iter()
+                    .position(|&ix| this.themes[ix].applied)
+                    .unwrap_or(0);
+                this.schedule_reveal(window);
                 cx.notify();
             })
             .ok();
@@ -109,17 +131,48 @@ impl ThemePicker {
         Self {
             search,
             themes: Vec::new(),
+            query: String::new(),
+            filtered_indices: Vec::new(),
+            rows: Vec::new(),
+            rows_columns: 0,
+            data_generation: 1,
+            rows_generation: 0,
             loaded: false,
             grid_focus: focus::tab_stop(cx),
             selected: 0,
             body_focus: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
+            list: ListState::new(0, ListAlignment::Top, px(440.)),
+            reveal: None,
             _subscription: subscription,
         }
     }
 
-    fn filtered(&self, cx: &App) -> Vec<&ThemeEntry> {
-        matching(&self.themes, &self.search.read(cx).value())
+    fn recompute_filtered(&mut self) {
+        self.filtered_indices = self
+            .themes
+            .iter()
+            .enumerate()
+            .filter(|(_, theme)| theme.matches_folded_query(&self.query))
+            .map(|(ix, _)| ix)
+            .collect();
+        self.selected = self
+            .selected
+            .min(self.filtered_indices.len().saturating_sub(1));
+        self.data_generation = self.data_generation.wrapping_add(1);
+    }
+
+    fn sync_rows(&mut self, columns: usize) {
+        let columns = columns.max(1);
+        if self.rows_columns != columns || self.rows_generation != self.data_generation {
+            self.rows = self
+                .filtered_indices
+                .chunks(columns)
+                .map(|c| c.to_vec())
+                .collect();
+            self.rows_columns = columns;
+            self.rows_generation = self.data_generation;
+            self.list.reset(self.rows.len());
+        }
     }
 
     fn columns(window: &Window) -> usize {
@@ -138,25 +191,26 @@ impl ThemePicker {
         cx.notify();
     }
 
-    fn reveal(&self, window: &Window) {
-        self.scroll
-            .scroll_to_item(self.selected / Self::columns(window));
+    fn schedule_reveal(&mut self, window: &Window) {
+        let row = self.selected / Self::columns(window).max(1);
+        self.list.scroll_to_reveal_item(row);
+        self.reveal = Some(Reveal { row, frames: 2 });
     }
 
     fn move_by(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let count = self.filtered(cx).len();
+        let count = self.filtered_indices.len();
         if count == 0 {
             return;
         }
         let next = (self.selected as isize + delta).clamp(0, count as isize - 1);
         self.select(next as usize, cx);
-        self.reveal(window);
+        self.schedule_reveal(window);
     }
 
     /// Moves the highlight by whole rows, keeping the column; above the
     /// first row is the search box.
     fn move_rows(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let count = self.filtered(cx).len();
+        let count = self.filtered_indices.len();
         let columns = Self::columns(window) as isize;
         let target = self.selected as isize + delta * columns;
         if target < 0 {
@@ -165,17 +219,16 @@ impl ThemePicker {
         }
         if target < count as isize {
             self.select(target as usize, cx);
-            self.reveal(window);
+            self.schedule_reveal(window);
         }
     }
 
     /// Applies the highlighted theme and closes the dialog.
     fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(dir) = self
-            .filtered(cx)
-            .get(self.selected)
-            .map(|theme| theme.dir.clone())
-        else {
+        let Some(&theme_ix) = self.filtered_indices.get(self.selected) else {
+            return;
+        };
+        let Some(dir) = self.themes.get(theme_ix).map(|theme| theme.dir.clone()) else {
             return;
         };
         window.close_dialog(cx);
@@ -184,13 +237,13 @@ impl ThemePicker {
 
     fn render_tile(
         &self,
-        ix: usize,
+        filtered_ix: usize,
         theme: &ThemeEntry,
         grid_focused: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = cx.theme();
-        let selected = ix == self.selected;
+        let selected = filtered_ix == self.selected;
         let ring = focus::focus_border(selected && grid_focused, colors.border, cx);
         let accent = Area::Themes.accent(cx);
         let preview = div()
@@ -214,7 +267,7 @@ impl ThemePicker {
             )
         };
         v_flex()
-            .id(("theme-pick", ix))
+            .id(("theme-pick", filtered_ix))
             .test_support()
             .flex_1()
             .min_w_0()
@@ -233,12 +286,10 @@ impl ThemePicker {
                     .gap_2()
                     .justify_between()
                     .text_sm()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(selectable(("theme-pick-name", ix), theme.title.clone())),
-                    )
+                    .child(div().min_w_0().truncate().child(selectable(
+                        ("theme-pick-name", filtered_ix),
+                        theme.title.clone(),
+                    )))
                     .when(theme.applied, |this| {
                         this.child(
                             h_flex()
@@ -252,10 +303,38 @@ impl ThemePicker {
                     }),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.selected = ix;
+                this.selected = filtered_ix;
                 this.pick(window, cx);
             }))
             .into_any_element()
+    }
+
+    fn render_row(
+        &mut self,
+        row_ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(chunk) = self.rows.get(row_ix).cloned() else {
+            return div().into_any_element();
+        };
+        let columns = Self::columns(window);
+        let grid_focused = self.grid_focus.is_focused(window);
+        let mut line = h_flex().w_full().gap_2().pb_2().items_start();
+        for (column, &actual_ix) in chunk.iter().enumerate() {
+            if let Some(theme) = self.themes.get(actual_ix) {
+                line = line.child(self.render_tile(
+                    row_ix * columns + column,
+                    theme,
+                    grid_focused,
+                    cx,
+                ));
+            }
+        }
+        for _ in chunk.len()..columns {
+            line = line.child(div().flex_1().min_w_0());
+        }
+        line.into_any_element()
     }
 }
 
@@ -264,29 +343,24 @@ impl Render for ThemePicker {
         let muted = cx.theme().muted_foreground;
         let view = cx.entity();
         let columns = Self::columns(window);
-        let grid_focused = self.grid_focus.is_focused(window);
-        let count = self.filtered(cx).len();
-        self.selected = self.selected.min(count.saturating_sub(1));
-        let themes: Vec<ThemeEntry> = self.filtered(cx).into_iter().cloned().collect();
+        self.sync_rows(columns);
 
-        let mut rows: Vec<AnyElement> = Vec::new();
-        for (row, chunk) in themes.chunks(columns).enumerate() {
-            let mut line = h_flex().w_full().gap_2().items_start();
-            for (column, theme) in chunk.iter().enumerate() {
-                line =
-                    line.child(self.render_tile(row * columns + column, theme, grid_focused, cx));
+        if let Some(reveal) = self.reveal.as_mut() {
+            let target_row = reveal.row.min(self.rows.len().saturating_sub(1));
+            self.list.scroll_to_reveal_item(target_row);
+            reveal.frames = reveal.frames.saturating_sub(1);
+            if reveal.frames == 0 {
+                self.reveal = None;
+            } else {
+                window.request_animation_frame();
             }
-            // The last row keeps the others' widths.
-            for _ in chunk.len()..columns {
-                line = line.child(div().flex_1().min_w_0());
-            }
-            rows.push(line.into_any_element());
         }
+
         let empty = if !self.loaded {
             Some("Reading the themes…")
         } else if self.themes.is_empty() {
             Some("No themes found")
-        } else if themes.is_empty() {
+        } else if self.filtered_indices.is_empty() {
             Some("No theme matches")
         } else {
             None
@@ -315,26 +389,35 @@ impl Render for ThemePicker {
                         .test_support()
                         .key_context(GRID_CONTEXT)
                         .track_focus(&self.grid_focus)
+                        .relative()
                         .h(focus::dialog_height(440., window))
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll)
                         .on_action(cx.listener(|this, _: &Left, w, cx| this.move_by(-1, w, cx)))
                         .on_action(cx.listener(|this, _: &Right, w, cx| this.move_by(1, w, cx)))
                         .on_action(cx.listener(|this, _: &Up, w, cx| this.move_rows(-1, w, cx)))
                         .on_action(cx.listener(|this, _: &Down, w, cx| this.move_rows(1, w, cx)))
                         .on_action(cx.listener(|this, _: &First, w, cx| {
                             this.select(0, cx);
-                            this.reveal(w);
+                            this.schedule_reveal(w);
                         }))
                         .on_action(cx.listener(|this, _: &Last, w, cx| {
-                            let last = this.filtered(cx).len().saturating_sub(1);
+                            let last = this.filtered_indices.len().saturating_sub(1);
                             this.select(last, cx);
-                            this.reveal(w);
+                            this.schedule_reveal(w);
                         }))
                         .on_action(cx.listener(|this, _: &Pick, w, cx| this.pick(w, cx)))
                         .p_1()
-                        .gap_2()
-                        .children(rows)
+                        .when(empty.is_none(), |this| {
+                            this.child(
+                                list(
+                                    self.list.clone(),
+                                    cx.processor(|this, row_ix, window, cx| {
+                                        this.render_row(row_ix, window, cx)
+                                    }),
+                                )
+                                .size_full(),
+                            )
+                            .vertical_scrollbar(&self.list)
+                        })
                         .children(empty.map(|text| {
                             div()
                                 .py_6()
@@ -374,14 +457,13 @@ mod tests {
     use crate::types::themes::{ThemeEntry, ThemeOrigin};
 
     fn theme(dir: &str, title: &str) -> ThemeEntry {
-        ThemeEntry {
-            dir: dir.into(),
-            title: title.into(),
-            origin: ThemeOrigin::System,
-            image: String::new(),
-            colors: None,
-            applied: false,
-        }
+        ThemeEntry::new(
+            dir.into(),
+            title.into(),
+            ThemeOrigin::System,
+            String::new(),
+            None,
+        )
     }
 
     #[test]

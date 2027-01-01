@@ -13,9 +13,13 @@ pub async fn apply_theme(dir: String) -> Result<()> {
 /// `omarchy-theme-set` on the theme that is already current moves on to its
 /// next background, so applying an edited theme again would change the
 /// wallpaper every time. The current theme goes through
-/// `omarchy-theme-refresh`, which sets it again and keeps the background.
+/// `omarchy-theme-refresh`, which sets it again and keeps the background —
+/// EXCEPT when `~/.local/state/omarchy/current/background` is missing or a
+/// dangling symlink (for instance after deleting or renaming the active
+/// wallpaper), in which case `omarchy-theme-set` runs so Omarchy picks a
+/// valid wallpaper.
 pub fn apply_theme_blocking(dir: &str) -> Result<()> {
-    if is_current_theme(dir) {
+    if is_current_theme(dir) && current_background_is_valid() {
         return refresh_theme_blocking();
     }
     run_theme_cmd("omarchy-theme-set", dir)
@@ -25,6 +29,20 @@ fn is_current_theme(dir: &str) -> bool {
     crate::system::omarchy_paths::current_theme_name_file()
         .and_then(|file| std::fs::read_to_string(file).ok())
         .is_some_and(|name| name.trim() == dir)
+}
+
+/// True only when `~/.local/state/omarchy/current/background` exists and (if
+/// it is a symlink) resolves to an existing regular file.
+fn current_background_is_valid() -> bool {
+    crate::system::omarchy_paths::omarchy_state_dir()
+        .map(|state| state.join("current").join("background"))
+        .is_some_and(|bg| background_link_is_valid(&bg))
+}
+
+fn background_link_is_valid(bg_link: &Path) -> bool {
+    // `Path::is_file` follows symlinks via `std::fs::metadata`, so a missing
+    // path or a dangling symlink whose target was deleted returns `false`.
+    bg_link.is_file()
 }
 
 async fn apply_theme_with_cmd(cmd: &'static str, dir: String) -> Result<()> {
@@ -166,6 +184,30 @@ mod tests {
                 "error message should mention 'Failed to execute', got: {msg}"
             );
         });
+    }
+
+    #[test]
+    fn missing_or_dangling_background_symlink_is_detected() {
+        let dir = std::env::temp_dir().join(format!("omarchist-bg-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("wall.png");
+        let link = dir.join("background");
+
+        assert!(
+            !background_link_is_valid(&link),
+            "missing link is not valid"
+        );
+        std::fs::write(&target, "img").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(background_link_is_valid(&link), "live symlink is valid");
+
+        std::fs::remove_file(&target).unwrap();
+        assert!(
+            !background_link_is_valid(&link),
+            "dangling symlink after deleting active wallpaper must fall back to omarchy-theme-set"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ── refresh_theme ────────────────────────────────────────────────────────

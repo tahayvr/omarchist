@@ -25,14 +25,13 @@ fn load_theme_from_dir(theme_dir: &Path) -> Option<ThemeEntry> {
         ThemeOrigin::Community
     };
 
-    Some(ThemeEntry {
-        dir: dir_name.to_string(),
-        title: dir_to_title(dir_name),
+    Some(ThemeEntry::new(
+        dir_name.to_string(),
+        dir_to_title(dir_name),
         origin,
         image,
         colors,
-        applied: false,
-    })
+    ))
 }
 
 // Scan `~/.config/omarchy/themes/`
@@ -52,7 +51,7 @@ pub fn get_user_themes() -> Result<Vec<ThemeEntry>> {
         .filter_map(|e| load_theme_from_dir(&e.path()))
         .collect();
 
-    themes.sort_by_key(|a| a.title.to_lowercase());
+    themes.sort_by(|a, b| a.folded_title.cmp(&b.folded_title));
 
     Ok(themes)
 }

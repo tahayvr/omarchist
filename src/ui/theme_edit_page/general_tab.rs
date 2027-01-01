@@ -13,6 +13,8 @@ use gpui_component::{
 pub enum GeneralTabEvent {
     /// The theme folder was renamed; every view holding the old name is stale.
     Renamed(String),
+    /// Light/dark mode toggled so `ColorsTab` can re-derive icon roles immediately.
+    ModeChanged(bool),
 }
 
 impl EventEmitter<GeneralTabEvent> for GeneralTab {}
@@ -31,8 +33,6 @@ pub struct GeneralTab {
     /// of a read and two writes of the theme's files per keystroke.
     author_generation: u64,
     saved_author_generation: u64,
-    /// The entries with a file or bundle of their own, read when the tab is
-    /// shown (not on every render: it stats every override file).
     scroll: ScrollHandle,
 }
 
@@ -90,6 +90,13 @@ impl GeneralTab {
         &self.theme_data
     }
 
+    /// Syncs light mode when `BackgroundsTab` extracts a palette from an image.
+    pub fn set_light_mode(&mut self, is_light: bool, cx: &mut Context<Self>) {
+        self.theme_data.is_light_theme = is_light;
+        self.theme_data.colors.mode = if is_light { "light" } else { "dark" }.to_string();
+        cx.notify();
+    }
+
     /// Writes the Author field once typing pauses.
     fn schedule_author_save(&mut self, cx: &mut Context<Self>) {
         self.author_generation += 1;
@@ -134,10 +141,6 @@ impl GeneralTab {
     }
 
     fn save(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_saving {
-            return;
-        }
-
         if self.original_theme_name.is_empty() {
             emit(cx, AppEvent::Error("Theme name cannot be empty".into()));
             return;
@@ -146,38 +149,45 @@ impl GeneralTab {
         self.is_saving = true;
         cx.notify();
 
-        // Save using the ORIGINAL theme name (folder name); the display name
-        // lives in theme_data.name. Only this tab's fields are written so a
-        // stale snapshot never overwrites another tab's edits.
+        // Save off the UI thread using the folder name; only this tab's fields
+        // are written so a stale snapshot never overwrites another tab's edits.
+        let folder = self.original_theme_name.clone();
         let (name, author, is_light) = (
             self.theme_data.name.clone(),
             self.theme_data.author.clone(),
             self.theme_data.is_light_theme,
         );
-        match update_theme(&self.original_theme_name, |theme| {
-            theme.name = name;
-            theme.author = author;
-            theme.is_light_theme = is_light;
-        }) {
-            Ok(()) => {
-                self.is_saving = false;
-            }
-            Err(e) => {
-                self.is_saving = false;
-                emit(cx, AppEvent::Error(e.to_string()));
-            }
-        }
-
-        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    update_theme(&folder, |theme| {
+                        theme.name = name;
+                        theme.author = author;
+                        theme.is_light_theme = is_light;
+                    })
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.is_saving = false;
+                if let Err(e) = result {
+                    emit(cx, AppEvent::Error(e.to_string()));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn on_light_mode_toggle(&mut self, checked: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.theme_data.is_light_theme = checked;
+        self.theme_data.colors.mode = if checked { "light" } else { "dark" }.to_string();
+        cx.emit(GeneralTabEvent::ModeChanged(checked));
         self.save(window, cx);
     }
 
     /// Renames the theme's folder to `new_name` (as a slug, which becomes
-    /// the name too) and tells the page, which reopens it.
+    /// the name too) off the UI thread and tells the page, which reopens it.
     pub fn rename(&mut self, new_name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let new_name = new_name.trim().to_string();
         let old_name = self.original_theme_name.clone();
@@ -191,33 +201,43 @@ impl GeneralTab {
         self.is_saving = true;
         cx.notify();
 
-        let was_applied = crate::system::ui_theme_watcher::get_active_omarchy_theme_name()
-            .as_deref()
-            == Some(old_name.as_str());
-        match rename_theme(&old_name, &new_name) {
-            Ok(folder) => {
-                self.is_saving = false;
-                self.original_theme_name = folder.clone();
-                self.theme_data.name = folder.clone();
-                if folder != old_name {
-                    // Omarchy still points at the old folder name; move it
-                    // along so Refresh Theme and the switcher keep working.
-                    if was_applied {
-                        crate::ui::theme_apply::apply_theme(folder.clone(), window, cx);
-                    }
-                    cx.emit(GeneralTabEvent::Renamed(folder));
-                }
-            }
-            Err(e) => {
-                self.is_saving = false;
-                emit(
-                    cx,
-                    AppEvent::Error(format!("Could not rename the theme: {e}")),
-                );
-            }
-        }
+        cx.spawn_in(window, async move |this, cx| {
+            let old_for_task = old_name.clone();
+            let (was_applied, result) = cx
+                .background_spawn(async move {
+                    let was_applied =
+                        crate::system::ui_theme_watcher::get_active_omarchy_theme_name().as_deref()
+                            == Some(old_for_task.as_str());
+                    let result = rename_theme(&old_for_task, &new_name);
+                    (was_applied, result)
+                })
+                .await;
 
-        cx.notify();
+            this.update_in(cx, |this, window, cx| {
+                this.is_saving = false;
+                match result {
+                    Ok(folder) => {
+                        this.original_theme_name = folder.clone();
+                        this.theme_data.name = folder.clone();
+                        if folder != old_name {
+                            if was_applied {
+                                crate::ui::theme_apply::apply_theme(folder.clone(), window, cx);
+                            }
+                            cx.emit(GeneralTabEvent::Renamed(folder));
+                        }
+                    }
+                    Err(e) => {
+                        emit(
+                            cx,
+                            AppEvent::Error(format!("Could not rename the theme: {e}")),
+                        );
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 }
 
@@ -239,6 +259,8 @@ impl Render for GeneralTab {
                     .child(
                         div()
                             .w_80()
+                            .max_w_full()
+                            .min_w_0()
                             .child(Input::new(&self.author_input).cleanable(true)),
                     ),
             ))
