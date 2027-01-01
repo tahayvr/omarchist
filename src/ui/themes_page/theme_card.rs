@@ -15,7 +15,7 @@ use crate::ui::theme_apply::apply_theme;
 use gpui::prelude::*;
 use gpui::*;
 use gpui_component::{
-    ActiveTheme, Icon, IconName, Sizable, WindowExt,
+    ActiveTheme, IconName, Sizable, WindowExt,
     button::*,
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -491,9 +491,9 @@ impl RenderOnce for ThemeCard {
                     .justify_between()
                     .p_3()
                     .bg(theme.background)
-                    .child({
-                        if self.theme.origin.is_editable() {
-                            let theme_dir = self.theme.dir.clone();
+                    .when(self.theme.origin.is_editable(), |row| {
+                        let theme_dir = self.theme.dir.clone();
+                        row.child(
                             Button::new(("edit", self.index))
                                 .label("Edit")
                                 .small()
@@ -506,26 +506,10 @@ impl RenderOnce for ThemeCard {
                                             theme_dir.clone(),
                                         )),
                                     );
-                                })
-                        } else {
-                            let theme_dir = self.theme.dir.clone();
-                            let theme_title = self.theme.title.clone();
-                            Button::new(("duplicate", self.index))
-                                .label("Duplicate…")
-                                .small()
-                                .outline()
-                                .icon(Icon::new(Icon::empty()).path("icons/copy.svg"))
-                                .cursor_pointer()
-                                .on_click(move |_event, window, cx| {
-                                    open_duplicate_theme_dialog(
-                                        theme_dir.clone(),
-                                        theme_title.clone(),
-                                        window,
-                                        cx,
-                                    );
-                                })
-                        }
+                                }),
+                        )
                     })
+                    .child(div().flex_1())
                     .child({
                         let dir = self.theme.dir.clone();
                         let index = self.index;
