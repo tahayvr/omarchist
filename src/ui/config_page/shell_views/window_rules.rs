@@ -51,7 +51,7 @@ fn read_open_clients_blocking() -> Vec<OpenClient> {
         .into_iter()
         .filter(|c| !c.class.trim().is_empty() || !c.title.trim().is_empty())
         .collect();
-    clients.sort_by(|a, b| a.class.to_lowercase().cmp(&b.class.to_lowercase()));
+    clients.sort_by_key(|a| a.class.to_lowercase());
     clients
 }
 
@@ -168,7 +168,13 @@ impl WindowRulesView {
         );
     }
 
-    fn confirm_delete(&mut self, id: String, summary: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_delete(
+        &mut self,
+        id: String,
+        summary: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let view = cx.entity();
         open_confirm_dialog(
             ConfirmDialog {
@@ -221,13 +227,28 @@ impl WindowRulesView {
         if rule.fullscreen {
             tags.push("Full screen".to_string());
         }
-        if let Some(ws) = rule.workspace.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(ws) = rule
+            .workspace
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             tags.push(format!("Workspace {ws}"));
         }
-        if let Some(sz) = rule.size.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(sz) = rule
+            .size
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             tags.push(format!("Size {sz}"));
         }
-        if let Some(op) = rule.opacity.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(op) = rule
+            .opacity
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             tags.push(format!("Opacity {op}"));
         }
         tags
@@ -287,9 +308,9 @@ impl WindowRulesView {
                             )
                             .child(
                                 h_flex().gap_1().flex_wrap().children(
-                                    effects.into_iter().map(|tag| {
-                                        Tag::secondary().rounded(px(0.)).child(tag)
-                                    }),
+                                    effects
+                                        .into_iter()
+                                        .map(|tag| Tag::secondary().rounded(px(0.)).child(tag)),
                                 ),
                             ),
                     ),
@@ -400,7 +421,9 @@ impl Render for WindowRulesView {
                             .label("Add rule…")
                             .disabled(disabled)
                             .when(disabled, |b| {
-                                b.tooltip("Hyprland is not running, so rules cannot be saved right now")
+                                b.tooltip(
+                                    "Hyprland is not running, so rules cannot be saved right now",
+                                )
                             })
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -421,6 +444,8 @@ impl Render for WindowRulesView {
     }
 }
 
+type SaveRuleFn = Rc<dyn Fn(WindowRule, &mut Window, &mut App)>;
+
 struct WindowRuleDialog {
     id: String,
     enabled: bool,
@@ -437,7 +462,7 @@ struct WindowRuleDialog {
     picking_clients: bool,
     show_picker: bool,
     body_focus: FocusHandle,
-    on_save: Rc<dyn Fn(WindowRule, &mut Window, &mut App)>,
+    on_save: SaveRuleFn,
 }
 
 impl WindowRuleDialog {
@@ -621,7 +646,10 @@ impl Render for WindowRuleDialog {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(selectable("window-rule-clients-loading", "Reading open windows…"))
+                            .child(selectable(
+                                "window-rule-clients-loading",
+                                "Reading open windows…",
+                            ))
                             .into_any_element()
                     } else if self.open_clients.is_empty() {
                         div()
@@ -699,19 +727,22 @@ impl Render for WindowRuleDialog {
                                         (Some(false), "Tile"),
                                     ]
                                     .into_iter()
-                                    .fold(menu, |menu, (mode, label)| {
-                                        let view = float_view.clone();
-                                        menu.item(
-                                            PopupMenuItem::new(label)
-                                                .checked(current_float == mode)
-                                                .on_click(move |_, _, cx| {
-                                                    view.update(cx, |this, cx| {
-                                                        this.float_mode = mode;
-                                                        cx.notify();
-                                                    });
-                                                }),
-                                        )
-                                    })
+                                    .fold(
+                                        menu,
+                                        |menu, (mode, label)| {
+                                            let view = float_view.clone();
+                                            menu.item(
+                                                PopupMenuItem::new(label)
+                                                    .checked(current_float == mode)
+                                                    .on_click(move |_, _, cx| {
+                                                        view.update(cx, |this, cx| {
+                                                            this.float_mode = mode;
+                                                            cx.notify();
+                                                        });
+                                                    }),
+                                            )
+                                        },
+                                    )
                                 }),
                         ),
                 )

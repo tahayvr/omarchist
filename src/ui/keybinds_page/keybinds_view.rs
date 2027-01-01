@@ -34,10 +34,10 @@ use crate::ui::focus;
 use crate::ui::keybinds_page::keybind_dialog::{
     DialogMode, KeybindDialog, KeybindDialogEvent, open_keybind_dialog,
 };
-use crate::ui::keybinds_page::keyboard_map::{KeyboardMap, KeyboardMapEvent};
 use crate::ui::keybinds_page::keybinds_table::{
     EmptyReason, KeybindRow, KeybindsTableDelegate, RowKind,
 };
+use crate::ui::keybinds_page::keyboard_map::{KeyboardMap, KeyboardMapEvent};
 use crate::ui::keybinds_page::keystroke_input::{KeystrokeInput, KeystrokeInputEvent};
 use crate::ui::keybinds_page::rows::{KeybindFilter, Query, RowIndex};
 use crate::ui::text::selectable;
@@ -1105,13 +1105,11 @@ impl Render for KeybindsView {
                                 let is_keyboard = self.view_mode == ViewMode::Keyboard;
                                 let btn = Button::new("kb-view-toggle")
                                     .small()
-                                    .icon(
-                                        Icon::new(Icon::empty()).path(if is_keyboard {
-                                            "icons/list.svg"
-                                        } else {
-                                            "icons/keyboard.svg"
-                                        }),
-                                    )
+                                    .icon(Icon::new(Icon::empty()).path(if is_keyboard {
+                                        "icons/list.svg"
+                                    } else {
+                                        "icons/keyboard.svg"
+                                    }))
                                     .label(if is_keyboard { "Table" } else { "Keyboard" })
                                     .tooltip(if is_keyboard {
                                         "Switch to keybind table"

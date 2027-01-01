@@ -1236,7 +1236,10 @@ impl WindowRule {
 
     pub fn has_effects(&self) -> bool {
         self.float.is_some()
-            || self.workspace.as_ref().is_some_and(|s| !s.trim().is_empty())
+            || self
+                .workspace
+                .as_ref()
+                .is_some_and(|s| !s.trim().is_empty())
             || self.opacity.as_ref().is_some_and(|s| !s.trim().is_empty())
             || self.fullscreen
             || self.pin
@@ -1255,7 +1258,10 @@ impl WindowRule {
         if target.parse::<u32>().is_ok_and(|n| (1..=999).contains(&n)) {
             return true;
         }
-        if matches!(target, "special" | "previous" | "empty" | "m+1" | "m-1" | "e+1" | "e-1") {
+        if matches!(
+            target,
+            "special" | "previous" | "empty" | "m+1" | "m-1" | "e+1" | "e-1"
+        ) {
             return true;
         }
         if let Some(rest) = target
@@ -1334,7 +1340,9 @@ impl WindowRule {
             return Err("Enter a window class or title pattern to match");
         }
         if !self.has_effects() {
-            return Err("Choose at least one rule effect (float, workspace, size, opacity, center, pin, or full screen)");
+            return Err(
+                "Choose at least one rule effect (float, workspace, size, opacity, center, pin, or full screen)",
+            );
         }
         if let Some(ws) = &self.workspace
             && !ws.trim().is_empty()
@@ -1346,13 +1354,17 @@ impl WindowRule {
             && !opacity.trim().is_empty()
             && !Self::is_valid_opacity(opacity)
         {
-            return Err("Opacity must be one to three numbers between 0 and 1 (e.g. 0.92 or 0.96 0.88)");
+            return Err(
+                "Opacity must be one to three numbers between 0 and 1 (e.g. 0.92 or 0.96 0.88)",
+            );
         }
         if let Some(size) = &self.size
             && !size.trim().is_empty()
             && !Self::is_valid_size(size)
         {
-            return Err("Size must be width and height in pixels or percent (e.g. 900 600 or 70% 70%)");
+            return Err(
+                "Size must be width and height in pixels or percent (e.g. 900 600 or 70% 70%)",
+            );
         }
         Ok(())
     }

@@ -397,9 +397,7 @@ impl MainWindowView {
                 for id in &active_local_runs {
                     crate::system::flows::running::stop_local(id);
                 }
-                if dirty
-                    && let Some(editor) = &editor
-                {
+                if dirty && let Some(editor) = &editor {
                     editor.update(cx, |editor, _| editor.discard());
                 }
                 cx.quit();
@@ -923,9 +921,7 @@ impl MainWindowView {
             | ActivePage::FlowNew(_)
             | ActivePage::FlowImport(_)
             | ActivePage::FlowUpdate(..) => self.flow_edit_root.clone().unwrap_or_else(fallback),
-            ActivePage::FlowTemplates => {
-                self.flow_templates_root.clone().unwrap_or_else(fallback)
-            }
+            ActivePage::FlowTemplates => self.flow_templates_root.clone().unwrap_or_else(fallback),
             ActivePage::FlowCatalog => self.flow_catalog_root.clone().unwrap_or_else(fallback),
             ActivePage::Software => self.software_root.clone().unwrap_or_else(fallback),
             ActivePage::About => self.about_root.clone().unwrap_or_else(fallback),

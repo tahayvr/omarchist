@@ -62,7 +62,9 @@ struct AppsStamp {
     icons_revision: Option<FileStamp>,
 }
 
-static APPS_CACHE: OnceLock<Mutex<Option<(AppsStamp, Vec<DesktopApp>)>>> = OnceLock::new();
+type CachedApps = (AppsStamp, Vec<DesktopApp>);
+
+static APPS_CACHE: OnceLock<Mutex<Option<CachedApps>>> = OnceLock::new();
 
 /// Clears the cached `.desktop` scan so a newly written or removed launcher
 /// shows up on the very next read, even within the same filesystem timestamp.
@@ -170,8 +172,7 @@ pub fn installed_apps() -> Vec<DesktopApp> {
     let dirs = data_dirs();
     let stamp = current_apps_stamp(&dirs);
     let cache = APPS_CACHE.get_or_init(|| Mutex::new(None));
-    if let Some((cached_stamp, cached_apps)) =
-        &*cache.lock().unwrap_or_else(|e| e.into_inner())
+    if let Some((cached_stamp, cached_apps)) = &*cache.lock().unwrap_or_else(|e| e.into_inner())
         && *cached_stamp == stamp
     {
         return cached_apps.clone();

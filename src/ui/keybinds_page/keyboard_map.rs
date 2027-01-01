@@ -237,7 +237,8 @@ impl KeyboardMap {
 
     fn move_vert(&mut self, delta: isize, cx: &mut Context<Self>) {
         let rows = all_rows();
-        let next_row = (self.cursor_row as isize + delta).clamp(0, rows.len() as isize - 1) as usize;
+        let next_row =
+            (self.cursor_row as isize + delta).clamp(0, rows.len() as isize - 1) as usize;
         if next_row == self.cursor_row {
             return;
         }
@@ -246,17 +247,23 @@ impl KeyboardMap {
         while col > 0 && !Self::is_selectable_cap(&target[col]) {
             col -= 1;
         }
-        if !Self::is_selectable_cap(&target[col]) {
-            if let Some(first) = target.iter().position(Self::is_selectable_cap) {
-                col = first;
-            }
+        if !Self::is_selectable_cap(&target[col])
+            && let Some(first) = target.iter().position(Self::is_selectable_cap)
+        {
+            col = first;
         }
         self.cursor_row = next_row;
         self.cursor_col = col;
         cx.notify();
     }
 
-    fn activate_cap(&mut self, row_ix: usize, col_ix: usize, index: &RowIndex, cx: &mut Context<Self>) {
+    fn activate_cap(
+        &mut self,
+        row_ix: usize,
+        col_ix: usize,
+        index: &RowIndex,
+        cx: &mut Context<Self>,
+    ) {
         let rows = all_rows();
         let Some(cap) = rows.get(row_ix).and_then(|r| r.get(col_ix)) else {
             return;
@@ -334,7 +341,10 @@ impl KeyboardMap {
                     .flex_wrap()
                     .items_center()
                     .child(legend_item("Apps", StepGroup::Apps.accent(cx)))
-                    .child(legend_item("Window / Omarchy", StepGroup::Desktop.accent(cx)))
+                    .child(legend_item(
+                        "Window / Omarchy",
+                        StepGroup::Desktop.accent(cx),
+                    ))
                     .child(legend_item("Flow", StepGroup::Logic.accent(cx)))
                     .child(legend_item("Command", StepGroup::Script.accent(cx)))
                     .child(legend_item("Conflict", theme.danger)),
@@ -350,16 +360,7 @@ impl KeyboardMap {
         map_focused: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (
-            radius,
-            ring,
-            border_col,
-            secondary,
-            background,
-            foreground,
-            muted_foreground,
-            danger,
-        ) = {
+        let (radius, ring, border_col, secondary, background, foreground, muted_foreground, danger) = {
             let theme = cx.theme();
             (
                 theme.radius,
@@ -584,7 +585,8 @@ impl KeyboardMap {
         let active_chord_hint = {
             let names = self.held_mods.names();
             if names.is_empty() {
-                "Showing bare keys (no modifiers held). Click any keycap to edit or bind.".to_string()
+                "Showing bare keys (no modifiers held). Click any keycap to edit or bind."
+                    .to_string()
             } else {
                 format!(
                     "Showing {} + key combinations. Click or press Enter on any keycap to edit or bind.",

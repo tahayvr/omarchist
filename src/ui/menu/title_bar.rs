@@ -91,7 +91,9 @@ impl MainTitleBar {
         let flows_menu = Arc::new(Mutex::new(FlowsMenu::default()));
         let warm = flows_menu.clone();
         cx.background_spawn(async move {
-            warm.lock().unwrap_or_else(|e| e.into_inner()).refresh_blocking();
+            warm.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .refresh_blocking();
         })
         .detach();
         Self {

@@ -244,7 +244,7 @@ fn build_xkb_keycode_map(layout: &str, variant: &str) -> std::collections::HashM
 fn detect_active_xkb_layout() -> (String, String) {
     #[cfg(test)]
     {
-        return ("us".to_string(), String::new());
+        ("us".to_string(), String::new())
     }
     #[cfg(not(test))]
     {

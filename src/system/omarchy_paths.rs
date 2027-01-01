@@ -137,6 +137,8 @@ mod command_audit {
         "omarchy-control",
         "omarchy-meeting-recorder-bin",
         "omarchy-task-manager",
+        // Legacy `.desktop` Exec= prefix matched in `apps.rs`, never invoked.
+        "omarchy-webapp-handler",
         // Element ids in the UI.
         "omarchy-btn",
         "omarchy-dialog",

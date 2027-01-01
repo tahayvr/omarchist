@@ -565,7 +565,11 @@ mod tests {
             }
         });
 
-        assert_eq!(runs.load(Ordering::SeqCst), 1, "only one scan ran across 4 threads");
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "only one scan ran across 4 threads"
+        );
     }
 
     #[test]

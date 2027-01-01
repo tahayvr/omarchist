@@ -1834,10 +1834,7 @@ mod tests {
             .expect("finished quickly");
         assert!(!outcome.success);
         assert_eq!(outcome.code, Some(1));
-        assert_eq!(
-            outcome.stderr.as_deref(),
-            Some("package database locked")
-        );
+        assert_eq!(outcome.stderr.as_deref(), Some("package database locked"));
     }
 
     /// Omarchy's real menu parses, every install and remove row with an

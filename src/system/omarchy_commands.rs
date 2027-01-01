@@ -73,8 +73,10 @@ const RENAMES: &[Rename] = &[
     rename("omarchy-launch-nautilus", "omarchy-launch-files"),
 ];
 
+type CommandCache = (Option<OsString>, HashMap<String, bool>);
+
 fn cached_is_installed(program: &str) -> bool {
-    static CACHE: OnceLock<Mutex<(Option<OsString>, HashMap<String, bool>)>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<CommandCache>> = OnceLock::new();
     let path_env = std::env::var_os("PATH");
     let mutex = CACHE.get_or_init(|| Mutex::new((None, HashMap::new())));
     let mut guard = mutex.lock().unwrap_or_else(|e| e.into_inner());

@@ -67,13 +67,11 @@ pub fn validate_webapp_url(raw: &str) -> std::result::Result<String, String> {
     if trimmed.chars().any(char::is_whitespace) {
         return Err("The web app URL must not contain spaces".to_string());
     }
-    let has_scheme = trimmed
-        .split_once(':')
-        .is_some_and(|(scheme, _)| {
-            let mut chars = scheme.chars();
-            chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-                && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
-        });
+    let has_scheme = trimmed.split_once(':').is_some_and(|(scheme, _)| {
+        let mut chars = scheme.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+    });
     let normalized = if has_scheme {
         trimmed.to_string()
     } else {
@@ -90,7 +88,7 @@ pub fn validate_webapp_url(raw: &str) -> std::result::Result<String, String> {
     Ok(normalized)
 }
 
-/// Runs a non-interactive launcher helper (`omarchy-webapp-*` / `omarchy-tui-*`)
+/// Runs a non-interactive launcher helper (`omarchy-webapp-install` / `omarchy-tui-install`)
 /// and extracts any stderr/stdout failure detail on non-zero exit. Blocking.
 pub fn run_launcher_command(program: &str, args: &[&str]) -> std::result::Result<(), String> {
     let output = Command::new(program)
@@ -119,12 +117,15 @@ fn field_label(label: &'static str, cx: &App) -> Div {
         .child(label)
 }
 
+type WebAppSubmitFn = Rc<dyn Fn(String, String, String, &mut Window, &mut App)>;
+type TuiAppSubmitFn = Rc<dyn Fn(String, String, TuiWindowStyle, String, &mut Window, &mut App)>;
+
 struct NewWebAppDialog {
     body_focus: FocusHandle,
     name_input: Entity<InputState>,
     url_input: Entity<InputState>,
     icon_input: Entity<InputState>,
-    on_submit: Rc<dyn Fn(String, String, String, &mut Window, &mut App)>,
+    on_submit: WebAppSubmitFn,
 }
 
 impl NewWebAppDialog {
@@ -134,8 +135,7 @@ impl NewWebAppDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("Linear"));
-        let url_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("https://linear.app"));
+        let url_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://linear.app"));
         let icon_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Leave empty to fetch the site's icon")
         });
@@ -254,11 +254,9 @@ pub fn open_new_webapp_dialog(
                         cx.update(|window, cx| {
                             on_done(window, cx);
                             match result {
-                                Ok(()) => notify::success(
-                                    window,
-                                    format!("Created web app '{name}'"),
-                                    cx,
-                                ),
+                                Ok(()) => {
+                                    notify::success(window, format!("Created web app '{name}'"), cx)
+                                }
                                 Err(err) => notify::error(
                                     window,
                                     format!("Could not create web app '{name}': {err}"),
@@ -294,7 +292,7 @@ struct NewTuiAppDialog {
     command_input: Entity<InputState>,
     window_style: TuiWindowStyle,
     icon_input: Entity<InputState>,
-    on_submit: Rc<dyn Fn(String, String, TuiWindowStyle, String, &mut Window, &mut App)>,
+    on_submit: TuiAppSubmitFn,
 }
 
 impl NewTuiAppDialog {
@@ -305,8 +303,7 @@ impl NewTuiAppDialog {
     ) -> Self {
         let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("LazyDocker"));
         let command_input = cx.new(|cx| InputState::new(window, cx).placeholder("lazydocker"));
-        let icon_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(DEFAULT_TUI_ICON));
+        let icon_input = cx.new(|cx| InputState::new(window, cx).placeholder(DEFAULT_TUI_ICON));
         Self {
             body_focus: cx.focus_handle(),
             name_input,
@@ -363,14 +360,11 @@ impl Render for NewTuiAppDialog {
                         .child(Input::new(&self.name_input).id("tui-name-input").small()),
                 )
                 .child(
-                    v_flex()
-                        .gap_1()
-                        .child(field_label("Command", cx))
-                        .child(
-                            Input::new(&self.command_input)
-                                .id("tui-command-input")
-                                .small(),
-                        ),
+                    v_flex().gap_1().child(field_label("Command", cx)).child(
+                        Input::new(&self.command_input)
+                            .id("tui-command-input")
+                            .small(),
+                    ),
                 )
                 .child(
                     h_flex()
@@ -468,11 +462,9 @@ pub fn open_new_tui_dialog(
                         cx.update(|window, cx| {
                             on_done(window, cx);
                             match result {
-                                Ok(()) => notify::success(
-                                    window,
-                                    format!("Created TUI app '{name}'"),
-                                    cx,
-                                ),
+                                Ok(()) => {
+                                    notify::success(window, format!("Created TUI app '{name}'"), cx)
+                                }
                                 Err(err) => notify::error(
                                     window,
                                     format!("Could not create TUI app '{name}': {err}"),

@@ -1018,11 +1018,23 @@ impl Render for SettingsPanel {
             )
             .vertical_scrollbar(&self.scroll);
         let body = if compact {
-            div().flex().flex_col().flex_1().min_h_0().child(nav).child(content)
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(nav)
+                .child(content)
         } else {
             // Not `h_flex`: its `items_center` would stop the content
             // from filling the row's height, which it needs to scroll.
-            div().flex().flex_row().flex_1().min_h_0().child(nav).child(content)
+            div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .min_h_0()
+                .child(nav)
+                .child(content)
         };
         v_flex()
             .id("settings-panel")

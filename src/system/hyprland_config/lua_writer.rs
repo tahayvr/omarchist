@@ -84,12 +84,20 @@ pub fn write_window_rules_lua(window_rules: &[WindowRule]) -> String {
         if let Some(float) = rule.float {
             effect_fields.push(format!("float = {float}"));
         }
-        if let Some(ws) = rule.workspace.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        if let Some(ws) = rule
+            .workspace
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             && WindowRule::is_valid_workspace(ws)
         {
             effect_fields.push(format!("workspace = {}", lua_string(ws)));
         }
-        if let Some(op) = rule.opacity.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        if let Some(op) = rule
+            .opacity
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             && WindowRule::is_valid_opacity(op)
         {
             effect_fields.push(format!("opacity = {}", lua_string(op)));
@@ -255,7 +263,7 @@ mod tests {
     #[test]
     fn lua_string_escapes_quotes_backslashes_and_newlines() {
         assert_eq!(lua_string("a\"b\\c\nd"), "\"a\\\"b\\\\c\\nd\"");
-        assert_eq!(lua_string("nul\01\x1b"), "\"nul\\0001\\027\"");
+        assert_eq!(lua_string("nul\x001\x1b"), "\"nul\\0001\\027\"");
     }
 
     #[test]
@@ -264,7 +272,7 @@ mod tests {
             id: "r1".into(),
             enabled: true,
             match_class: "^(mpv|vlc)$".into(),
-            match_title: "Picture \"in\" Picture\n".into(),
+            match_title: "Picture \"in\"\nPicture".into(),
             float: Some(true),
             workspace: Some("3".into()),
             opacity: Some("0.95 0.85".into()),
@@ -294,10 +302,12 @@ mod tests {
         };
 
         let lua = write_window_rules_lua(&[valid, disabled, injected_ws, injected_size]);
-        assert!(lua.starts_with("if type(o) == \"table\" and type(o.window) == \"function\" then\n"));
+        assert!(
+            lua.starts_with("if type(o) == \"table\" and type(o.window) == \"function\" then\n")
+        );
         assert!(lua.ends_with("\nend\n"));
         assert!(lua.contains(
-            "  o.window({ class = \"^(mpv|vlc)$\", title = \"Picture \\\"in\\\" Picture\\n\" }, \
+            "  o.window({ class = \"^(mpv|vlc)$\", title = \"Picture \\\"in\\\"\\nPicture\" }, \
              { float = true, workspace = \"3\", opacity = \"0.95 0.85\", pin = true, center = true, size = \"900 600\" })"
         ), "got:\n{lua}");
         assert!(!lua.contains("os.execute"));

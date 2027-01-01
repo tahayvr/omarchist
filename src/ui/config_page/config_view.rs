@@ -16,8 +16,8 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use gpui::*;
 use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 use gpui_component::{
     ActiveTheme, Disableable as _, Icon, IndexPath, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -240,7 +240,10 @@ fn load_omarchy_page(page_ix: usize) -> PageLoad {
         }
     }
     let reads: Vec<Read> = read_targets.iter().map(|(_, r)| *r).collect();
-    for ((id, _), val) in read_targets.into_iter().zip(omarchy_settings::read_all(&reads)) {
+    for ((id, _), val) in read_targets
+        .into_iter()
+        .zip(omarchy_settings::read_all(&reads))
+    {
         if let Some(val) = val {
             load.values.push((id, val));
         }
@@ -256,8 +259,8 @@ fn load_omarchy_page(page_ix: usize) -> PageLoad {
         .collect();
     if !dropdowns.is_empty() {
         let next = AtomicUsize::new(0);
-        let found: Mutex<Vec<Option<(&'static str, Vec<Choice>)>>> =
-            Mutex::new((0..dropdowns.len()).map(|_| None).collect());
+        type FoundChoices = Vec<Option<(&'static str, Vec<Choice>)>>;
+        let found: Mutex<FoundChoices> = Mutex::new((0..dropdowns.len()).map(|_| None).collect());
         std::thread::scope(|scope| {
             for _ in 0..PARALLEL_READS.min(dropdowns.len()) {
                 scope.spawn(|| {
@@ -506,13 +509,12 @@ impl ConfigView {
 
         let config_manager = Rc::new(RefCell::new(config_manager));
         let window_rules = cx.new(|_| WindowRulesView::new(config_manager.clone()));
-        subscriptions.push(cx.subscribe(
-            &window_rules,
-            |this, _, event: &WindowRulesEvent, cx| {
+        subscriptions.push(
+            cx.subscribe(&window_rules, |this, _, event: &WindowRulesEvent, cx| {
                 let WindowRulesEvent::Changed = event;
                 this.persist(cx);
-            },
-        ));
+            }),
+        );
 
         let mut this = Self {
             config_manager,
@@ -1231,9 +1233,7 @@ impl ConfigView {
             ShellControl::Plugins => self
                 .plugin_list
                 .update(cx, |view, cx| view.reload(window, cx)),
-            ShellControl::Monitors => self
-                .monitors
-                .update(cx, |view, cx| view.reload(window, cx)),
+            ShellControl::Monitors => self.monitors.update(cx, |view, cx| view.reload(window, cx)),
             ShellControl::WindowRules => {}
         }
     }
@@ -1828,8 +1828,7 @@ impl ConfigView {
                     .small()
                     .tab_stop(false)
                     .icon(
-                        palette::icon(page.icon)
-                            .text_color(Area::of_group(page.group).accent(cx)),
+                        palette::icon(page.icon).text_color(Area::of_group(page.group).accent(cx)),
                     )
                     .label(page.title)
                     .cursor_pointer();

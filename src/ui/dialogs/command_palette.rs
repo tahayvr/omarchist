@@ -227,11 +227,7 @@ fn installed_theme_names() -> Vec<(String, String, &'static str)> {
             } else {
                 "Community"
             };
-            out.push((
-                slug.to_string(),
-                title_case(&slug.replace('-', " ")),
-                kind,
-            ));
+            out.push((slug.to_string(), title_case(&slug.replace('-', " ")), kind));
         }
     }
 
@@ -248,11 +244,15 @@ fn installed_theme_names() -> Vec<(String, String, &'static str)> {
             if slug.starts_with('.') || !seen.insert(slug.to_string()) {
                 continue;
             }
-            out.push((slug.to_string(), title_case(&slug.replace('-', " ")), "System"));
+            out.push((
+                slug.to_string(),
+                title_case(&slug.replace('-', " ")),
+                "System",
+            ));
         }
     }
 
-    out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    out.sort_by_key(|a| a.1.to_lowercase());
     out
 }
 

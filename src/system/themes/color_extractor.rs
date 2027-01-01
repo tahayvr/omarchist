@@ -167,10 +167,22 @@ pub struct ColorPalette {
 fn synthesize_perceptual(srgb_hue_deg: f32, hsl_sat: f32, oklch_l: f32) -> ColorInfo {
     // Convert canonical sRGB hue + saturation at mid lightness into Oklch to
     // obtain its true perceptual Oklab hue angle and chroma scale.
-    let ref_srgb = Srgb::from_color(Hsl::new(srgb_hue_deg, hsl_sat.clamp(0.0, 1.0), 0.5));
+    let max_sat = hsl_sat.clamp(0.0, 1.0);
+    let ref_srgb = Srgb::from_color(Hsl::new(srgb_hue_deg, max_sat, 0.5));
     let ref_oklch = Oklch::from_color(ref_srgb);
-    let target_c = (ref_oklch.chroma * 0.92).clamp(0.05, 0.20);
-    ColorInfo::from_oklch(oklch_l, target_c, ref_oklch.hue.into_positive_degrees())
+    let target_hue = ref_oklch.hue.into_positive_degrees();
+    // Moving Oklch lightness toward the bright/dark ends pushes saturated hues
+    // onto the sRGB gamut wall where HSL saturation spikes to 1.0; back off
+    // chroma until saturation stays moderate.
+    let mut c = (ref_oklch.chroma * 0.85).clamp(0.04, 0.16);
+    for _ in 0..12 {
+        let info = ColorInfo::from_oklch(oklch_l, c, target_hue);
+        if info.saturation() <= max_sat + 0.08 || c <= 0.04 {
+            return info;
+        }
+        c *= 0.82;
+    }
+    ColorInfo::from_oklch(oklch_l, c, target_hue)
 }
 
 fn hue_distance(h1: f32, h2: f32) -> f32 {

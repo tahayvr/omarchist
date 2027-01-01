@@ -112,9 +112,7 @@ pub fn without_require_line(content: &str) -> String {
 /// already in place.
 fn with_require_line(content: &str) -> Option<String> {
     let base: std::borrow::Cow<'_, str> = if content.contains(REQUIRE_DIRECTIVE) {
-        let Some(toggles_pos) = content.find("require(\"default.hypr.toggles\")") else {
-            return None;
-        };
+        let toggles_pos = content.find("require(\"default.hypr.toggles\")")?;
         let has_ours_before = content[..toggles_pos]
             .lines()
             .any(|line| line.trim() == REQUIRE_DIRECTIVE);
@@ -274,7 +272,10 @@ mod tests {
             migrated,
             "require(\"hypr.bindings\")\nrequire(\"hypr.autostart\")\n\nrequire(\"default.hypr.toggles\")\n-- Added by Omarchist\nrequire(\"hypr.omarchist\")\n"
         );
-        assert!(with_require_line(&migrated).is_none(), "idempotent after migration");
+        assert!(
+            with_require_line(&migrated).is_none(),
+            "idempotent after migration"
+        );
 
         let legacy_standalone = "require(\"hypr.autostart\")\nrequire(\"hypr.omarchist\")\nrequire(\"default.hypr.toggles\")\n";
         let migrated_standalone = with_require_line(legacy_standalone).expect("migrated");

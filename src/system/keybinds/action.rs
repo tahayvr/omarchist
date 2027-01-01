@@ -1410,12 +1410,27 @@ mod tests {
         );
 
         for (shortcut_expr, expected_id) in [
-            ("hl.dsp.global(\"omarchy:ipc.omarchy.dock.apps\")", "menu-apps"),
+            (
+                "hl.dsp.global(\"omarchy:ipc.omarchy.dock.apps\")",
+                "menu-apps",
+            ),
             ("hl.dsp.global(\"omarchy:menu.apps\")", "menu-apps"),
-            ("hl.dsp.global(\"omarchy:panel.omarchy.elsewhen\")", "panel-elsewhen"),
-            ("hl.dsp.global(\"omarchy:panel.omarchy.agents\")", "panel-agents"),
-            ("hl.dsp.global(\"omarchy:ipc.notifications.act\")", "notif-act"),
-            ("hl.dsp.global(\"omarchy:ipc.notifications.toggleDnd\")", "notif-dnd"),
+            (
+                "hl.dsp.global(\"omarchy:panel.omarchy.elsewhen\")",
+                "panel-elsewhen",
+            ),
+            (
+                "hl.dsp.global(\"omarchy:panel.omarchy.agents\")",
+                "panel-agents",
+            ),
+            (
+                "hl.dsp.global(\"omarchy:ipc.notifications.act\")",
+                "notif-act",
+            ),
+            (
+                "hl.dsp.global(\"omarchy:ipc.notifications.toggleDnd\")",
+                "notif-dnd",
+            ),
             ("hl.dsp.global(\"omarchy:audio.raise\")", "volume-up"),
         ] {
             assert_eq!(

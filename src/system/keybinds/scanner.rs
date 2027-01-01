@@ -421,10 +421,8 @@ hl.config({{ general = {{ gaps_in = 5 }} }})
             return;
         }
 
-        let dir = std::env::temp_dir().join(format!(
-            "omarchist-scan-hardening-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("omarchist-scan-hardening-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let marker = dir.join("push-to-talk-marker");
         std::fs::write(&marker, "held").unwrap();

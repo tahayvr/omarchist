@@ -40,12 +40,7 @@ const SCALES: &[(&str, &str)] = &[
     ("3", "3×"),
 ];
 
-const ROTATIONS: &[(&str, &str)] = &[
-    ("0", "0°"),
-    ("90", "90°"),
-    ("180", "180°"),
-    ("270", "270°"),
-];
+const ROTATIONS: &[(&str, &str)] = &[("0", "0°"), ("90", "90°"), ("180", "180°"), ("270", "270°")];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelativeSide {
@@ -186,7 +181,11 @@ pub fn refresh_rates_for(monitor: &HyprMonitor, width: u32, height: u32) -> Vec<
         .filter(|((w, h), _)| *w == width && *h == height)
         .map(|(_, hz)| (hz * 100.0).round() / 100.0)
         .collect();
-    if rates.is_empty() && monitor.width == width && monitor.height == height && monitor.refresh_rate > 0.0 {
+    if rates.is_empty()
+        && monitor.width == width
+        && monitor.height == height
+        && monitor.refresh_rate > 0.0
+    {
         rates.push((monitor.refresh_rate * 100.0).round() / 100.0);
     }
     rates.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
@@ -210,8 +209,12 @@ pub fn placed_layout_args(
     if moving_name == anchor_name {
         return None;
     }
-    let moving = monitors.iter().find(|m| m.name == moving_name && !m.disabled)?;
-    let anchor = monitors.iter().find(|m| m.name == anchor_name && !m.disabled)?;
+    let moving = monitors
+        .iter()
+        .find(|m| m.name == moving_name && !m.disabled)?;
+    let anchor = monitors
+        .iter()
+        .find(|m| m.name == anchor_name && !m.disabled)?;
     let (mw, mh) = moving.logical_size();
     let (aw, ah) = anchor.logical_size();
     let (nx, ny) = match side {
@@ -304,7 +307,9 @@ impl MonitorsView {
         self.loading = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_spawn(async { read_monitors_blocking() }).await;
+            let result = cx
+                .background_spawn(async { read_monitors_blocking() })
+                .await;
             this.update_in(cx, |this, _, cx| {
                 this.loading = false;
                 this.loaded_once = true;
@@ -550,7 +555,11 @@ impl MonitorsView {
             .into_any_element()
     }
 
-    fn render_selected_controls(&self, monitor: &HyprMonitor, cx: &mut Context<Self>) -> AnyElement {
+    fn render_selected_controls(
+        &self,
+        monitor: &HyprMonitor,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let name = monitor.name.clone();
         let resolutions = resolutions_for(monitor);
         let rates = refresh_rates_for(monitor, monitor.width, monitor.height);
@@ -593,11 +602,8 @@ impl MonitorsView {
                         PopupMenuItem::new(format!("{w} × {h}"))
                             .checked(checked)
                             .on_click(move |_, window, cx| {
-                                let args = vec![
-                                    "--monitor".to_string(),
-                                    m_name.clone(),
-                                    mode_arg.clone(),
-                                ];
+                                let args =
+                                    vec!["--monitor".to_string(), m_name.clone(), mode_arg.clone()];
                                 view.update(cx, |this, cx| {
                                     this.apply_command(
                                         "omarchy-hyprland-monitor-resolution",
@@ -641,11 +647,8 @@ impl MonitorsView {
                         PopupMenuItem::new(format!("{hz_text} Hz"))
                             .checked(checked)
                             .on_click(move |_, window, cx| {
-                                let args = vec![
-                                    "--monitor".to_string(),
-                                    m_name.clone(),
-                                    mode_arg.clone(),
-                                ];
+                                let args =
+                                    vec!["--monitor".to_string(), m_name.clone(), mode_arg.clone()];
                                 view.update(cx, |this, cx| {
                                     this.apply_command(
                                         "omarchy-hyprland-monitor-resolution",
@@ -680,11 +683,8 @@ impl MonitorsView {
                     let m_name = scale_name.clone();
                     menu.item(PopupMenuItem::new(label).checked(checked).on_click(
                         move |_, window, cx| {
-                            let args = vec![
-                                "--monitor".to_string(),
-                                m_name.clone(),
-                                val.to_string(),
-                            ];
+                            let args =
+                                vec!["--monitor".to_string(), m_name.clone(), val.to_string()];
                             view.update(cx, |this, cx| {
                                 this.apply_command(
                                     "omarchy-hyprland-monitor-scaling",
@@ -723,11 +723,8 @@ impl MonitorsView {
                     let m_name = rot_name.clone();
                     menu.item(PopupMenuItem::new(label).checked(checked).on_click(
                         move |_, window, cx| {
-                            let args = vec![
-                                "--monitor".to_string(),
-                                m_name.clone(),
-                                val.to_string(),
-                            ];
+                            let args =
+                                vec!["--monitor".to_string(), m_name.clone(), val.to_string()];
                             view.update(cx, |this, cx| {
                                 this.apply_command(
                                     "omarchy-hyprland-monitor-rotate",
@@ -872,7 +869,10 @@ impl Render for MonitorsView {
                 .id("monitors-loading")
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child(selectable("monitors-reading", "Reading connected displays…"))
+                .child(selectable(
+                    "monitors-reading",
+                    "Reading connected displays…",
+                ))
                 .into_any_element();
         }
 

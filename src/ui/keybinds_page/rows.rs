@@ -200,14 +200,21 @@ impl RowIndex {
                 if tokens.is_empty() {
                     (0u32, first_ix, ix)
                 } else {
-                    (u32::MAX - best_score, first_ix, u32::MAX as usize - score as usize)
+                    (
+                        u32::MAX - best_score,
+                        first_ix,
+                        u32::MAX as usize - score as usize,
+                    )
                 }
             });
         } else if !tokens.is_empty() {
             matched.sort_by_key(|&(_, score, _)| std::cmp::Reverse(score));
         }
 
-        matched.into_iter().map(|(_, _, entry)| entry.row.clone()).collect()
+        matched
+            .into_iter()
+            .map(|(_, _, entry)| entry.row.clone())
+            .collect()
     }
 }
 
@@ -497,7 +504,12 @@ mod tests {
         });
         assert_eq!(
             descriptions(&grouped),
-            ["Close default", "Close user", "Browser default", "Browser user"]
+            [
+                "Close default",
+                "Close user",
+                "Browser default",
+                "Browser user"
+            ]
         );
     }
 
