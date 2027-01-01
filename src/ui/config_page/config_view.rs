@@ -415,8 +415,6 @@ pub struct ConfigView {
     long_selects: HashMap<&'static str, Entity<SelectState<SearchableVec<KeyboardLayoutItem>>>>,
     /// One text state per number field, keyed by the item id.
     number_inputs: HashMap<&'static str, Entity<InputState>>,
-    /// Paired slider for bounded visual number fields (max - min <= 100).
-    sliders: HashMap<&'static str, Entity<gpui_component::slider::SliderState>>,
     search: Entity<InputState>,
     search_generation: u64,
     active_page: usize,
@@ -529,7 +527,6 @@ impl ConfigView {
             keyboard_layout_select,
             long_selects: HashMap::new(),
             number_inputs: HashMap::new(),
-            sliders: HashMap::new(),
             search,
             search_generation: 0,
             active_page: 0,
@@ -640,45 +637,7 @@ impl ConfigView {
                     InputEvent::Focus => {}
                 },
             ));
-            this.number_inputs.insert(item.id, input.clone());
-            if matches!(item.field, FieldDef::Number { .. })
-                && max > min
-                && (max - min) <= 100.0
-                && step > 0.0
-            {
-                let slider = cx.new(|_| {
-                    gpui_component::slider::SliderState::new()
-                        .min(min as f32)
-                        .max(max as f32)
-                        .step(step as f32)
-                        .default_value(initial.clamp(min, max) as f32)
-                });
-                let paired_input = input.clone();
-                this._subscriptions.push(cx.subscribe_in(
-                    &slider,
-                    window,
-                    move |this, _, event: &gpui_component::slider::SliderEvent, window, cx| {
-                        use gpui_component::slider::{SliderEvent, SliderValue};
-                        let value = match event {
-                            SliderEvent::Change(SliderValue::Single(v))
-                            | SliderEvent::Release(SliderValue::Single(v)) => *v as f64,
-                            _ => return,
-                        };
-                        let clamped = value.clamp(min, max);
-                        let next_value = this.number_value_for(item, clamped);
-                        let text = format_number(clamped);
-                        paired_input.update(cx, |input, cx| {
-                            if input.value() != text {
-                                input.set_value(text, window, cx);
-                            }
-                        });
-                        if matches!(event, SliderEvent::Release(_)) {
-                            this.write_item(item, next_value, cx);
-                        }
-                    },
-                ));
-                this.sliders.insert(item.id, slider);
-            }
+            this.number_inputs.insert(item.id, input);
         }
 
         this.load_page(this.active_page, window, cx);
@@ -1138,17 +1097,9 @@ impl ConfigView {
                 }
                 // Only the fields whose value moved: a reload changes a few
                 // of them, and setting a field's text re-lays it out.
-                let num = self.number_at(item);
-                let text = format_number(num);
+                let text = format_number(self.number_at(item));
                 if input.read(cx).value() != text {
                     input.update(cx, |input, cx| input.set_value(text, window, cx));
-                }
-                if let Some(slider) = self.sliders.get(item.id) {
-                    let target = num as f32;
-                    let current = slider.read(cx).value().end();
-                    if (current - target).abs() > 1e-4 {
-                        slider.update(cx, |s, cx| s.set_value(target, window, cx));
-                    }
                 }
             }
         }
@@ -1357,23 +1308,14 @@ impl ConfigView {
             .filter(|item| matches!(item.field, FieldDef::Number { .. }))
             .filter_map(|item| {
                 let input = self.number_inputs.get(item.id)?.clone();
-                let slider = self.sliders.get(item.id).cloned();
-                let num = self.number_at(item);
-                Some((input, slider, num, format_number(num)))
+                Some((input, format_number(self.number_at(item))))
             })
             .collect();
-        for (input, slider, num, text) in updates {
+        for (input, text) in updates {
             if input.read(cx).focus_handle(cx).is_focused(window) {
                 continue;
             }
             input.update(cx, |input, cx| input.set_value(text, window, cx));
-            if let Some(slider) = slider {
-                let target = num as f32;
-                let current = slider.read(cx).value().end();
-                if (current - target).abs() > 1e-4 {
-                    slider.update(cx, |s, cx| s.set_value(target, window, cx));
-                }
-            }
         }
         if ids.contains(&"kb-layout")
             && let Some(layout) = self
@@ -2028,28 +1970,14 @@ impl ConfigView {
         let control: AnyElement = match &item.field {
             FieldDef::Number { .. } | FieldDef::Pair { .. } => {
                 match self.number_inputs.get(item.id) {
-                    Some(input) => {
-                        let number = NumberInput::new(input)
+                    Some(input) => wrap_tooltip(
+                        NumberInput::new(input)
                             .small()
                             .disabled(disabled)
-                            .w(px(140.));
-                        let control = match self.sliders.get(item.id) {
-                            Some(slider) => h_flex()
-                                .gap_3()
-                                .items_center()
-                                .flex_wrap()
-                                .child(
-                                    gpui_component::slider::Slider::new(slider)
-                                        .w(px(120.))
-                                        .disabled(disabled)
-                                        .tab_stop(false),
-                                )
-                                .child(number)
-                                .into_any_element(),
-                            None => number.into_any_element(),
-                        };
-                        wrap_tooltip(control, gate_tooltip)
-                    }
+                            .w(px(140.))
+                            .into_any_element(),
+                        gate_tooltip,
+                    ),
                     None => div().into_any_element(),
                 }
             }
