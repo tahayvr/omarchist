@@ -19,7 +19,7 @@ cargo fmt
 
 - **Rust:** Edition 2024, Toolchain `1.100.0` (`rust-toolchain.toml`, required by GPUI Kit macros using `str::trim_prefix`).
 - **UI:** `gpui = "=0.3.0"`, `gpui_platform = "=0.3.0"` (`wayland`, `x11`), and GPUI Kit `=1.0.0` (`gpui-component`, `gpui-base`, `gpui-kit`, `gpui-kit-assets`). Every `gpui*` crate is pinned with `=` and must be bumped together to match `gpui-base`'s exact dependency versions.
-- **Target OS:** Omarchy Linux v4 (Quattro), version 4.6+ (`$OMARCHY_PATH`, default `/usr/share/omarchy`; canonical paths live in `src/system/omarchy_paths.rs`).
+- **Target OS:** Omarchy Linux v4 (Quattro), `4.6+` (latest upstream `omacom/omarchy` `v4.6.3`; `$OMARCHY_PATH`, default `/usr/share/omarchy`; canonical paths live in `src/system/omarchy_paths.rs`). Runs a unified **Quickshell** (QtQuick/QML) shell (`shell.json`, modular bar, dock, launcher, notifications, OSD, lock/idle, wallpaper, QML plugins) — **no Waybar, Walker, Mako, SwayOSD, hyprlock, hypridle, or swaybg** — and Lua Hyprland config (`~/.config/hypr/hyprland.lua`).
 
 ## Configuration Directories
 
@@ -46,7 +46,7 @@ Never mix these two directories:
    - Register every keybinding exclusively in `src/ui/shortcuts.rs` (`SHORTCUTS`). Never bind bare printable keys in contexts that can contain an `Input`.
    - GPUI `FocusHandle` is the sole focus source of truth (`src/ui/focus.rs`). Composites (sidebar, grids, step tree, tables) are a single tab stop with roving arrow keys; pages implement `focus_entry(&self, window, cx)`; dialogs use `focus::dialog_body` and `open_confirm_dialog`.
    - Dispatch actions on a specific `FocusHandle` (`this.focus_handle.dispatch_action(...)`), never `window.dispatch_action(...)`.
-   - UI style: sentence case for controls/buttons/menus, uppercase section headings via `ui::heading::section`, semantic area accents via `ui::palette` (no hardcoded `rgb(..)`), `ui::toolbar` headers (320 px `SEARCH_WIDTH`), `ui::explain` hover cards instead of inline help prose, `ui::notify` bottom-right toasts instead of inline status messages, `ui::text::selectable` for displayed values, and responsive layouts at `<640`, `<768`, `<1024`, `>=1024` px (never hide overflow with `overflow_x_hidden()`).
+   - UI style: sentence case for controls/buttons/menus, uppercase section headings via `ui::heading::section`, semantic area accents via `ui::palette` (no hardcoded `rgb(..)`), `ui::toolbar` headers (320 px `SEARCH_WIDTH`), `ui::explain` hover cards instead of inline help prose, `ui::notify` bottom-right toasts instead of inline status messages, `ui::text::selectable` for displayed values, and sidebar-aware responsive layouts via `ui::breakpoints::content_width(window, cx)` at `<640`, `<768`, `<1024`, `>=1024` px (never hide overflow with `overflow_x_hidden()`).
 
 ## Subsystem Contracts
 

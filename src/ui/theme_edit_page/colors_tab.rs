@@ -655,7 +655,7 @@ impl ColorsTab {
                     .border_1()
                     .border_color(ui_theme.border)
                     .bg(darker_bg)
-                    // Mock Waybar / Omarchy top bar pill
+                    // Mock Omarchy shell top bar pill
                     .child(
                         h_flex()
                             .w_full()
