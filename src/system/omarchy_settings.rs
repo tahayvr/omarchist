@@ -320,16 +320,53 @@ pub fn read_from(read: &Read) -> Option<Value> {
 }
 
 /// Reads several values, running each distinct command once (night
-/// light's state and temperature come from one `--status`). Blocking.
+/// light's state and temperature come from one `--status`) and running
+/// distinct commands concurrently when there are more than one. Blocking.
 pub fn read_all(reads: &[Read]) -> Vec<Option<Value>> {
+    let mut unique_cmds: Vec<&'static [&'static str]> = Vec::new();
+    for read in reads {
+        if let Read::Command { argv, .. } = read
+            && !unique_cmds.contains(argv)
+        {
+            unique_cmds.push(*argv);
+        }
+    }
     let mut outputs: std::collections::HashMap<&[&str], Option<(bool, String)>> =
-        std::collections::HashMap::new();
+        std::collections::HashMap::with_capacity(unique_cmds.len());
+    if unique_cmds.len() <= 1 {
+        for argv in unique_cmds {
+            outputs.insert(argv, run_read(argv));
+        }
+    } else {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let collected = std::sync::Mutex::new(Vec::with_capacity(unique_cmds.len()));
+        std::thread::scope(|scope| {
+            for _ in 0..8.min(unique_cmds.len()) {
+                scope.spawn(|| {
+                    loop {
+                        let ix = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&argv) = unique_cmds.get(ix) else {
+                            break;
+                        };
+                        let out = run_read(argv);
+                        collected
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push((argv, out));
+                    }
+                });
+            }
+        });
+        for (argv, out) in collected.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            outputs.insert(argv, out);
+        }
+    }
+
     reads
         .iter()
         .map(|read| match read {
             Read::Command { argv, parse, .. } => {
-                let output = outputs.entry(*argv).or_insert_with(|| run_read(argv));
-                let (success, stdout) = output.as_ref()?;
+                let (success, stdout) = outputs.get(argv)?.as_ref()?;
                 parse_output(*parse, *success, stdout)
             }
             other => read_from(other),
@@ -703,12 +740,7 @@ pub fn shell_json_set(file: &Path, path: &str, value: Value) -> Result<()> {
     if let Some(dir) = target.parent() {
         fs::create_dir_all(dir).map_err(|e| Error::io("Failed to create the config folder", e))?;
     }
-    let tmp: PathBuf = target.with_extension("json.tmp");
-    fs::write(&tmp, content).map_err(|e| Error::io("Failed to write shell.json", e))?;
-    if let Ok(metadata) = fs::metadata(&target) {
-        let _ = fs::set_permissions(&tmp, metadata.permissions());
-    }
-    fs::rename(&tmp, &target).map_err(|e| Error::io("Failed to replace shell.json", e))
+    crate::system::fs::write_atomic(file, content, "shell.json")
 }
 
 fn get_path<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {

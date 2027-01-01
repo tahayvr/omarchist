@@ -84,6 +84,7 @@ struct ScanOutput {
 
 fn run_lua(hyprland_lua: &Path) -> Result<ScanOutput> {
     let mut child = Command::new(lua_binary())
+        .arg("-E")
         .arg("-")
         .arg(hyprland_lua)
         .stdin(Stdio::piped())
@@ -411,5 +412,71 @@ hl.config({{ general = {{ gaps_in = 5 }} }})
         ));
         assert!(matches!(events.last(), Some(ScanEvent::Done { seq: 7 })));
         assert!(!events.iter().any(|e| matches!(e, ScanEvent::Error { .. })));
+    }
+
+    #[test]
+    fn stubs_os_side_effects_and_ignores_non_root_submaps() {
+        if Command::new(lua_binary()).arg("-v").output().is_err() {
+            eprintln!("skipping: lua not installed");
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "omarchist-scan-hardening-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("push-to-talk-marker");
+        std::fs::write(&marker, "held").unwrap();
+        let moved = dir.join("moved-marker");
+
+        let config = dir.join("hyprland.lua");
+        std::fs::write(
+            &config,
+            format!(
+                r#"
+os.remove("{marker}")
+os.rename("{marker}", "{moved}")
+os.execute("rm -f '{marker}'")
+
+hl.bind("SUPER + A", hl.dsp.window.close(), {{ description = "Root before" }})
+
+hl.submap("resize")
+hl.bind("LEFT", hl.dsp.window.resize({{ x = -10, y = 0, relative = true }}), {{ description = "Resize left" }})
+hl.unbind("SUPER + A")
+hl.submap("reset")
+
+hl.define_submap("omarchist-recording", function()
+  hl.bind("ESCAPE", hl.dsp.submap("reset"), {{ description = "Leave recording" }})
+end)
+
+hl.bind("SUPER + B", hl.dsp.window.close(), {{ description = "Root after" }})
+"#,
+                marker = marker.display(),
+                moved = moved.display(),
+            ),
+        )
+        .unwrap();
+
+        let events = run_scan(&config).unwrap();
+        assert!(marker.exists(), "os.remove/rename/execute must be stubbed");
+        assert!(!moved.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let binds: Vec<&ScannedBind> = events
+            .iter()
+            .filter_map(|e| match e {
+                ScanEvent::Bind(b) => Some(b),
+                _ => None,
+            })
+            .collect();
+        let unbinds = events
+            .iter()
+            .filter(|e| matches!(e, ScanEvent::Unbind { .. }))
+            .count();
+        assert_eq!(binds.len(), 2, "only root submap binds emitted: {events:?}");
+        assert_eq!(binds[0].keys, "SUPER + A");
+        assert_eq!(binds[1].keys, "SUPER + B");
+        assert_eq!(unbinds, 0, "submap unbinds must not leak to root");
     }
 }

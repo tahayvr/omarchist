@@ -507,7 +507,8 @@ pub fn unrestorable_siblings<'a>(target: &Keybind, all: &'a [Keybind]) -> Vec<&'
 }
 
 /// Renders the Lua block for `omarchist.lua`. Empty when there is nothing
-/// to emit. Order: every `hl.unbind` first, then restored siblings, then
+/// to emit. Order: every `hl.unbind` first, then restored siblings
+/// (deduplicated by `(chord, description, dispatcher)` identity), then
 /// rebinds, then additions, so the result is independent of override order.
 pub fn emit_keybinds_lua(overrides: &KeybindOverrides) -> String {
     let unbinds: BTreeSet<String> = overrides
@@ -518,12 +519,23 @@ pub fn emit_keybinds_lua(overrides: &KeybindOverrides) -> String {
         .map(|c| c.to_omarchy_string())
         .collect();
 
+    let targeted: std::collections::HashSet<&BindIdentity> = overrides
+        .overrides
+        .iter()
+        .filter_map(Override::target)
+        .collect();
+
     let mut lines = Vec::new();
     for keys in &unbinds {
         lines.push(format!("hl.unbind({})", lua_string(keys)));
     }
+    let mut emitted_restores: std::collections::HashSet<BindIdentity> =
+        std::collections::HashSet::new();
     for spec in overrides.overrides.iter().flat_map(Override::restore) {
-        lines.push(bind_call(spec));
+        let id = spec.identity();
+        if !targeted.contains(&id) && emitted_restores.insert(id) {
+            lines.push(bind_call(spec));
+        }
     }
     for override_ in &overrides.overrides {
         if let Override::Rebind { bind, .. } = override_ {
@@ -1005,5 +1017,62 @@ hl.bind(\"SUPER + SHIFT + R\", hl.dsp.exec_cmd(\"alacritty -e ssh \\\"box\\\"\")
         let lost = unrestorable_siblings(&target, &all);
         assert_eq!(lost.len(), 1);
         assert_eq!(lost[0].seq, 3);
+    }
+
+    #[test]
+    fn stacked_binds_deduplicate_restores_across_multiple_overrides() {
+        let b1 = keybind(
+            1,
+            "ALT + TAB",
+            "Cycle",
+            Dispatcher::Lua("hl.dsp.window.cycle_next()".into()),
+            Origin::Default,
+        );
+        let b2 = keybind(
+            2,
+            "ALT + TAB",
+            "Raise",
+            Dispatcher::Lua("hl.dsp.window.bring_to_top()".into()),
+            Origin::Default,
+        );
+        let b3 = keybind(
+            3,
+            "ALT + TAB",
+            "Notify",
+            Dispatcher::Exec("notify-send switched".into()),
+            Origin::Default,
+        );
+        let all = vec![b1.clone(), b2.clone(), b3.clone()];
+
+        let mut overrides = KeybindOverrides::default();
+        // Disable b1 (restore captures b2 and b3).
+        overrides.upsert(Override::Disable {
+            target: b1.identity(),
+            restore: restore_specs(&b1, &all),
+        });
+        // Rebind b2 (restore captures b1 and b3, upsert prunes b2 from b1's restore;
+        // both overrides still list b3 in `restore`).
+        overrides.upsert(Override::Rebind {
+            target: b2.identity(),
+            bind: BindSpec {
+                keys: "SUPER + TAB".into(),
+                description: "Raise".into(),
+                dispatcher: Dispatcher::Lua("hl.dsp.window.bring_to_top()".into()),
+                options: BindOptions::default(),
+            },
+            restore: vec![BindSpec::from_keybind(&b3)],
+        });
+
+        let lua = emit_keybinds_lua(&overrides);
+        assert_eq!(
+            lua.matches("hl.unbind(\"ALT + TAB\")").count(),
+            1,
+            "chord unbound once: {lua}"
+        );
+        assert_eq!(
+            lua.matches("notify-send switched").count(),
+            1,
+            "remaining sibling b3 restored once, not twice: {lua}"
+        );
     }
 }

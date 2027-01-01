@@ -52,6 +52,7 @@ pub struct BarLayoutView {
     /// A non-tab-stop handle on the settings, to put the keyboard on their
     /// first control.
     form_focus: FocusHandle,
+    _focus_subscriptions: Vec<Subscription>,
 }
 
 impl ShellView for BarLayoutView {
@@ -99,14 +100,29 @@ fn value_text(value: Option<&Value>) -> String {
 }
 
 impl BarLayoutView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let sections: [FocusHandle; 6] = std::array::from_fn(|_| focus::tab_stop(cx));
+        let mut focus_subscriptions = Vec::with_capacity(6);
+        for (ix, handle) in sections.iter().enumerate() {
+            focus_subscriptions.push(cx.on_focus(handle, window, move |this, window, cx| {
+                let section = Section::ALL[ix];
+                if this.selected.map(|s| s.section) != Some(section)
+                    && let Some(at) = this.current(section)
+                {
+                    this.selected = Some(at);
+                    this.sync_form(window, cx);
+                    cx.notify();
+                }
+            }));
+        }
         Self {
             data: ShellData::default(),
-            sections: std::array::from_fn(|_| focus::tab_stop(cx)),
+            sections,
             cursor: [0; 6],
             selected: None,
             form: None,
             form_focus: cx.focus_handle(),
+            _focus_subscriptions: focus_subscriptions,
         }
     }
 
@@ -855,16 +871,6 @@ impl Render for BarLayoutView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(placeholder) = placeholder("bar-layout", &self.data, "the bar", cx) {
             return placeholder;
-        }
-        // Tab landed on a section: its row is the one the settings follow.
-        if let Some(ix) = self.sections.iter().position(|h| h.is_focused(window)) {
-            let section = Section::ALL[ix];
-            if self.selected.map(|s| s.section) != Some(section)
-                && let Some(at) = self.current(section)
-            {
-                self.selected = Some(at);
-                self.sync_form(window, cx);
-            }
         }
         let Some(state) = self.data.state.as_ref() else {
             return div().into_any_element();

@@ -116,15 +116,36 @@ pub fn replay(events: &[ScanEvent], paths: &ScanPaths) -> ScanResult {
 /// Scans the user's `~/.config/hypr/hyprland.lua` and replays it. A scan
 /// is a Lua run of the whole config, so the result is kept and handed out
 /// again while none of the files it could have read changed (see
-/// `ScanInputs`) and it is younger than `SCAN_MAX_AGE`.
+/// `ScanInputs`) and it is younger than `SCAN_MAX_AGE`. Concurrent misses
+/// coalesce under `SCAN_CACHE` so cold-start callers share a single Lua run.
 pub fn scan_keybinds() -> Result<ScanResult> {
     let config_dir = user_hyprland_config_dir()
         .ok_or(crate::error::Error::UnknownDirectory("Hyprland config"))?;
     let inputs = ScanInputs::from_environment(&config_dir);
-    cached_scan(&SCAN_CACHE, &inputs, SCAN_MAX_AGE, || {
+    let (_, result) = cached_scan_full(&SCAN_CACHE, &inputs, SCAN_MAX_AGE, || {
         let events = run_scan(&config_dir.join(HYPRLAND_LUA))?;
-        Ok(replay(&events, &ScanPaths::from_environment()))
-    })
+        let result = replay(&events, &ScanPaths::from_environment());
+        Ok((events, result))
+    })?;
+    Ok(result)
+}
+
+/// Scans `hyprland_lua` and returns its raw events, sharing `SCAN_CACHE`
+/// whenever `hyprland_lua` is the user's `~/.config/hypr/hyprland.lua` so
+/// `ConfigView`'s baseline scan and `scan_keybinds` share one Lua evaluation.
+pub fn scan_config_cached(hyprland_lua: &Path) -> Result<Vec<ScanEvent>> {
+    if let Some(config_dir) = user_hyprland_config_dir()
+        && config_dir.join(HYPRLAND_LUA) == hyprland_lua
+    {
+        let inputs = ScanInputs::from_environment(&config_dir);
+        let (events, _) = cached_scan_full(&SCAN_CACHE, &inputs, SCAN_MAX_AGE, || {
+            let events = run_scan(hyprland_lua)?;
+            let result = replay(&events, &ScanPaths::from_environment());
+            Ok((events, result))
+        })?;
+        return Ok(events);
+    }
+    run_scan(hyprland_lua)
 }
 
 /// Scans again whatever the kept result says: a reload asked for by the
@@ -153,6 +174,7 @@ struct CachedScan {
     /// Files the result names that the folders do not hold.
     sources: Vec<PathBuf>,
     at: Instant,
+    events: Vec<ScanEvent>,
     result: ScanResult,
 }
 
@@ -242,31 +264,31 @@ fn outside_sources(result: &ScanResult, watched: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// `scan`'s result, or the kept one while it is still what a scan would
-/// give. Only a successful scan is kept; the lock is not held while Lua
-/// runs, so callers on other threads are never held up by one another.
+/// give. Only a successful scan is kept. The mutex is held across a cache
+/// miss so concurrent cold-start callers coalesce onto one Lua run rather
+/// than spawning duplicate scanner processes in parallel.
+#[cfg(test)]
 fn cached_scan(
     cache: &Mutex<Option<CachedScan>>,
     inputs: &ScanInputs,
     max_age: Duration,
     scan: impl FnOnce() -> Result<ScanResult>,
 ) -> Result<ScanResult> {
-    let kept = {
-        let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache
-            .as_ref()
-            .filter(|kept| kept.at.elapsed() < max_age)
-            .map(|kept| {
-                (
-                    kept.sources.clone(),
-                    kept.stamps.clone(),
-                    kept.result.clone(),
-                )
-            })
-    };
-    if let Some((sources, kept_stamps, result)) = kept
-        && stamps(&inputs.watched(&sources)) == kept_stamps
+    cached_scan_full(cache, inputs, max_age, || Ok((Vec::new(), scan()?))).map(|(_, r)| r)
+}
+
+fn cached_scan_full(
+    cache: &Mutex<Option<CachedScan>>,
+    inputs: &ScanInputs,
+    max_age: Duration,
+    scan: impl FnOnce() -> Result<(Vec<ScanEvent>, ScanResult)>,
+) -> Result<(Vec<ScanEvent>, ScanResult)> {
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(kept) = guard.as_ref()
+        && kept.at.elapsed() < max_age
+        && stamps(&inputs.watched(&kept.sources)) == kept.stamps
     {
-        return Ok(result);
+        return Ok((kept.events.clone(), kept.result.clone()));
     }
 
     // Stamped before the scan: a file saved while Lua runs makes the next
@@ -274,20 +296,21 @@ fn cached_scan(
     let at = Instant::now();
     let before = inputs.watched(&[]);
     let before_stamps = stamps(&before);
-    let result = scan()?;
+    let (events, result) = scan()?;
     let sources = outside_sources(&result, &before);
     let stamps = if sources.is_empty() {
         before_stamps
     } else {
         stamps(&inputs.watched(&sources))
     };
-    *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedScan {
+    *guard = Some(CachedScan {
         stamps,
         sources,
         at,
+        events: events.clone(),
         result: result.clone(),
     });
-    Ok(result)
+    Ok((events, result))
 }
 
 #[cfg(test)]
@@ -506,6 +529,43 @@ mod tests {
         });
         assert!(failed.is_err());
         assert!(cache.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn concurrent_cold_start_misses_coalesce_into_a_single_scan() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::{Arc, Barrier};
+
+        let fx = Fixture::new("singleflight");
+        let cache = Arc::new(Mutex::new(None));
+        let runs = Arc::new(AtomicU32::new(0));
+        let barrier = Arc::new(Barrier::new(4));
+        let inputs = fx.inputs();
+        let source = fx.0.join("hypr/nested/bindings.lua");
+
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                let cache = cache.clone();
+                let runs = runs.clone();
+                let barrier = barrier.clone();
+                let inputs = inputs.clone();
+                let source = source.clone();
+                scope.spawn(move || {
+                    barrier.wait();
+                    let res = cached_scan(&cache, &inputs, Duration::from_secs(60), || {
+                        runs.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(20));
+                        let mut result = replay(&[bind(1, "/x.lua", "SUPER + K", "K")], &paths());
+                        result.binds[0].source = source;
+                        Ok(result)
+                    })
+                    .unwrap();
+                    assert_eq!(res.binds.len(), 1);
+                });
+            }
+        });
+
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "only one scan ran across 4 threads");
     }
 
     #[test]

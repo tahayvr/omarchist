@@ -6,7 +6,9 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::{
-    ActiveTheme, Icon, IconName, h_flex,
+    ActiveTheme, Icon, IconName, Sizable as _,
+    button::Button,
+    h_flex,
     menu::PopupMenu,
     table::{Column, TableDelegate, TableState},
     tag::Tag,
@@ -39,6 +41,8 @@ pub enum RowKind {
     /// An override whose target no longer exists (an Omarchy update changed
     /// the bind's description or command); only Reset applies.
     Stale,
+    /// An Omarchy action or saved Flow that currently has no active keybind.
+    UnboundAction { origin_label: &'static str },
 }
 
 #[derive(Debug, Clone)]
@@ -128,6 +132,10 @@ impl KeybindRow {
             RowKind::Disabled | RowKind::UnboundByUser | RowKind::Stale
         )
     }
+
+    pub fn summary_group(&self) -> Option<StepGroup> {
+        self.drawn.summary.as_ref().map(|s| s.group)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +145,7 @@ pub enum EmptyReason {
     NoMatches,
     NoConflicts,
     NoModified,
+    NoUnbound,
     Error,
 }
 
@@ -229,6 +238,24 @@ impl KeybindsTableDelegate {
 
     fn render_edit_cell(&self, row: &KeybindRow, row_ix: usize, cx: &App) -> AnyElement {
         let theme = cx.theme();
+        if matches!(row.kind, RowKind::UnboundAction { .. }) {
+            return h_flex()
+                .id(("kb-edit", row_ix))
+                .h_full()
+                .items_center()
+                .text_color(theme.muted_foreground)
+                .hover(|style| style.text_color(theme.foreground))
+                .cursor_pointer()
+                .child(Icon::new(IconName::Plus).size_4())
+                .tooltip(|window, cx| Tooltip::new("Bind…").build(window, cx))
+                .on_click({
+                    let page_focus = self.page_focus.clone();
+                    move |_, window, cx| {
+                        page_focus.dispatch_action(&EditRow(row_ix), window, cx);
+                    }
+                })
+                .into_any_element();
+        }
         if !row.bind.is_rebindable() && row.kind != RowKind::UnboundByUser {
             return explain(
                 ("kb-fn-why", row_ix),
@@ -341,6 +368,15 @@ impl KeybindsTableDelegate {
     }
 
     fn render_source_cell(&self, row: &KeybindRow, row_ix: usize, cx: &App) -> AnyElement {
+        if let RowKind::UnboundAction { origin_label } = &row.kind {
+            return h_flex()
+                .id(("kb-source", row_ix))
+                .gap_1()
+                .items_center()
+                .child(Tag::secondary().rounded(px(0.)).child(*origin_label))
+                .child(Tag::info().rounded(px(0.)).child("Unbound"))
+                .into_any_element();
+        }
         // Folded into the Action cell, a Default origin says nothing worth
         // the space; the other origins and every status still show.
         let origin_tag = (!self.narrow || row.bind.origin != Origin::Default).then(|| {
@@ -358,7 +394,7 @@ impl KeybindsTableDelegate {
         });
 
         let status_tag = match &row.kind {
-            RowKind::Plain => None,
+            RowKind::Plain | RowKind::UnboundAction { .. } => None,
             RowKind::Modified { .. } => Some(Tag::success().rounded(px(0.)).child("Modified")),
             RowKind::Custom => Some(Tag::success().rounded(px(0.)).child("Custom")),
             RowKind::Disabled => Some(Tag::danger().rounded(px(0.)).child("Disabled")),
@@ -434,6 +470,12 @@ impl TableDelegate for KeybindsTableDelegate {
         let Some(row) = self.rows.get(row_ix) else {
             return menu;
         };
+        if matches!(row.kind, RowKind::UnboundAction { .. }) {
+            return menu
+                .action_context(self.page_focus.clone())
+                .menu("Bind…", Box::new(EditRow(row_ix)))
+                .menu("Copy command", Box::new(CopyCommand(row_ix)));
+        }
         let editable = !matches!(row.kind, RowKind::UnboundByUser | RowKind::Stale);
         let can_disable = row.bind.origin != Origin::Omarchist && row.kind == RowKind::Plain;
         // A bind the user added is deleted, not reset: there is no default.
@@ -465,7 +507,29 @@ impl TableDelegate for KeybindsTableDelegate {
         match col_ix {
             0 => self.render_edit_cell(row, row_ix, cx),
             1 => self.render_action_cell(row, row_ix, cx),
-            2 => chips(&row.drawn.keys, row.is_greyed(), cx),
+            2 => {
+                if matches!(row.kind, RowKind::UnboundAction { .. }) {
+                    let page_focus = self.page_focus.clone();
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Button::new(("kb-bind", row_ix))
+                                .outline()
+                                .small()
+                                .tab_stop(false)
+                                .icon(IconName::Plus)
+                                .label("Bind…")
+                                .cursor_pointer()
+                                .on_click(move |_, window, cx| {
+                                    page_focus.dispatch_action(&EditRow(row_ix), window, cx);
+                                }),
+                        )
+                        .into_any_element()
+                } else {
+                    chips(&row.drawn.keys, row.is_greyed(), cx)
+                }
+            }
             3 => self.render_command_cell(row, row_ix, cx),
             _ => self.render_source_cell(row, row_ix, cx),
         }
@@ -502,6 +566,11 @@ impl TableDelegate for KeybindsTableDelegate {
             (None, EmptyReason::NoModified) => (
                 IconName::Inbox,
                 "You have not changed any keybinds yet".to_string(),
+                false,
+            ),
+            (None, EmptyReason::NoUnbound) => (
+                IconName::CircleCheck,
+                "Every Omarchy action and saved flow already has a keybind".to_string(),
                 false,
             ),
             (None, EmptyReason::Error) => (

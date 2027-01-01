@@ -22,6 +22,8 @@ use gpui_component::{
 };
 
 use crate::system::config::hypr_setup::HOOK_RESTORED_MESSAGE;
+use crate::system::flows::Flow;
+use crate::system::flows::store::load_flows;
 use crate::system::hyprland_config::manager;
 use crate::system::keybinds::chord::{Chord, ModMask};
 use crate::system::keybinds::overrides::{KeybindOverrides, Override, restore_specs};
@@ -32,6 +34,7 @@ use crate::ui::focus;
 use crate::ui::keybinds_page::keybind_dialog::{
     DialogMode, KeybindDialog, KeybindDialogEvent, open_keybind_dialog,
 };
+use crate::ui::keybinds_page::keyboard_map::{KeyboardMap, KeyboardMapEvent};
 use crate::ui::keybinds_page::keybinds_table::{
     EmptyReason, KeybindRow, KeybindsTableDelegate, RowKind,
 };
@@ -95,10 +98,19 @@ pub struct ResetRow(pub usize);
 #[action(namespace = keybinds, no_json)]
 pub struct CopyCommand(pub usize);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ViewMode {
+    Table,
+    Keyboard,
+}
+
 pub struct KeybindsView {
     pub focus_handle: FocusHandle,
     scan: Option<ScanResult>,
     overrides: KeybindOverrides,
+    flows: Vec<Flow>,
+    view_mode: ViewMode,
+    keyboard_map: Entity<KeyboardMap>,
     table: Entity<TableState<KeybindsTableDelegate>>,
     search: Entity<InputState>,
     chord_search: Entity<KeystrokeInput>,
@@ -115,7 +127,7 @@ pub struct KeybindsView {
     /// A load asked for while one was running; `true` when it must rescan.
     refresh_pending: Option<bool>,
     /// Every row the scan and the overrides give, built when either changes.
-    index: RowIndex,
+    index: Rc<RowIndex>,
     dialog: Option<(Entity<KeybindDialog>, Subscription)>,
     /// Row to select once the rescan after a save completes.
     pending_reselect: Option<BindIdentity>,
@@ -138,11 +150,34 @@ impl KeybindsView {
             .new(|cx| InputState::new(window, cx).placeholder("Search actions, keys, or commands"));
 
         let chord_search = cx.new(|cx| KeystrokeInput::new(None, true, window, cx));
+        let keyboard_map = cx.new(KeyboardMap::new);
 
         // The table is a tab stop; tabbing into it selects the first row.
         let table_focus = table.read(cx).focus_handle(cx).tab_stop(true);
 
         let subscriptions = vec![
+            cx.subscribe_in(
+                &keyboard_map,
+                window,
+                |this, _, event: &KeyboardMapEvent, window, cx| match event {
+                    KeyboardMapEvent::EditBind(row) => {
+                        let existing = row
+                            .override_ix
+                            .and_then(|ix| this.overrides.overrides.get(ix).cloned());
+                        this.open_dialog(
+                            DialogMode::Edit {
+                                row: row.clone(),
+                                existing,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                    KeyboardMapEvent::AddChord(chord) => {
+                        this.open_dialog(DialogMode::AddChord(chord.clone()), window, cx);
+                    }
+                },
+            ),
             cx.on_focus(&table_focus, window, |this, _, cx| {
                 if this.table.read(cx).selected_row().is_none()
                     && this.table.read(cx).delegate().rows_count(cx) > 0
@@ -187,6 +222,9 @@ impl KeybindsView {
             focus_handle,
             scan: None,
             overrides: KeybindOverrides::default(),
+            flows: Vec::new(),
+            view_mode: ViewMode::Table,
+            keyboard_map,
             table,
             search,
             chord_search,
@@ -199,7 +237,7 @@ impl KeybindsView {
             error: None,
             overrides_broken: false,
             refresh_pending: None,
-            index: RowIndex::default(),
+            index: Rc::new(RowIndex::default()),
             dialog: None,
             pending_reselect: None,
             add_when_loaded: false,
@@ -251,7 +289,8 @@ impl KeybindsView {
                     } else {
                         scan_keybinds()
                     };
-                    (scan, load_overrides())
+                    let flows = load_flows().unwrap_or_default();
+                    (scan, load_overrides(), flows)
                 })
                 .await;
             this.update_in(cx, |this, window, cx| this.apply_scan(scanned, window, cx))
@@ -262,14 +301,16 @@ impl KeybindsView {
 
     fn apply_scan(
         &mut self,
-        (scan, overrides): (
+        (scan, overrides, flows): (
             crate::error::Result<ScanResult>,
             crate::error::Result<KeybindOverrides>,
+            Vec<Flow>,
         ),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.loading = false;
+        self.flows = flows;
         match scan {
             Ok(result) => {
                 self.scan = Some(result);
@@ -346,8 +387,13 @@ impl KeybindsView {
     }
 
     fn focus_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = self.table.read(cx).focus_handle(cx);
-        focus.focus(window, cx);
+        if self.view_mode == ViewMode::Keyboard {
+            let focus = self.keyboard_map.read(cx).focus_handle.clone();
+            focus.focus(window, cx);
+        } else {
+            let focus = self.table.read(cx).focus_handle(cx);
+            focus.focus(window, cx);
+        }
     }
 
     /// Escape in the search box: clear it, or move to the table when it is
@@ -429,6 +475,17 @@ impl KeybindsView {
         let Some(row) = self.row(row_ix, cx) else {
             return;
         };
+        if matches!(row.kind, RowKind::UnboundAction { .. }) {
+            self.open_dialog(
+                DialogMode::AddPreset {
+                    dispatcher: row.bind.dispatcher,
+                    description: row.bind.description,
+                },
+                window,
+                cx,
+            );
+            return;
+        }
         if row.kind == RowKind::UnboundByUser {
             notify::warning(
                 window,
@@ -700,10 +757,10 @@ impl KeybindsView {
     /// Builds every row again from the scan and the overrides; `rebuild_rows`
     /// then only filters and searches them.
     fn rebuild_index(&mut self, cx: &mut Context<Self>) {
-        self.index = match &self.scan {
-            Some(scan) => RowIndex::build(&scan.binds, &self.overrides),
+        self.index = Rc::new(match &self.scan {
+            Some(scan) => RowIndex::build_with_flows(&scan.binds, &self.overrides, &self.flows),
             None => RowIndex::default(),
-        };
+        });
         self.rebuild_rows(cx);
     }
 
@@ -723,7 +780,9 @@ impl KeybindsView {
             EmptyReason::Error
         } else if self.loading {
             EmptyReason::Loading
-        } else if self.scan.as_ref().is_none_or(|s| s.binds.is_empty()) {
+        } else if self.scan.as_ref().is_none_or(|s| s.binds.is_empty())
+            && filter != KeybindFilter::Unbound
+        {
             EmptyReason::NoBinds
         } else if !query.trim().is_empty() || self.chord_query.is_some() {
             EmptyReason::NoMatches
@@ -731,6 +790,7 @@ impl KeybindsView {
             match filter {
                 KeybindFilter::Conflicts => EmptyReason::NoConflicts,
                 KeybindFilter::Modified => EmptyReason::NoModified,
+                KeybindFilter::Unbound => EmptyReason::NoUnbound,
                 _ => EmptyReason::NoMatches,
             }
         };
@@ -765,6 +825,7 @@ impl KeybindsView {
                 let count = match filter {
                     KeybindFilter::Modified => Some(self.index.counts.modified),
                     KeybindFilter::Conflicts => Some(self.index.counts.conflicts),
+                    KeybindFilter::Unbound => Some(self.index.counts.unbound),
                     _ => None,
                 };
                 let label = match count {
@@ -902,6 +963,7 @@ impl KeybindsView {
         if self.chord_search_on {
             self.toggle_chord_search(window, cx);
         }
+        self.view_mode = ViewMode::Table;
         self.filter = KeybindFilter::All;
         let query = query.to_string();
         self.search.update(cx, |input, cx| {
@@ -989,7 +1051,6 @@ impl Render for KeybindsView {
                 this.copy_command(action.0, window, cx);
             }))
             .size_full()
-            .p_4()
             .items_center()
             .child(
                 v_flex()
@@ -1037,7 +1098,40 @@ impl Render for KeybindsView {
                                 }))
                             })
                             .child(toolbar::spacer())
-                            .child(self.render_filters(window, cx))
+                            .when(self.view_mode == ViewMode::Table, |bar| {
+                                bar.child(self.render_filters(window, cx))
+                            })
+                            .child({
+                                let is_keyboard = self.view_mode == ViewMode::Keyboard;
+                                let btn = Button::new("kb-view-toggle")
+                                    .small()
+                                    .icon(
+                                        Icon::new(Icon::empty()).path(if is_keyboard {
+                                            "icons/list.svg"
+                                        } else {
+                                            "icons/keyboard.svg"
+                                        }),
+                                    )
+                                    .label(if is_keyboard { "Table" } else { "Keyboard" })
+                                    .tooltip(if is_keyboard {
+                                        "Switch to keybind table"
+                                    } else {
+                                        "Switch to interactive keyboard map"
+                                    })
+                                    .cursor_pointer();
+                                let btn = if is_keyboard {
+                                    btn.primary()
+                                } else {
+                                    btn.outline()
+                                };
+                                btn.on_click(cx.listener(|this, _, _, cx| {
+                                    this.view_mode = match this.view_mode {
+                                        ViewMode::Table => ViewMode::Keyboard,
+                                        ViewMode::Keyboard => ViewMode::Table,
+                                    };
+                                    cx.notify();
+                                }))
+                            })
                             .child(
                                 Button::new("kb-add")
                                     .primary()
@@ -1074,14 +1168,19 @@ impl Render for KeybindsView {
                             ),
                     )
                     .children(self.render_notice(cx))
-                    .child(
+                    .child(if self.view_mode == ViewMode::Keyboard {
+                        let index = self.index.clone();
+                        self.keyboard_map
+                            .update(cx, |map, cx| map.render_with_index(index, window, cx))
+                    } else {
                         div()
                             .key_context(TABLE_CONTEXT)
                             .flex_1()
                             .min_h_0()
                             .w_full()
-                            .child(DataTable::new(&self.table).stripe(true).bordered(true)),
-                    )
+                            .child(DataTable::new(&self.table).stripe(true).bordered(true))
+                            .into_any_element()
+                    })
                     .child(self.render_footer(cx)),
             )
     }

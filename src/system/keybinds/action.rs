@@ -123,12 +123,27 @@ pub struct OmarchyEntry {
     pub label: &'static str,
     pub group: &'static str,
     pub command: &'static str,
+    /// Global shortcut registered by the Omarchy shell (`$OMARCHY_PATH/default/omarchy/shortcuts`),
+    /// dispatched zero-fork via `hl.dsp.global("omarchy:<shortcut>")` when present.
+    pub shortcut: Option<&'static str>,
+    pub legacy_commands: &'static [&'static str],
+    pub legacy_shortcuts: &'static [&'static str],
 }
 
 macro_rules! entries {
-    ($($id:literal, $label:literal, $group:literal, $command:literal;)*) => {
-        &[$(OmarchyEntry { id: $id, label: $label, group: $group, command: $command },)*]
+    ($($id:literal, $label:literal, $group:literal, $command:literal $(, shortcut = $shortcut:literal)? $(, legacy_cmds = [$($lcmd:literal),* $(,)?])? $(, legacy_shortcuts = [$($lshort:literal),* $(,)?])?;)*) => {
+        &[$(OmarchyEntry {
+            id: $id,
+            label: $label,
+            group: $group,
+            command: $command,
+            shortcut: entries!(@opt $($shortcut)?),
+            legacy_commands: &[$($($lcmd),*)?],
+            legacy_shortcuts: &[$($($lshort),*)?],
+        },)*]
     };
+    (@opt $val:literal) => { Some($val) };
+    (@opt) => { None };
 }
 
 /// Omarchy's own commands, in the order the picker lists them.
@@ -139,67 +154,72 @@ pub const OMARCHY_ACTIONS: &[OmarchyEntry] = entries! {
     "browser", "Browser", "Apps", "omarchy-launch-browser";
     "browser-private", "Browser (private window)", "Apps", "omarchy-launch-browser --private";
     "editor", "Editor", "Apps", "omarchy-launch-editor";
-    "nautilus", "File manager", "Apps", "omarchy-launch-nautilus";
-    "nautilus-cwd", "File manager (current directory)", "Apps", "omarchy-launch-nautilus-cwd";
+    "files", "File manager", "Apps", "omarchy-launch-files", legacy_cmds = ["omarchy-launch-nautilus"];
+    "files-cwd", "File manager (current directory)", "Apps", "omarchy-launch-files-cwd", legacy_cmds = ["omarchy-launch-nautilus-cwd"];
     "spotify", "Music (Spotify)", "Apps", "omarchy-launch-spotify";
     "signal", "Signal", "Apps", "omarchy-launch-signal";
     "1password", "1Password", "Apps", "omarchy-launch-1password";
     "docker-tui", "Docker (lazydocker)", "Apps", "omarchy-launch-tui omarchy-launch-docker-tui";
-    "activity", "Activity monitor (btop)", "Apps", "omarchy-launch-tui btop";
+    "activity", "Activity monitor (btop)", "Apps", "omarchy-launch-tui btop", legacy_cmds = ["omarchy-launch-tui 'btop'"];
     "calculator", "Calculator", "Apps", "omacalc";
     "about", "About Omarchy", "Apps", "omarchy-launch-about";
 
-    "menu", "Omarchy menu", "Menus", "omarchy-menu toggle";
-    "menu-apps", "Apps menu", "Menus", "omarchy-menu toggle apps";
-    "menu-capture", "Capture menu", "Menus", "omarchy-menu toggle capture";
-    "menu-toggle", "Toggle menu", "Menus", "omarchy-menu toggle toggle";
-    "menu-hardware", "Hardware menu", "Menus", "omarchy-menu toggle hardware";
-    "menu-system", "System menu", "Menus", "omarchy-menu toggle system";
-    "menu-background", "Background switcher", "Menus", "omarchy-menu toggle background";
-    "menu-theme", "Theme menu", "Menus", "omarchy-menu toggle theme";
-    "menu-share", "Share menu", "Menus", "omarchy-menu toggle share";
-    "menu-reminder", "Set a reminder", "Menus", "omarchy-menu toggle reminder-set";
-    "menu-keybindings", "Keybindings", "Menus", "omarchy-menu-keybindings";
+    "menu", "Omarchy menu", "Menus", "omarchy-menu toggle", shortcut = "menu.root", legacy_cmds = ["omarchy-menu toggle root", "omarchy-menu toggle 'root'"];
+    "menu-apps", "Apps menu", "Menus", "omarchy-shell omarchy.dock apps", shortcut = "ipc.omarchy.dock.apps", legacy_cmds = ["omarchy-menu toggle apps", "omarchy-menu toggle 'apps'", "omarchy-shell 'omarchy.dock' 'apps'"], legacy_shortcuts = ["menu.apps"];
+    "menu-capture", "Capture menu", "Menus", "omarchy-menu toggle capture", shortcut = "menu.capture", legacy_cmds = ["omarchy-menu toggle 'capture'"];
+    "menu-toggle", "Toggle menu", "Menus", "omarchy-menu toggle toggle", shortcut = "menu.toggle", legacy_cmds = ["omarchy-menu toggle 'toggle'"];
+    "menu-hardware", "Hardware menu", "Menus", "omarchy-menu toggle hardware", shortcut = "menu.hardware", legacy_cmds = ["omarchy-menu toggle 'hardware'"];
+    "menu-system", "System menu", "Menus", "omarchy-menu toggle system", shortcut = "menu.system", legacy_cmds = ["omarchy-menu toggle 'system'"];
+    "menu-background", "Background switcher", "Menus", "omarchy-menu toggle background", shortcut = "menu.background", legacy_cmds = ["omarchy-menu toggle 'background'"];
+    "menu-theme", "Theme menu", "Menus", "omarchy-menu toggle theme", shortcut = "menu.theme", legacy_cmds = ["omarchy-menu toggle 'theme'"];
+    "menu-share", "Share menu", "Menus", "omarchy-menu toggle share", shortcut = "menu.share", legacy_cmds = ["omarchy-menu toggle 'share'"];
+    "menu-reminder", "Set a reminder", "Menus", "omarchy-menu toggle reminder-set", shortcut = "menu.reminder-set", legacy_cmds = ["omarchy-menu toggle 'reminder-set'"];
+    "menu-keybindings", "Keybindings", "Menus", "omarchy-menu-keybindings", shortcut = "menu.learn.keybindings", legacy_cmds = ["omarchy-menu toggle learn.keybindings", "omarchy-menu toggle 'learn.keybindings'"];
     "menu-tmux-keybindings", "Tmux keybindings", "Menus", "omarchy-menu-tmux-keybindings";
     "menu-herdr-keybindings", "Herdr keybindings", "Menus", "omarchy-menu-herdr-keybindings";
 
-    "panel-clipboard", "Clipboard manager", "Panels", "omarchy-shell shell toggle omarchy.clipboard";
-    "panel-emojis", "Emojis", "Panels", "omarchy-shell shell toggle omarchy.emojis";
-    "panel-audio", "Audio", "Panels", "omarchy-shell shell toggle omarchy.audio";
-    "panel-bluetooth", "Bluetooth", "Panels", "omarchy-shell shell toggle omarchy.bluetooth";
-    "panel-monitor", "Display", "Panels", "omarchy-shell shell toggle omarchy.monitor";
-    "panel-clock", "Calendar", "Panels", "omarchy-shell shell toggle omarchy.clock";
-    "panel-network", "Network", "Panels", "omarchy-shell shell toggle omarchy.network";
-    "panel-power", "Power", "Panels", "omarchy-shell shell toggle omarchy.power";
+    "panel-clipboard", "Clipboard manager", "Panels", "omarchy-shell shell toggle omarchy.clipboard", shortcut = "panel.omarchy.clipboard", legacy_cmds = ["omarchy-shell shell toggle 'omarchy.clipboard'"];
+    "panel-emojis", "Emojis", "Panels", "omarchy-shell shell toggle omarchy.emojis", shortcut = "panel.omarchy.emojis", legacy_cmds = ["omarchy-shell shell toggle 'omarchy.emojis'"];
+    "panel-audio", "Audio", "Panels", "omarchy-shell shell toggle omarchy.audio", shortcut = "panel.omarchy.audio", legacy_cmds = ["omarchy-shell shell toggle 'omarchy.audio'"];
+    "panel-bluetooth", "Bluetooth", "Panels", "omarchy-shell shell toggle omarchy.bluetooth", shortcut = "panel.omarchy.bluetooth", legacy_cmds = ["omarchy-shell shell toggle 'omarchy.bluetooth'"];
+    "panel-monitor", "Display", "Panels", "omarchy-shell shell toggle omarchy.monitor", shortcut = "panel.omarchy.monitor", legacy_cmds = ["omarchy-shell shell toggle 'omarchy.monitor'"];
+    "panel-clock", "Calendar", "Panels", "omarchy-shell shell toggle omarchy.clock", shortcut = "panel.omarchy.clock", legacy_cmds = ["omarchy-shell shell toggle 'omarchy.clock'"];
+    "panel-elsewhen", "World clock", "Panels", "omarchy-shell shell toggle omarchy.elsewhen", shortcut = "panel.omarchy.elsewhen", legacy_cmds = ["omarchy-shell shell toggle 'omarchy.elsewhen'"];
+    "panel-network", "Network", "Panels", "omarchy-shell shell toggle omarchy.network", shortcut = "panel.omarchy.network", legacy_cmds = ["omarchy-shell shell toggle 'omarchy.network'"];
+    "panel-power", "Power", "Panels", "omarchy-shell shell toggle omarchy.power", shortcut = "panel.omarchy.power", legacy_cmds = ["omarchy-shell shell toggle 'omarchy.power'"];
+    "panel-agents", "Agents", "Panels", "omarchy-shell shell toggle omarchy.agents", shortcut = "panel.omarchy.agents", legacy_cmds = ["omarchy-shell shell toggle 'omarchy.agents'"];
 
     "screenshot", "Screenshot", "Capture", "omarchy-capture-screenshot";
     "screenrecord", "Screen recording", "Capture", "omarchy-capture-screenrecording --stop-recording || omarchy-menu toggle trigger.capture.screenrecord";
     "color-picker", "Color picker", "Capture", "pkill hyprpicker || hyprpicker -a";
     "ocr", "Extract text from screen (OCR)", "Capture", "omarchy-capture-text";
+    "capture-qr", "Scan QR code", "Capture", "omarchy-capture-qr";
     "webcam-smaller", "Webcam overlay smaller", "Capture", "omarchy-capture-webcam-resize smaller";
     "webcam-larger", "Webcam overlay larger", "Capture", "omarchy-capture-webcam-resize larger";
 
-    "notif-dismiss", "Dismiss last notification", "Notifications", "omarchy-shell notifications dismissOne";
-    "notif-dismiss-all", "Dismiss all notifications", "Notifications", "omarchy-shell notifications dismissAll";
-    "notif-invoke", "Open last notification", "Notifications", "omarchy-shell notifications invokeLast";
-    "notif-history", "Notification history", "Notifications", "omarchy-shell notifications showHistory";
+    "notif-act", "Act on last notification", "Notifications", "omarchy-shell notifications act", shortcut = "ipc.notifications.act", legacy_cmds = ["omarchy-shell 'notifications' 'act'"];
+    "notif-dismiss", "Dismiss last notification", "Notifications", "omarchy-shell notifications dismissOne", shortcut = "ipc.notifications.dismissOne", legacy_cmds = ["omarchy-shell 'notifications' 'dismissOne'"];
+    "notif-dismiss-all", "Dismiss all notifications", "Notifications", "omarchy-shell notifications dismissAll", shortcut = "ipc.notifications.dismissAll", legacy_cmds = ["omarchy-shell 'notifications' 'dismissAll'"];
+    "notif-invoke", "Open last notification", "Notifications", "omarchy-shell notifications invokeLast", shortcut = "ipc.notifications.invokeLast", legacy_cmds = ["omarchy-shell 'notifications' 'invokeLast'"];
+    "notif-history", "Notification history", "Notifications", "omarchy-shell notifications showHistory", shortcut = "ipc.notifications.showHistory", legacy_cmds = ["omarchy-shell 'notifications' 'showHistory'"];
+    "notif-dnd", "Toggle do not disturb", "Notifications", "omarchy-shell notifications toggleDnd", shortcut = "ipc.notifications.toggleDnd", legacy_cmds = ["omarchy-shell 'notifications' 'toggleDnd'"];
     "notif-time", "Show the time", "Notifications", "omarchy-notification-time";
     "notif-battery", "Show battery remaining", "Notifications", "omarchy-notification-battery";
     "notif-weather", "Toggle weather", "Notifications", "omarchy-notification-weather";
     "reminders-show", "Show reminders", "Notifications", "omarchy-reminder show";
     "reminders-clear", "Clear reminders", "Notifications", "omarchy-reminder clear";
 
-    "volume-up", "Volume up", "Media", "omarchy-audio-output-volume raise";
-    "volume-down", "Volume down", "Media", "omarchy-audio-output-volume lower";
-    "volume-mute", "Mute", "Media", "omarchy-audio-output-volume mute-toggle";
+    "volume-up", "Volume up", "Media", "omarchy-audio-output-volume raise", shortcut = "audio.raise", legacy_cmds = ["omarchy-audio-output-volume 'raise'"];
+    "volume-down", "Volume down", "Media", "omarchy-audio-output-volume lower", shortcut = "audio.lower", legacy_cmds = ["omarchy-audio-output-volume 'lower'"];
+    "volume-mute", "Mute", "Media", "omarchy-audio-output-volume mute-toggle", shortcut = "audio.mute-toggle", legacy_cmds = ["omarchy-audio-output-volume 'mute-toggle'"];
     "mic-mute", "Mute microphone", "Media", "omarchy-audio-input-mute";
     "audio-output-switch", "Switch audio output", "Media", "omarchy-audio-output-switch";
     "audio-source-switch", "Switch media source", "Media", "omarchy-audio-source-switch";
-    "media-next", "Next track", "Media", "omarchy-shell media next";
-    "media-previous", "Previous track", "Media", "omarchy-shell media previous";
-    "media-play-pause", "Play / pause", "Media", "omarchy-shell media playPause";
-    "brightness-up", "Brightness up", "Media", "omarchy-brightness-display +5%";
-    "brightness-down", "Brightness down", "Media", "omarchy-brightness-display 5%-";
+    "media-next", "Next track", "Media", "omarchy-shell media next", shortcut = "ipc.media.next", legacy_cmds = ["omarchy-shell 'media' 'next'"];
+    "media-previous", "Previous track", "Media", "omarchy-shell media previous", shortcut = "ipc.media.previous", legacy_cmds = ["omarchy-shell 'media' 'previous'"];
+    "media-play-pause", "Play / pause", "Media", "omarchy-shell media playPause", shortcut = "ipc.media.playPause", legacy_cmds = ["omarchy-shell 'media' 'playPause'"];
+    "brightness-up", "Brightness up", "Media", "omarchy-brightness-display +5%", shortcut = "brightness.raise";
+    "brightness-down", "Brightness down", "Media", "omarchy-brightness-display 5%-", shortcut = "brightness.lower";
     "kbd-brightness-up", "Keyboard brightness up", "Media", "omarchy-brightness-keyboard up";
     "kbd-brightness-down", "Keyboard brightness down", "Media", "omarchy-brightness-keyboard down";
     "kbd-backlight-cycle", "Keyboard backlight cycle", "Media", "omarchy-brightness-keyboard cycle";
@@ -218,22 +238,80 @@ pub const OMARCHY_ACTIONS: &[OmarchyEntry] = entries! {
     "monitor-scale-down", "Monitor scaling down", "Display", "omarchy-hyprland-monitor-scaling down";
     "laptop-display", "Toggle laptop display", "Display", "omarchy-hyprland-monitor-internal toggle";
     "laptop-mirror", "Toggle laptop display mirroring", "Display", "omarchy-hyprland-monitor-internal-mirror toggle";
-    "touchpad-toggle", "Toggle touchpad", "Display", "omarchy-toggle-touchpad";
+    "touchpad-toggle", "Toggle touchpad", "Display", "omarchy-device-touchpad", legacy_cmds = ["omarchy-toggle-touchpad"];
 
     "lock", "Lock the screen", "System", "omarchy-system-lock";
     "screensaver", "Screensaver", "System", "omarchy-launch-screensaver";
-    "dictation", "Toggle dictation", "System", "voxtype record toggle";
+    "dictation", "Toggle dictation", "System", "omarchy-dictation toggle", legacy_cmds = ["omarchy-dictation", "voxtype record toggle"];
     "agent", "Agent", "System", "omarchy-agent --pick";
     "transcode", "Transcode", "System", "omarchy-transcode";
     "eject", "Eject media", "System", "eject";
 };
 
 pub fn omarchy_entry(id: &str) -> Option<&'static OmarchyEntry> {
-    OMARCHY_ACTIONS.iter().find(|e| e.id == id)
+    let canonical = match id {
+        "nautilus" => "files",
+        "nautilus-cwd" => "files-cwd",
+        other => other,
+    };
+    OMARCHY_ACTIONS.iter().find(|e| e.id == canonical)
 }
 
 fn omarchy_entry_for_command(command: &str) -> Option<&'static OmarchyEntry> {
-    OMARCHY_ACTIONS.iter().find(|e| e.command == command)
+    OMARCHY_ACTIONS
+        .iter()
+        .find(|e| e.command == command || e.legacy_commands.contains(&command))
+}
+
+fn omarchy_entry_for_shortcut(shortcut: &str) -> Option<&'static OmarchyEntry> {
+    OMARCHY_ACTIONS
+        .iter()
+        .find(|e| e.shortcut == Some(shortcut) || e.legacy_shortcuts.contains(&shortcut))
+}
+
+fn parse_shortcuts_file(content: &str) -> std::collections::HashSet<String> {
+    let mut set = std::collections::HashSet::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        if let (Some(kind), Some(target), None) = (parts.next(), parts.next(), parts.next())
+            && kind.chars().all(|c| c.is_ascii_alphabetic())
+        {
+            set.insert(format!("{kind}.{target}"));
+        }
+    }
+    set
+}
+
+fn registered_shell_shortcuts() -> &'static std::collections::HashSet<String> {
+    static SHORTCUTS: std::sync::OnceLock<std::collections::HashSet<String>> =
+        std::sync::OnceLock::new();
+    SHORTCUTS.get_or_init(|| {
+        let path = crate::system::omarchy_paths::omarchy_install_dir()
+            .join("default")
+            .join("omarchy")
+            .join("shortcuts");
+        std::fs::read_to_string(path)
+            .map(|content| parse_shortcuts_file(&content))
+            .unwrap_or_default()
+    })
+}
+
+/// Parses `hl.dsp.global("omarchy:<shortcut>")` and returns `<shortcut>`.
+fn parse_omarchy_global_shortcut(expr: &str) -> Option<&str> {
+    let expr = expr.trim();
+    let args = expr
+        .strip_prefix("hl.dsp.global(")?
+        .strip_suffix(')')?
+        .trim();
+    let inner = args
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| args.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))?;
+    inner.strip_prefix("omarchy:")
 }
 
 // MARK: Window actions
@@ -313,9 +391,9 @@ impl WorkspaceTarget {
 
     fn parse(code: &str) -> Option<Self> {
         match code {
-            "e+1" | "+1" => Some(WorkspaceTarget::Next),
-            "e-1" | "-1" => Some(WorkspaceTarget::Previous),
-            "previous" => Some(WorkspaceTarget::Former),
+            "e+1" | "+1" | "m+1" => Some(WorkspaceTarget::Next),
+            "e-1" | "-1" | "m-1" => Some(WorkspaceTarget::Previous),
+            "previous" | "previous_per_monitor" => Some(WorkspaceTarget::Former),
             n => n.parse().ok().map(WorkspaceTarget::Number),
         }
     }
@@ -339,6 +417,7 @@ pub enum WindowActionKind {
     MoveToWorkspace,
     ToggleScratchpad,
     MoveToScratchpad,
+    ToggleQuakeConsole,
     FocusNextMonitor,
     FocusPreviousMonitor,
     MoveWorkspaceToMonitor,
@@ -362,7 +441,7 @@ pub enum WindowParam {
 }
 
 impl WindowActionKind {
-    pub const ALL: [WindowActionKind; 24] = [
+    pub const ALL: [WindowActionKind; 25] = [
         WindowActionKind::Close,
         WindowActionKind::ToggleFloating,
         WindowActionKind::Fullscreen,
@@ -379,6 +458,7 @@ impl WindowActionKind {
         WindowActionKind::MoveToWorkspace,
         WindowActionKind::ToggleScratchpad,
         WindowActionKind::MoveToScratchpad,
+        WindowActionKind::ToggleQuakeConsole,
         WindowActionKind::FocusNextMonitor,
         WindowActionKind::FocusPreviousMonitor,
         WindowActionKind::MoveWorkspaceToMonitor,
@@ -406,6 +486,7 @@ impl WindowActionKind {
             WindowActionKind::MoveToWorkspace => "move-to-workspace",
             WindowActionKind::ToggleScratchpad => "toggle-scratchpad",
             WindowActionKind::MoveToScratchpad => "move-to-scratchpad",
+            WindowActionKind::ToggleQuakeConsole => "toggle-quake-console",
             WindowActionKind::FocusNextMonitor => "focus-next-monitor",
             WindowActionKind::FocusPreviousMonitor => "focus-previous-monitor",
             WindowActionKind::MoveWorkspaceToMonitor => "move-workspace-to-monitor",
@@ -439,6 +520,7 @@ impl WindowActionKind {
             WindowActionKind::MoveToWorkspace => "Move window to workspace",
             WindowActionKind::ToggleScratchpad => "Toggle scratchpad",
             WindowActionKind::MoveToScratchpad => "Move window to scratchpad",
+            WindowActionKind::ToggleQuakeConsole => "Toggle Quake console",
             WindowActionKind::FocusNextMonitor => "Focus next monitor",
             WindowActionKind::FocusPreviousMonitor => "Focus previous monitor",
             WindowActionKind::MoveWorkspaceToMonitor => "Move workspace to monitor",
@@ -468,7 +550,8 @@ impl WindowActionKind {
             WindowActionKind::SwitchWorkspace
             | WindowActionKind::MoveToWorkspace
             | WindowActionKind::ToggleScratchpad
-            | WindowActionKind::MoveToScratchpad => "Workspace",
+            | WindowActionKind::MoveToScratchpad
+            | WindowActionKind::ToggleQuakeConsole => "Workspace",
             WindowActionKind::FocusNextMonitor
             | WindowActionKind::FocusPreviousMonitor
             | WindowActionKind::MoveWorkspaceToMonitor => "Monitor",
@@ -578,6 +661,9 @@ impl WindowAction {
             WindowActionKind::MoveToScratchpad => {
                 "hl.dsp.window.move({ workspace = \"special:scratchpad\", follow = false })".into()
             }
+            WindowActionKind::ToggleQuakeConsole => {
+                "hl.dsp.workspace.toggle_special(\"qconsole\")".into()
+            }
             WindowActionKind::FocusNextMonitor => "hl.dsp.focus({ monitor = \"+1\" })".into(),
             WindowActionKind::FocusPreviousMonitor => "hl.dsp.focus({ monitor = \"-1\" })".into(),
             WindowActionKind::MoveWorkspaceToMonitor => {
@@ -599,9 +685,34 @@ impl WindowAction {
         }
     }
 
-    /// Recognises the expressions [`Self::lua`] produces, tolerating
-    /// whitespace and key-order differences.
+    /// The keybind Lua expression, preferring Omarchy Quattro's per-monitor
+    /// `o.workspaces.*` helpers for numbered workspaces when `bootstrap.lua`
+    /// is installed.
+    pub fn bind_lua(&self, quattro_installed: bool) -> String {
+        if quattro_installed {
+            match (self.kind, self.workspace) {
+                (WindowActionKind::SwitchWorkspace, WorkspaceTarget::Number(n)) => {
+                    return format!("o.workspaces.focus({n})");
+                }
+                (WindowActionKind::MoveToWorkspace, WorkspaceTarget::Number(n)) => {
+                    return if self.follow {
+                        format!("o.workspaces.move_window({n})")
+                    } else {
+                        format!("o.workspaces.move_window({n}, false)")
+                    };
+                }
+                _ => {}
+            }
+        }
+        self.lua()
+    }
+
+    /// Recognises the expressions [`Self::lua`] and [`Self::bind_lua`] produce,
+    /// tolerating whitespace and key-order differences.
     pub fn parse(expr: &str) -> Option<Self> {
+        if let Some(ws_action) = Self::parse_omarchy_workspace(expr) {
+            return Some(ws_action);
+        }
         let (name, args) = split_call(expr)?;
         let table = parse_table(&args);
         let str_arg = |key: &str| table.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
@@ -624,6 +735,9 @@ impl WindowAction {
             "window.bring_to_top" => action(WindowActionKind::BringToTop),
             "workspace.toggle_special" if literal == "scratchpad" => {
                 action(WindowActionKind::ToggleScratchpad)
+            }
+            "workspace.toggle_special" if literal == "qconsole" => {
+                action(WindowActionKind::ToggleQuakeConsole)
             }
             "group.toggle" => action(WindowActionKind::ToggleGroup),
             "group.next" => action(WindowActionKind::GroupNext),
@@ -681,6 +795,47 @@ impl WindowAction {
                 let mut a = WindowAction::new(WindowActionKind::Resize);
                 a.dx = str_arg("x")?.parse().ok()?;
                 a.dy = str_arg("y")?.parse().ok()?;
+                Some(a)
+            }
+            _ => None,
+        }
+    }
+
+    fn parse_omarchy_workspace(expr: &str) -> Option<Self> {
+        let rest = expr.trim().strip_prefix("o.workspaces.")?;
+        let open = rest.find('(')?;
+        let name = &rest[..open];
+        let args = rest[open + 1..].strip_suffix(')')?.trim();
+        match name {
+            "focus" => {
+                let n: u8 = args.parse().ok()?;
+                let mut a = WindowAction::new(WindowActionKind::SwitchWorkspace);
+                a.workspace = WorkspaceTarget::Number(n);
+                Some(a)
+            }
+            "move_window" => {
+                let (first, tail) = match args.split_once(',') {
+                    Some((f, t)) => (f.trim(), Some(t.trim())),
+                    None => (args, None),
+                };
+                let n: u8 = first.parse().ok()?;
+                let follow = match tail {
+                    None | Some("true") => true,
+                    Some("false") => false,
+                    Some(tbl) => {
+                        let parsed = parse_table(tbl);
+                        !parsed.iter().any(|(k, v)| k == "silent" && v == "true")
+                    }
+                };
+                let mut a = WindowAction::new(WindowActionKind::MoveToWorkspace);
+                a.workspace = WorkspaceTarget::Number(n);
+                a.follow = follow;
+                Some(a)
+            }
+            "move_to_monitor" => {
+                let dir = args.trim_matches('"').trim_matches('\'');
+                let mut a = WindowAction::new(WindowActionKind::MoveWorkspaceToMonitor);
+                a.direction = Direction::parse(dir)?;
                 Some(a)
             }
             _ => None,
@@ -883,12 +1038,52 @@ impl Action {
         }
     }
 
+    /// The dispatcher to write into a Hyprland keybind (`omarchist.lua` /
+    /// `keybinds.json`). Unlike [`Self::dispatcher`] (which Flows use and which
+    /// emits `hl.dsp.*` / `Exec`), this uses Omarchy 4.6's zero-fork global
+    /// shell shortcuts (`hl.dsp.global("omarchy:...")`) when registered in
+    /// `$OMARCHY_PATH/default/omarchy/shortcuts`, and `o.workspaces.*` for
+    /// numbered workspace switches/moves when `bootstrap.lua` is installed.
+    pub fn bind_dispatcher(&self) -> Dispatcher {
+        self.bind_dispatcher_with(
+            registered_shell_shortcuts(),
+            crate::system::omarchy_paths::is_quattro_installed(),
+        )
+    }
+
+    fn bind_dispatcher_with(
+        &self,
+        shortcuts: &std::collections::HashSet<String>,
+        quattro_installed: bool,
+    ) -> Dispatcher {
+        match self {
+            Action::Omarchy(entry) => {
+                if let Some(shortcut) = entry.shortcut
+                    && shortcuts.contains(shortcut)
+                {
+                    Dispatcher::Lua(format!("hl.dsp.global(\"omarchy:{shortcut}\")"))
+                } else {
+                    Dispatcher::Exec(entry.command.to_string())
+                }
+            }
+            Action::Window(action) => Dispatcher::Lua(action.bind_lua(quattro_installed)),
+            _ => self.dispatcher(),
+        }
+    }
+
     /// Reads a dispatcher back into builder terms. `None` for Lua
     /// expressions the builder cannot express and for Lua functions.
     pub fn from_dispatcher(dispatcher: &Dispatcher) -> Option<Action> {
         match dispatcher {
             Dispatcher::Function => None,
-            Dispatcher::Lua(expr) => WindowAction::parse(expr).map(Action::Window),
+            Dispatcher::Lua(expr) => {
+                if let Some(shortcut) = parse_omarchy_global_shortcut(expr)
+                    && let Some(entry) = omarchy_entry_for_shortcut(shortcut)
+                {
+                    return Some(Action::Omarchy(entry));
+                }
+                WindowAction::parse(expr).map(Action::Window)
+            }
             Dispatcher::Exec(command) => Some(Self::from_exec(command)),
         }
     }
@@ -1185,6 +1380,102 @@ mod tests {
         }
         assert!(WindowAction::parse("hl.dsp.window.drag()").is_none());
         assert!(WindowAction::parse("hl.dsp.send_key_state({})").is_none());
+    }
+
+    #[test]
+    fn omarchy_4_6_3_shortcuts_workspaces_and_legacy_commands_round_trip() {
+        let shortcuts = parse_shortcuts_file(
+            "# comment\nmenu root\nipc omarchy.dock.apps\npanel omarchy.elsewhen\npanel omarchy.agents\nipc notifications.act\nipc notifications.toggleDnd\naudio raise\n",
+        );
+
+        let menu = Action::Omarchy(omarchy_entry("menu").unwrap());
+        assert_eq!(
+            menu.bind_dispatcher_with(&shortcuts, true),
+            Dispatcher::Lua("hl.dsp.global(\"omarchy:menu.root\")".into())
+        );
+        assert_eq!(
+            menu.bind_dispatcher_with(&std::collections::HashSet::new(), false),
+            Dispatcher::Exec("omarchy-menu toggle".into())
+        );
+        // Flows still get Exec from Action::dispatcher().
+        assert_eq!(
+            menu.dispatcher(),
+            Dispatcher::Exec("omarchy-menu toggle".into())
+        );
+        assert_eq!(
+            Action::from_dispatcher(&Dispatcher::Lua(
+                "hl.dsp.global(\"omarchy:menu.root\")".into()
+            )),
+            Some(menu)
+        );
+
+        for (shortcut_expr, expected_id) in [
+            ("hl.dsp.global(\"omarchy:ipc.omarchy.dock.apps\")", "menu-apps"),
+            ("hl.dsp.global(\"omarchy:menu.apps\")", "menu-apps"),
+            ("hl.dsp.global(\"omarchy:panel.omarchy.elsewhen\")", "panel-elsewhen"),
+            ("hl.dsp.global(\"omarchy:panel.omarchy.agents\")", "panel-agents"),
+            ("hl.dsp.global(\"omarchy:ipc.notifications.act\")", "notif-act"),
+            ("hl.dsp.global(\"omarchy:ipc.notifications.toggleDnd\")", "notif-dnd"),
+            ("hl.dsp.global(\"omarchy:audio.raise\")", "volume-up"),
+        ] {
+            assert_eq!(
+                Action::from_dispatcher(&Dispatcher::Lua(shortcut_expr.into())),
+                Some(Action::Omarchy(omarchy_entry(expected_id).unwrap())),
+                "{shortcut_expr}"
+            );
+        }
+
+        for (cmd, expected_id) in [
+            ("omarchy-dictation toggle", "dictation"),
+            ("omarchy-dictation", "dictation"),
+            ("voxtype record toggle", "dictation"),
+            ("omarchy-shell omarchy.dock apps", "menu-apps"),
+            ("omarchy-menu toggle apps", "menu-apps"),
+            ("omarchy-launch-files", "files"),
+            ("omarchy-launch-nautilus", "files"),
+            ("omarchy-device-touchpad", "touchpad-toggle"),
+            ("omarchy-toggle-touchpad", "touchpad-toggle"),
+            ("omarchy-capture-qr", "capture-qr"),
+        ] {
+            assert_eq!(
+                Action::from_dispatcher(&Dispatcher::Exec(cmd.into())),
+                Some(Action::Omarchy(omarchy_entry(expected_id).unwrap())),
+                "{cmd}"
+            );
+        }
+
+        // Quattro workspace dispatchers vs fallback hl.dsp.*
+        let mut switch_ws = WindowAction::new(WindowActionKind::SwitchWorkspace);
+        switch_ws.workspace = WorkspaceTarget::Number(4);
+        assert_eq!(
+            Action::Window(switch_ws.clone()).bind_dispatcher_with(&shortcuts, true),
+            Dispatcher::Lua("o.workspaces.focus(4)".into())
+        );
+        assert_eq!(
+            Action::Window(switch_ws.clone()).bind_dispatcher_with(&shortcuts, false),
+            Dispatcher::Lua("hl.dsp.focus({ workspace = \"4\" })".into())
+        );
+        assert_eq!(
+            WindowAction::parse("o.workspaces.focus(4)"),
+            Some(switch_ws)
+        );
+
+        let mut move_ws = WindowAction::new(WindowActionKind::MoveToWorkspace);
+        move_ws.workspace = WorkspaceTarget::Number(7);
+        move_ws.follow = false;
+        assert_eq!(
+            Action::Window(move_ws.clone()).bind_dispatcher_with(&shortcuts, true),
+            Dispatcher::Lua("o.workspaces.move_window(7, false)".into())
+        );
+        assert_eq!(
+            WindowAction::parse("o.workspaces.move_window(7, false)"),
+            Some(move_ws)
+        );
+
+        assert_eq!(
+            WindowAction::parse("hl.dsp.workspace.toggle_special(\"qconsole\")").map(|a| a.kind),
+            Some(WindowActionKind::ToggleQuakeConsole)
+        );
     }
 
     #[test]

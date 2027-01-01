@@ -772,8 +772,8 @@ impl ActionBuilder {
         }
     }
 
-    /// The dispatcher to save. A kept Lua expression wins while nothing
-    /// replaces it.
+    /// The dispatcher to save for a Flow step. A kept Lua expression wins
+    /// while nothing replaces it.
     pub fn dispatcher(&self, cx: &App) -> Result<Dispatcher, String> {
         if self.kind == ActionKind::Window
             && self.window.is_none()
@@ -782,6 +782,19 @@ impl ActionBuilder {
             return Ok(Dispatcher::Lua(expr.clone()));
         }
         self.action(cx).map(|a| a.dispatcher())
+    }
+
+    /// The dispatcher to save into a Hyprland keybind (`keybinds.json` /
+    /// `omarchist.lua`), preferring zero-fork `hl.dsp.global("omarchy:...")`
+    /// and `o.workspaces.*` helpers where installed.
+    pub fn bind_dispatcher(&self, cx: &App) -> Result<Dispatcher, String> {
+        if self.kind == ActionKind::Window
+            && self.window.is_none()
+            && let Some(expr) = &self.kept_lua
+        {
+            return Ok(Dispatcher::Lua(expr.clone()));
+        }
+        self.action(cx).map(|a| a.bind_dispatcher())
     }
 
     /// A description for a new bind, derived from the chosen action.
@@ -1127,7 +1140,11 @@ impl ActionBuilder {
             return None;
         }
         let theme = cx.theme();
-        let dispatcher = self.dispatcher(cx).ok()?;
+        let dispatcher = if self.kind_strip {
+            self.bind_dispatcher(cx).ok()?
+        } else {
+            self.dispatcher(cx).ok()?
+        };
         Some(
             h_flex()
                 .gap_2()

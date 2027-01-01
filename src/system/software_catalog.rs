@@ -216,6 +216,89 @@ pub const OTHER_ICON: &str = "icons/package.svg";
 pub const OTHER_GROUP: &str = "other";
 const OTHER_TITLE: &str = "Other";
 
+/// Dedicated Software categories for installed Omarchy web apps and TUI launchers.
+pub const WEBAPPS_GROUP: &str = "webapps";
+pub const TUIS_GROUP: &str = "tuis";
+pub const WEBAPP_PREFIX: &str = "webapp.";
+pub const TUI_PREFIX: &str = "tui.";
+
+/// Whether `group_id` is one of the user-managed launcher shelves (`Web apps` or `TUI apps`).
+pub fn is_launcher_group(group_id: &str) -> bool {
+    matches!(group_id, WEBAPPS_GROUP | TUIS_GROUP)
+}
+
+/// Builds the dedicated `Web apps` and `TUI apps` groups from installed user `.desktop` entries.
+pub fn launcher_groups(apps: &[DesktopApp]) -> Vec<SoftwareGroup> {
+    let webapps = apps
+        .iter()
+        .filter(|app| app.user_owned && app.is_webapp())
+        .map(|app| SoftwareItem {
+            id: format!("{WEBAPP_PREFIX}{}", app.id),
+            label: app.name.clone(),
+            description: app.webapp_url.clone(),
+            icon: None,
+            install: None,
+            remove: Some(Side {
+                key: format!("remove.{WEBAPP_PREFIX}{}", app.id),
+                action: String::new(),
+                when: Some("true".to_string()),
+                disabled: None,
+            }),
+        })
+        .collect();
+
+    let tuis = apps
+        .iter()
+        .filter(|app| app.user_owned && app.is_tui_launcher())
+        .map(|app| SoftwareItem {
+            id: format!("{TUI_PREFIX}{}", app.id),
+            label: app.name.clone(),
+            description: app.tui_command.clone(),
+            icon: None,
+            install: None,
+            remove: Some(Side {
+                key: format!("remove.{TUI_PREFIX}{}", app.id),
+                action: String::new(),
+                when: Some("true".to_string()),
+                disabled: None,
+            }),
+        })
+        .collect();
+
+    vec![
+        SoftwareGroup {
+            id: WEBAPPS_GROUP.to_string(),
+            title: "Web apps".to_string(),
+            icon: "icons/globe.svg",
+            apps: true,
+            items: webapps,
+        },
+        SoftwareGroup {
+            id: TUIS_GROUP.to_string(),
+            title: "TUI apps".to_string(),
+            icon: "icons/square-terminal.svg",
+            apps: true,
+            items: tuis,
+        },
+    ]
+}
+
+/// Replaces (or appends) the `Web apps` and `TUI apps` groups at the end of `groups`.
+pub fn sync_launcher_groups(groups: &mut Vec<SoftwareGroup>, apps: &[DesktopApp]) {
+    groups.retain(|g| !is_launcher_group(&g.id));
+    groups.extend(launcher_groups(apps));
+}
+
+/// If `item_id` names a web app or TUI launcher (`webapp.<id>` / `tui.<id>`),
+/// returns `(is_webapp, desktop_id)`.
+pub fn parse_launcher_item_id(item_id: &str) -> Option<(bool, &str)> {
+    if let Some(id) = item_id.strip_prefix(WEBAPP_PREFIX) {
+        Some((true, id))
+    } else {
+        item_id.strip_prefix(TUI_PREFIX).map(|id| (false, id))
+    }
+}
+
 /// One entry of the menu, with only the fields this page reads. Every
 /// field is optional so the user's extensions can override one field of an
 /// entry and keep the rest, as Omarchy's own merge does.
@@ -778,6 +861,16 @@ pub fn app_icons(groups: &[SoftwareGroup], apps: &[DesktopApp]) -> HashMap<Strin
     let fold = |s: &str| s.to_lowercase();
     let mut icons = HashMap::new();
     for item in groups.iter().filter(|g| g.apps).flat_map(|g| &g.items) {
+        if let Some((_, desktop_id)) = parse_launcher_item_id(&item.id) {
+            if let Some(icon) = apps
+                .iter()
+                .find(|app| app.id == desktop_id)
+                .and_then(|app| app.icon.clone())
+            {
+                icons.insert(item.id.clone(), icon);
+            }
+            continue;
+        }
         let label = fold(&item.label);
         let short = label.strip_suffix(" desktop").unwrap_or(&label).to_string();
         let file = fold(leaf(&item.id));
@@ -1002,27 +1095,169 @@ pub fn statuses(items: &[&SoftwareItem]) -> HashMap<String, Status> {
         .collect()
 }
 
-/// Runs a menu action as the shell's menu does: `bash -lc`, detached in a
-/// session of its own so it outlives this window, with Omarchy's `bin` on
-/// the login shell's path. Nearly every action opens Omarchy's floating
-/// terminal itself.
-pub fn run_action(side: &Side) -> Result<()> {
+/// How a spawned menu action ended, once its root shell process exits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionOutcome {
+    pub success: bool,
+    pub code: Option<i32>,
+    pub stderr: Option<String>,
+}
+
+/// Shared handle populated once a spawned menu action's root shell exits.
+pub type ActionHandle = std::sync::Arc<(Mutex<Option<ActionOutcome>>, std::sync::Condvar)>;
+
+/// Whether a menu action opens an interactive terminal window of its own.
+pub fn is_terminal_action(action: &str) -> bool {
+    action.contains("xdg-terminal-exec")
+        || action.contains("omarchy-launch-floating-terminal-with-presentation")
+}
+
+/// Formats captured stderr/stdout bytes into a concise single-line toast detail.
+pub fn clean_error_output(bytes: &[u8]) -> Option<String> {
+    let raw = String::from_utf8_lossy(bytes);
+    // Strip simple CSI ANSI sequences (`\x1b[...m`) if present.
+    let mut stripped = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            let _ = chars.next();
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+        } else {
+            stripped.push(ch);
+        }
+    }
+    let lines: Vec<&str> = stripped
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let joined = lines.join(" · ");
+    let clean = joined
+        .strip_prefix("Error:")
+        .or_else(|| joined.strip_prefix("error:"))
+        .map(str::trim)
+        .unwrap_or(&joined);
+    if clean.is_empty() {
+        None
+    } else if clean.chars().count() > 220 {
+        let truncated: String = clean.chars().take(219).collect();
+        Some(format!("{truncated}…"))
+    } else {
+        Some(clean.to_string())
+    }
+}
+
+/// Waits up to `timeout` for `handle` to finish, returning its outcome if it exited.
+pub fn wait_action_outcome(
+    handle: &ActionHandle,
+    timeout: std::time::Duration,
+) -> Option<ActionOutcome> {
+    let (lock, cvar) = &**handle;
+    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(outcome) = guard.as_ref() {
+        return Some(outcome.clone());
+    }
+    let (guard, _) = cvar
+        .wait_timeout_while(guard, timeout, |out| out.is_none())
+        .unwrap_or_else(|e| e.into_inner());
+    guard.clone()
+}
+
+/// Runs a menu action as the shell's menu does (`bash -lc`, detached in its
+/// own process group), while capturing stderr from non-terminal failures so
+/// callers can report why a command failed if it exits non-zero.
+pub fn run_action_tracked(side: &Side) -> Result<ActionHandle> {
+    use std::io::Read;
     use std::os::unix::process::CommandExt;
+    use std::sync::{Arc, Condvar};
+    use std::time::Duration;
+
     log::info!("Running the menu's {}: {}", side.key, side.action);
+    let capture_stderr = !is_terminal_action(&side.action);
     let mut child = Command::new("bash")
         .args(["-lc", &side.action])
         .env_remove("MALLOC_CONF")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(if capture_stderr {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .process_group(0)
         .spawn()
         .map_err(|e| Error::io("Failed to run the menu action", e))?;
-    // Reaped on a thread of its own, so it never lingers as a zombie.
+
+    let stderr_state = Arc::new((Mutex::new((Vec::<u8>::new(), false)), Condvar::new()));
+    if let Some(mut pipe) = child.stderr.take() {
+        let stderr_state = stderr_state.clone();
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 1024];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let (lock, _) = &*stderr_state;
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        let remaining = 8192usize.saturating_sub(guard.0.len());
+                        if remaining > 0 {
+                            guard.0.extend_from_slice(&chunk[..n.min(remaining)]);
+                        }
+                        if guard.0.len() >= 8192 {
+                            break;
+                        }
+                    }
+                }
+            }
+            let (lock, cvar) = &*stderr_state;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            guard.1 = true;
+            cvar.notify_all();
+        });
+    } else {
+        let (lock, _) = &*stderr_state;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).1 = true;
+    }
+
+    let handle: ActionHandle = Arc::new((Mutex::new(None), Condvar::new()));
+    let reaper_handle = handle.clone();
     std::thread::spawn(move || {
-        let _ = child.wait();
+        let status = child.wait();
+        let stderr = if capture_stderr {
+            let (lock, cvar) = &*stderr_state;
+            let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let (guard, _) = cvar
+                .wait_timeout_while(guard, Duration::from_millis(120), |(_, eof)| !*eof)
+                .unwrap_or_else(|e| e.into_inner());
+            clean_error_output(&guard.0)
+        } else {
+            None
+        };
+        let outcome = ActionOutcome {
+            success: status.as_ref().is_ok_and(|s| s.success()),
+            code: status.ok().and_then(|s| s.code()),
+            stderr,
+        };
+        let (lock, cvar) = &*reaper_handle;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(outcome);
+        cvar.notify_all();
     });
-    Ok(())
+    Ok(handle)
+}
+
+/// Runs a menu action as the shell's menu does: `bash -lc`, detached in a
+/// session of its own so it outlives this window, with Omarchy's `bin` on
+/// the login shell's path. Nearly every action opens Omarchy's floating
+/// terminal itself.
+pub fn run_action(side: &Side) -> Result<()> {
+    run_action_tracked(side).map(|_| ())
 }
 
 #[cfg(test)]
@@ -1330,6 +1565,8 @@ mod tests {
             wm_class: id.to_string(),
             terminal: false,
             webapp_url: None,
+            tui_command: None,
+            user_owned: false,
         };
         let mut claude_web = app("Claude Code", "Claude Code", Some("/web.png"));
         claude_web.webapp_url = Some("https://claude.ai".into());
@@ -1518,6 +1755,89 @@ mod tests {
         assert!(answers["true"]);
         assert!(!answers["false"]);
         assert!(answers["[[ 1 == 1 ]]"]);
+    }
+
+    #[test]
+    fn launcher_groups_surface_user_webapps_and_tuis_with_icons() {
+        let user_web = DesktopApp {
+            id: "Linear".into(),
+            name: "Linear".into(),
+            exec: "omarchy-launch-webapp \"https://linear.app\"".into(),
+            icon: Some(PathBuf::from("/icons/linear.png")),
+            wm_class: "linear.app".into(),
+            terminal: false,
+            webapp_url: Some("https://linear.app".into()),
+            tui_command: None,
+            user_owned: true,
+        };
+        let system_tui = DesktopApp {
+            id: "system-btop".into(),
+            name: "System btop".into(),
+            exec: "xdg-terminal-exec -e btop".into(),
+            icon: None,
+            wm_class: "btop".into(),
+            terminal: false,
+            webapp_url: None,
+            tui_command: Some("btop".into()),
+            user_owned: false,
+        };
+        let user_tui = DesktopApp {
+            id: "LazyDocker".into(),
+            name: "LazyDocker".into(),
+            exec: "xdg-terminal-exec --app-id=TUI.float -e lazydocker".into(),
+            icon: Some(PathBuf::from("/icons/lazydocker.svg")),
+            wm_class: "LazyDocker".into(),
+            terminal: false,
+            webapp_url: None,
+            tui_command: Some("lazydocker".into()),
+            user_owned: true,
+        };
+        let apps = [user_web, system_tui, user_tui];
+        let groups = launcher_groups(&apps);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].id, WEBAPPS_GROUP);
+        assert_eq!(groups[0].items.len(), 1);
+        assert_eq!(groups[0].items[0].id, "webapp.Linear");
+        assert_eq!(
+            groups[0].items[0].description.as_deref(),
+            Some("https://linear.app")
+        );
+        assert_eq!(groups[1].id, TUIS_GROUP);
+        assert_eq!(groups[1].items.len(), 1, "system entries are excluded");
+        assert_eq!(groups[1].items[0].id, "tui.LazyDocker");
+        assert_eq!(
+            groups[1].items[0].description.as_deref(),
+            Some("lazydocker")
+        );
+
+        let icons = app_icons(&groups, &apps);
+        assert_eq!(
+            icons.get("webapp.Linear"),
+            Some(&PathBuf::from("/icons/linear.png"))
+        );
+        assert_eq!(
+            icons.get("tui.LazyDocker"),
+            Some(&PathBuf::from("/icons/lazydocker.svg"))
+        );
+    }
+
+    #[test]
+    fn tracked_non_terminal_action_captures_fast_failure_stderr() {
+        let side = Side {
+            key: "install.broken".into(),
+            action: "echo 'Error: package database locked' >&2; exit 1".into(),
+            when: None,
+            disabled: None,
+        };
+        let handle = run_action_tracked(&side).expect("spawned");
+        let outcome = wait_action_outcome(&handle, std::time::Duration::from_secs(3))
+            .expect("finished quickly");
+        assert!(!outcome.success);
+        assert_eq!(outcome.code, Some(1));
+        assert_eq!(
+            outcome.stderr.as_deref(),
+            Some("package database locked")
+        );
     }
 
     /// Omarchy's real menu parses, every install and remove row with an

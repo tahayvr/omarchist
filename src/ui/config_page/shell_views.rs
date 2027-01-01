@@ -19,11 +19,15 @@ use crate::ui::text::selectable;
 
 pub mod bar_layout;
 pub mod dock_pins;
+pub mod monitors;
 pub mod plugin_list;
+pub mod window_rules;
 
 pub use bar_layout::BarLayoutView;
 pub use dock_pins::DockPinsView;
+pub use monitors::MonitorsView;
 pub use plugin_list::PluginListView;
+pub use window_rules::{WindowRulesEvent, WindowRulesView};
 
 pub mod shell_nav {
     gpui::actions!(

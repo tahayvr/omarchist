@@ -28,8 +28,8 @@ use crate::system::keybinds::keymap::is_bindable_key;
 use crate::system::keybinds::overrides::{
     BindSpec, Override, restore_specs, unrestorable_siblings,
 };
-use crate::system::keybinds::{BindIdentity, Dispatcher, Keybind, Origin};
-use crate::ui::focus;
+use crate::system::keybinds::{BindIdentity, BindOptions, Dispatcher, Keybind, Origin};
+use crate::ui::focus::{self, FocusableSwitch};
 use crate::ui::keybinds_page::action_builder::{ActionBuilder, ActionBuilderEvent};
 use crate::ui::keybinds_page::chord_chips::chord_chips;
 use crate::ui::keybinds_page::keybinds_table::{KeybindRow, RowKind};
@@ -43,7 +43,9 @@ pub enum DialogMode {
         existing: Option<Override>,
     },
     Add,
-    /// A new bind whose action is already chosen (a flow assigning its keybind).
+    /// A new bind prefilled with a key chord from the visual keyboard map.
+    AddChord(Chord),
+    /// A new bind whose action is already chosen (a flow or unbound action).
     AddPreset {
         dispatcher: Dispatcher,
         description: String,
@@ -76,6 +78,7 @@ pub struct KeybindDialog {
     /// The user typed a description, so the builder stops suggesting one.
     description_edited: bool,
     chord: Option<Chord>,
+    options: BindOptions,
     chord_error: Option<String>,
     syncing: bool,
     conflicts: Vec<String>,
@@ -97,9 +100,14 @@ impl KeybindDialog {
     ) -> Self {
         let original = match &mode {
             DialogMode::Edit { row, .. } => Some(&row.bind),
+            DialogMode::Add | DialogMode::AddChord(_) | DialogMode::AddPreset { .. } => None,
+        };
+        let chord = match &mode {
+            DialogMode::Edit { row, .. } => Some(row.bind.chord.clone()),
+            DialogMode::AddChord(c) => Some(c.clone()),
             DialogMode::Add | DialogMode::AddPreset { .. } => None,
         };
-        let chord = original.map(|b| b.chord.clone());
+        let options = original.map(|b| b.options).unwrap_or_default();
         let keys_value = chord
             .as_ref()
             .map(Chord::to_omarchy_string)
@@ -189,6 +197,7 @@ impl KeybindDialog {
             builder,
             description_edited: !description_value.is_empty(),
             chord,
+            options,
             chord_error: None,
             syncing: false,
             conflicts: Vec::new(),
@@ -204,14 +213,14 @@ impl KeybindDialog {
     fn original(&self) -> Option<&Keybind> {
         match &self.mode {
             DialogMode::Edit { row, .. } => Some(&row.bind),
-            DialogMode::Add | DialogMode::AddPreset { .. } => None,
+            DialogMode::Add | DialogMode::AddChord(_) | DialogMode::AddPreset { .. } => None,
         }
     }
 
     fn row(&self) -> Option<&KeybindRow> {
         match &self.mode {
             DialogMode::Edit { row, .. } => Some(row.as_ref()),
-            DialogMode::Add | DialogMode::AddPreset { .. } => None,
+            DialogMode::Add | DialogMode::AddChord(_) | DialogMode::AddPreset { .. } => None,
         }
     }
 
@@ -239,7 +248,10 @@ impl KeybindDialog {
         cx: &mut Context<Self>,
     ) {
         if self.description_edited
-            || !matches!(self.mode, DialogMode::Add | DialogMode::AddPreset { .. })
+            || !matches!(
+                self.mode,
+                DialogMode::Add | DialogMode::AddChord(_) | DialogMode::AddPreset { .. }
+            )
         {
             return;
         }
@@ -289,7 +301,7 @@ impl KeybindDialog {
         self.confirm_pending = false;
 
         let exclude = self.original().map(Keybind::identity);
-        let release = self.original().is_some_and(|b| b.options.release);
+        let release = self.options.release;
         self.conflicts = match &self.chord {
             Some(chord) => binds_on_chord(&self.binds, chord, release, exclude.as_ref())
                 .into_iter()
@@ -323,7 +335,7 @@ impl KeybindDialog {
         };
         let description = self.description.read(cx).value().trim().to_string();
         let dispatcher = match &self.builder {
-            Some(builder) => builder.read(cx).dispatcher(cx)?,
+            Some(builder) => builder.read(cx).bind_dispatcher(cx)?,
             None => return Err("This keybind runs a Lua function and cannot be re-bound".into()),
         };
         if self.original().is_none() && description.is_empty() {
@@ -334,11 +346,13 @@ impl KeybindDialog {
             keys: chord.to_omarchy_string(),
             description,
             dispatcher,
-            options: self.original().map(|b| b.options).unwrap_or_default(),
+            options: self.options,
         };
 
         let override_ = match &self.mode {
-            DialogMode::Add | DialogMode::AddPreset { .. } => Override::Add { bind },
+            DialogMode::Add | DialogMode::AddChord(_) | DialogMode::AddPreset { .. } => {
+                Override::Add { bind }
+            }
             DialogMode::Edit { existing, row } => match existing {
                 // A bind that is already overridden keeps the sibling list
                 // captured when it was; a Disabled bind's siblings are
@@ -588,6 +602,43 @@ impl Render for KeybindDialog {
                     cx,
                 ))
                 .child(self.render_action(cx))
+                .when(rebindable, |this| {
+                    this.child(
+                        v_flex()
+                            .gap_1p5()
+                            .pt_1()
+                            .child(
+                                FocusableSwitch::new("kb-opt-repeating")
+                                    .between()
+                                    .label("Repeat while held")
+                                    .checked(self.options.repeating)
+                                    .on_change(cx.listener(|this, checked, _, cx| {
+                                        this.options.repeating = *checked;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                FocusableSwitch::new("kb-opt-locked")
+                                    .between()
+                                    .label("Allow on lock screen")
+                                    .checked(self.options.locked)
+                                    .on_change(cx.listener(|this, checked, _, cx| {
+                                        this.options.locked = *checked;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                FocusableSwitch::new("kb-opt-release")
+                                    .between()
+                                    .label("Trigger on key release")
+                                    .checked(self.options.release)
+                                    .on_change(cx.listener(|this, checked, _, cx| {
+                                        this.options.release = *checked;
+                                        this.recompute(cx);
+                                    })),
+                            ),
+                    )
+                })
                 .when(!self.conflicts.is_empty(), |this| {
                     let list = self.conflicts.join(", ");
                     let text = format!(
@@ -619,7 +670,7 @@ pub fn open_keybind_dialog(
 ) -> Entity<KeybindDialog> {
     let title = match &mode {
         DialogMode::Edit { .. } => "Edit keybind",
-        DialogMode::Add | DialogMode::AddPreset { .. } => "Add keybind",
+        DialogMode::Add | DialogMode::AddChord(_) | DialogMode::AddPreset { .. } => "Add keybind",
     };
     let dialog = cx.new(|cx| KeybindDialog::new(mode, binds, window, cx));
     let view = dialog.clone();

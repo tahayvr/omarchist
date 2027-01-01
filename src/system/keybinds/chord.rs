@@ -173,10 +173,115 @@ impl fmt::Display for Chord {
     }
 }
 
-/// X11 keycode (evdev + 8) → US keysym for the layout-independent keycodes
-/// Omarchy's defaults use (workspace rows and the bracket/punctuation keys),
-/// matching the fallback table in `omarchy-menu-keybindings`.
+/// X11 keycode (evdev + 8) → active-layout keysym name for physical keyboard
+/// keycodes, resolved once through `xkbcommon` against the system's active XKB
+/// layout (`/etc/vconsole.conf` `XKBLAYOUT`/`XKBVARIANT`, or `hyprctl -j
+/// getoption input:kb_layout`), falling back to the US-QWERTY table when
+/// unavailable or in unit tests.
 pub fn keycode_to_keysym(code: u32) -> Option<&'static str> {
+    static ACTIVE_MAP: std::sync::OnceLock<std::collections::HashMap<u32, String>> =
+        std::sync::OnceLock::new();
+    let map = ACTIVE_MAP.get_or_init(|| {
+        let (layout, variant) = detect_active_xkb_layout();
+        build_xkb_keycode_map(&layout, &variant)
+    });
+    if let Some(sym) = map.get(&code) {
+        return Some(sym.as_str());
+    }
+    us_qwerty_keycode_to_keysym(code)
+}
+
+/// Resolves a layout-dependent physical X11 keycode (`10..=61` and ISO `94`)
+/// under the given XKB `layout` and `variant` using `xkbcommon`, falling back
+/// to the US-QWERTY table if XKB compilation fails.
+pub fn keycode_keysym_for_layout(code: u32, layout: &str, variant: &str) -> Option<String> {
+    if !is_resolvable_keycode(code) {
+        return None;
+    }
+    build_xkb_keycode_map(layout, variant)
+        .remove(&code)
+        .or_else(|| us_qwerty_keycode_to_keysym(code).map(str::to_string))
+}
+
+fn is_resolvable_keycode(code: u32) -> bool {
+    (10..=61).contains(&code) || code == 94
+}
+
+fn build_xkb_keycode_map(layout: &str, variant: &str) -> std::collections::HashMap<u32, String> {
+    use xkbcommon::xkb;
+    let mut out = std::collections::HashMap::new();
+    let first_layout = layout.split(',').next().unwrap_or("").trim();
+    let first_variant = variant.split(',').next().unwrap_or("").trim();
+    if first_layout.is_empty() {
+        return out;
+    }
+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let Some(keymap) = xkb::Keymap::new_from_names(
+        &context,
+        "",
+        "",
+        first_layout,
+        first_variant,
+        None,
+        xkb::KEYMAP_COMPILE_NO_FLAGS,
+    ) else {
+        return out;
+    };
+    for code in (10..=61).chain(std::iter::once(94)) {
+        let syms = keymap.key_get_syms_by_level(xkb::Keycode::new(code), 0, 0);
+        if let Some(&sym) = syms.first()
+            && sym != xkb::Keysym::NoSymbol
+        {
+            let name = xkb::keysym_get_name(sym);
+            if !name.is_empty() {
+                out.insert(code, name);
+            }
+        }
+    }
+    out
+}
+
+fn detect_active_xkb_layout() -> (String, String) {
+    #[cfg(test)]
+    {
+        return ("us".to_string(), String::new());
+    }
+    #[cfg(not(test))]
+    {
+        if let Ok(vconsole) = std::fs::read_to_string("/etc/vconsole.conf") {
+            let parse_key = |wanted: &str| -> Option<String> {
+                vconsole.lines().find_map(|line| {
+                    let rest = line.trim().strip_prefix(wanted)?.strip_prefix('=')?;
+                    let val = rest.trim().trim_matches('"').trim_matches('\'').trim();
+                    (!val.is_empty()).then(|| val.to_string())
+                })
+            };
+            if let Some(layout) = parse_key("XKBLAYOUT") {
+                let variant = parse_key("XKBVARIANT").unwrap_or_default();
+                return (layout, variant);
+            }
+        }
+        if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
+            let read_opt = |opt: &str| -> Option<String> {
+                let output = std::process::Command::new("hyprctl")
+                    .args(["-j", "getoption", opt])
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .ok()?;
+                let json: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+                let s = json.get("str")?.as_str()?.trim();
+                (!s.is_empty() && s != "[[EMPTY]]").then(|| s.to_string())
+            };
+            if let Some(layout) = read_opt("input:kb_layout") {
+                let variant = read_opt("input:kb_variant").unwrap_or_default();
+                return (layout, variant);
+            }
+        }
+        ("us".to_string(), String::new())
+    }
+}
+
+fn us_qwerty_keycode_to_keysym(code: u32) -> Option<&'static str> {
     Some(match code {
         10 => "1",
         11 => "2",
@@ -192,6 +297,8 @@ pub fn keycode_to_keysym(code: u32) -> Option<&'static str> {
         21 => "equal",
         34 => "bracketleft",
         35 => "bracketright",
+        49 => "grave",
+        51 => "backslash",
         59 => "comma",
         60 => "period",
         61 => "slash",
@@ -256,5 +363,30 @@ mod tests {
         let json = serde_json::to_string(&chord).unwrap();
         assert_eq!(json, r#"{"mods":65,"key":"K"}"#);
         assert_eq!(serde_json::from_str::<Chord>(&json).unwrap(), chord);
+    }
+
+    #[test]
+    fn xkb_resolves_keycodes_across_layouts() {
+        assert_eq!(
+            keycode_keysym_for_layout(10, "us", "").as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            keycode_keysym_for_layout(49, "us", "").as_deref(),
+            Some("grave")
+        );
+        // French AZERTY: code 10 (top-left digit) is ampersand, code 24 (Q position) is 'a'.
+        if let Some(fr_24) = keycode_keysym_for_layout(24, "fr", "") {
+            assert_eq!(fr_24, "a");
+            assert_eq!(
+                keycode_keysym_for_layout(10, "fr", "").as_deref(),
+                Some("ampersand")
+            );
+        }
+        // German QWERTZ: code 29 (Y position) is 'z'.
+        if let Some(de_29) = keycode_keysym_for_layout(29, "de", "") {
+            assert_eq!(de_29, "z");
+        }
+        assert!(keycode_keysym_for_layout(99, "us", "").is_none());
     }
 }

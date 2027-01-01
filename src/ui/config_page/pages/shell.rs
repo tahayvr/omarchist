@@ -31,7 +31,7 @@ macro_rules! shell_control {
             description: $desc,
             field: FieldDef::Shell($control),
             when: None,
-            disabled_by: None,
+            gated_by: None,
         }
     };
 }

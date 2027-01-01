@@ -11,6 +11,8 @@
 // values can never end up pinned in the file.
 use serde_json::Value;
 
+use crate::types::hyprland_config::WindowRule;
+
 pub fn write_lua_config(overrides: &Value) -> String {
     let mut output = String::new();
     output.push_str(
@@ -57,11 +59,95 @@ fn lua_literal(value: &Value) -> String {
     }
 }
 
-/// Renders `omarchist.lua` in full: the settings, the keybind overrides
-/// block (see `keybinds::overrides::emit_keybinds_lua`), and the submap the
-/// keystroke recorder relies on (see `keybinds::submap`).
+/// Renders enabled, validated declarative window rules as `o.window(match, rules)`
+/// calls inside a `type(o) == "table" and type(o.window) == "function"` guard.
+pub fn write_window_rules_lua(window_rules: &[WindowRule]) -> String {
+    let mut lines = Vec::new();
+    for rule in window_rules {
+        if !rule.enabled || rule.validate().is_err() {
+            continue;
+        }
+        let mut match_fields = Vec::new();
+        let class = rule.match_class.trim();
+        if !class.is_empty() {
+            match_fields.push(format!("class = {}", lua_string(class)));
+        }
+        let title = rule.match_title.trim();
+        if !title.is_empty() {
+            match_fields.push(format!("title = {}", lua_string(title)));
+        }
+        if match_fields.is_empty() {
+            continue;
+        }
+
+        let mut effect_fields = Vec::new();
+        if let Some(float) = rule.float {
+            effect_fields.push(format!("float = {float}"));
+        }
+        if let Some(ws) = rule.workspace.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && WindowRule::is_valid_workspace(ws)
+        {
+            effect_fields.push(format!("workspace = {}", lua_string(ws)));
+        }
+        if let Some(op) = rule.opacity.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && WindowRule::is_valid_opacity(op)
+        {
+            effect_fields.push(format!("opacity = {}", lua_string(op)));
+        }
+        if rule.fullscreen {
+            effect_fields.push("fullscreen = true".to_string());
+        }
+        if rule.pin {
+            effect_fields.push("pin = true".to_string());
+        }
+        if rule.center {
+            effect_fields.push("center = true".to_string());
+        }
+        if let Some(sz) = rule.size.as_deref()
+            && let Some((w, h)) = WindowRule::normalized_size(sz)
+        {
+            let normalized = format!("{w} {h}");
+            effect_fields.push(format!("size = {}", lua_string(&normalized)));
+        }
+        if effect_fields.is_empty() {
+            continue;
+        }
+
+        lines.push(format!(
+            "  o.window({{ {} }}, {{ {} }})",
+            match_fields.join(", "),
+            effect_fields.join(", ")
+        ));
+    }
+
+    if lines.is_empty() {
+        return String::new();
+    }
+
+    format!(
+        "if type(o) == \"table\" and type(o.window) == \"function\" then\n{}\nend\n",
+        lines.join("\n")
+    )
+}
+
+/// Renders `omarchist.lua` in full: the settings, declarative window rules,
+/// the keybind overrides block, and the submap the keystroke recorder relies on.
 pub fn render_omarchist_lua(overrides: &Value, keybinds_lua: &str) -> String {
+    render_omarchist_lua_with_rules(overrides, &[], keybinds_lua)
+}
+
+/// Renders `omarchist.lua` including declarative `o.window` rules.
+pub fn render_omarchist_lua_with_rules(
+    overrides: &Value,
+    window_rules: &[WindowRule],
+    keybinds_lua: &str,
+) -> String {
     let mut output = write_lua_config(overrides);
+    let rules_lua = write_window_rules_lua(window_rules);
+    if !rules_lua.is_empty() {
+        output.push_str("\n-- Window rules (managed on the Configuration page)\n");
+        output.push_str(&rules_lua);
+    }
     if !keybinds_lua.is_empty() {
         output.push_str("\n-- Keybinds (managed on the Keybinds page)\n");
         output.push_str(keybinds_lua);
@@ -74,15 +160,29 @@ pub fn render_omarchist_lua(overrides: &Value, keybinds_lua: &str) -> String {
     output
 }
 
-/// A double-quoted Lua string literal. Newlines are escaped too so a
-/// value can never break out of the single-line calls this file emits.
+/// A `%q`-equivalent double-quoted Lua string literal: quotes, backslashes,
+/// newlines, carriage returns, NUL bytes, and all ASCII control characters are
+/// escaped so no input can ever break out of a single-line Lua literal.
 pub(crate) fn lua_string(s: &str) -> String {
-    let escaped = s
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r");
-    format!("\"{}\"", escaped)
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c if (c as u32) < 0x20 || c == '\x7f' => {
+                // Three-digit decimal escape (`\000`) is unambiguous even when
+                // followed by ASCII digits, matching Lua's `string.format("%q")`.
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\{:03}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 #[cfg(test)]
@@ -155,6 +255,53 @@ mod tests {
     #[test]
     fn lua_string_escapes_quotes_backslashes_and_newlines() {
         assert_eq!(lua_string("a\"b\\c\nd"), "\"a\\\"b\\\\c\\nd\"");
+        assert_eq!(lua_string("nul\01\x1b"), "\"nul\\0001\\027\"");
+    }
+
+    #[test]
+    fn window_rules_emit_guarded_o_window_and_reject_injection() {
+        let valid = WindowRule {
+            id: "r1".into(),
+            enabled: true,
+            match_class: "^(mpv|vlc)$".into(),
+            match_title: "Picture \"in\" Picture\n".into(),
+            float: Some(true),
+            workspace: Some("3".into()),
+            opacity: Some("0.95 0.85".into()),
+            fullscreen: false,
+            pin: true,
+            center: true,
+            size: Some("900x600".into()),
+        };
+        let disabled = WindowRule {
+            id: "r2".into(),
+            enabled: false,
+            ..valid.clone()
+        };
+        let injected_ws = WindowRule {
+            id: "r3".into(),
+            enabled: true,
+            match_class: "foo".into(),
+            workspace: Some("3 }) os.execute(\"id\") --".into()),
+            ..WindowRule::default()
+        };
+        let injected_size = WindowRule {
+            id: "r4".into(),
+            enabled: true,
+            match_class: "foo".into(),
+            size: Some("100 100\" })".into()),
+            ..WindowRule::default()
+        };
+
+        let lua = write_window_rules_lua(&[valid, disabled, injected_ws, injected_size]);
+        assert!(lua.starts_with("if type(o) == \"table\" and type(o.window) == \"function\" then\n"));
+        assert!(lua.ends_with("\nend\n"));
+        assert!(lua.contains(
+            "  o.window({ class = \"^(mpv|vlc)$\", title = \"Picture \\\"in\\\" Picture\\n\" }, \
+             { float = true, workspace = \"3\", opacity = \"0.95 0.85\", pin = true, center = true, size = \"900 600\" })"
+        ), "got:\n{lua}");
+        assert!(!lua.contains("os.execute"));
+        assert_eq!(lua.matches("o.window(").count(), 1);
     }
 
     #[test]
