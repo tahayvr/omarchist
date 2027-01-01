@@ -4,7 +4,7 @@ outline: deep
 
 # Themes
 
-The **Themes** page (<kbd>Ctrl</kbd> + <kbd>1</kbd>) shows every theme on your system. **All themes** lists Omarchy's and yours; **Omarchist themes** lists only the ones made here. Type in the search box to find a theme by name. **Apply** switches your desktop to the theme. The <span class="icon-inline icon-inline-more" aria-hidden="true"></span> menu edits it, opens its folder, or deletes it.
+The **Themes** page (<kbd>Ctrl</kbd> + <kbd>1</kbd>) shows every theme on your system. **All themes** lists Omarchy's and yours; **Omarchist themes** lists only the ones made here. Type in the search box to find a theme by name. **Apply** switches your desktop to the theme. The <span class="icon-inline icon-inline-more" aria-hidden="true"></span> menu in the top right of each card lets you edit Omarchist themes, **Duplicate…** any theme into a new editable copy, open its folder, or delete it.
 
 <img src="/images/themes-light.webp" alt="Themes page" class="screenshot light-only">
 <img src="/images/themes-dark.webp" alt="Themes page" class="screenshot dark-only">
@@ -50,19 +50,20 @@ The copy icon <span class="icon-inline icon-inline-copy" aria-hidden="true"></sp
 
 ### Colors
 
-The **Colors** tab has five groups:
+The **Colors** tab opens with a **Live preview** of your palette (top bar pill, terminal output, selection, and generated app icons) alongside **WCAG AA/AAA contrast badges** for **Text** and **Selection**. Below it are six groups:
 
 | Group | Colors |
 | --- | --- |
 | **Primary colors** | Accent, and the selection's foreground and background |
 | **Normal colors** | Background, red, green, yellow, blue, magenta, cyan, and foreground: the eight terminal colors |
 | **Bright colors** | Muted (the terminal's bright black), the bright versions of the six hues, and the bright foreground, which is also the cursor |
+| **App icons** | Optional `icon_*` role colors (main, gradient end, mark, paper, body, edge, ink, shadow, contrast, red, orange) used by Omarchy's generated app icons |
 | **Shades** | Dark, darker, and lighter background, dark and light foreground, selection, orange, and brown |
 | **Boot splash** | The background, text, accent, and error colors of the boot splash, the login screen, and the shutdown screen |
 
-Each bright color sits under its normal one. You always set the first three groups.
+Normal and bright colors stay in 8 aligned columns so each bright color sits under its normal one; the remaining groups use up to 4 columns so multi-word labels never truncate beside their copy and reset buttons. You always set the first three groups.
 
-You can leave the **Shades** and **Boot splash** colors to Omarchy. Until you pick one, Omarchy works it out from your palette, and the value under the swatch says **auto**: the darker backgrounds are your background mixed with black, orange follows yellow, brown is a darker orange, and the boot splash uses your background, foreground, accent, and red. When you pick a color, it is yours and no longer follows the palette. The reset icon <span class="icon-inline icon-inline-rotate-ccw" aria-hidden="true"></span> next to it hands it back to Omarchy; its tooltip shows the value Omarchy uses.
+You can leave **App icons**, **Shades**, and **Boot splash** to Omarchy. Until you pick one, Omarchy works it out from your palette, and the value under the swatch says **auto**: the darker backgrounds are your background mixed with black, orange follows yellow, brown is a darker orange, and the boot splash uses your background, foreground, accent, and red. When you pick a color, it is yours and no longer follows the palette. The reset icon <span class="icon-inline icon-inline-rotate-ccw" aria-hidden="true"></span> next to it hands it back to Omarchy; its tooltip shows the value Omarchy uses.
 
 Next to each **Window borders** field, a color picker sets the border's first color; the field itself still takes a full Hyprland value, such as a gradient.
 
@@ -84,14 +85,14 @@ A still picture can also have two clips, shown under its file name on its card:
 | **Intro** | Film icon | Once, when the picture becomes your background. Any video format works. |
 | **Loop** | Loop icon | A video Omarchy loops for the picture. It must be an `.mp4` file, as in Omarchy's own themes. |
 
-Click a clip's button to add one. When the picture has the clip, the button is highlighted, and clicking it removes the clip. Removing a picture removes its intro and loop too.
+Click a clip's button to add one. When the picture has the clip, the button is highlighted, and clicking it removes the clip. Every card also has **↑ / ↓** reorder buttons, and still cards include **Extract palette** to rebuild the theme's colors from that wallpaper using perceptual Oklch extraction. Removing a picture removes its intro and loop too.
 
 ::: tip
 Intros play only while background intros are on (`omarchy theme bg intro enable` turns them on) and Hyprland's animations are on.
 :::
 
-::: warning
-Omarchist edits only the themes it created. Omarchy's own themes and themes you installed from elsewhere are listed, but you cannot open them in the Theme Designer. Create your own theme instead.
+::: info Editing stock or community themes
+Stock Omarchy themes and git-cloned community themes are read-only so updates never overwrite your changes. To customize one, open its <span class="icon-inline icon-inline-more" aria-hidden="true"></span> menu and choose **Duplicate…** to create an editable Omarchist copy.
 :::
 
 ## Install a theme from git

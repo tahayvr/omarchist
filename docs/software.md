@@ -4,13 +4,16 @@ outline: deep
 
 # Software
 
-The **Software** page (<kbd>Ctrl</kbd> + <kbd>5</kbd>) is a small app store for what Omarchy's **Install** and **Remove** menus offer: browsers, editors, terminals, AI apps and coding agents, command-line tools, services, development languages, and games. You see what is on your machine, what each app is, and install or remove it with one button.
+The **Software** page (<kbd>Ctrl</kbd> + <kbd>5</kbd>) is a small app store for what Omarchy's **Install** and **Remove** menus offer: browsers, editors, terminals, AI apps and coding agents, command-line tools, services, development languages, games, plus native **Web apps** and **TUI apps** management. You see what is on your machine, what each app is, and install or remove it with one button.
+
+<img src="/images/software-light.webp" alt="Software page" class="screenshot light-only">
+<img src="/images/software-dark.webp" alt="Software page" class="screenshot dark-only">
 
 The page reads Omarchy's own menu every time you open it, so it always offers exactly what your Omarchy version offers. After the menu's entries come [more apps](#more-apps) from Omarchy's package repository.
 
 ## Find something
 
-- The list on the left holds **All**, **Installed**, and one entry per category: **Browsers**, **Editors**, **Terminals**, **AI desktop apps**, **AI coding CLIs**, **CLI tools**, **Services**, **Development**, **Gaming**, **Dictation**, and **More apps**. Each shows how many entries it holds.
+- The list on the left holds **All**, **Installed**, **Web apps**, **TUI apps**, and one entry per category: **Browsers**, **Editors**, **Terminals**, **AI desktop apps**, **AI coding CLIs**, **CLI tools**, **Services**, **Development**, **Gaming**, **Dictation**, and **More apps**. Each shows how many entries it holds. The **Web apps** and **TUI apps** views include native creation and removal dialogs that write standard desktop launcher entries.
 - **All** and **Installed** show every category, each under its own heading. A category shows only its own software.
 - Type in the search box to filter. Names, descriptions, and category names all match, so `password` finds the password managers and `browser` shows every browser. The counts on the left follow the search, so you see where the matches are.
 - Above the grid you see how many entries the choice holds and how many of them are installed.

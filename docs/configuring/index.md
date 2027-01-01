@@ -20,6 +20,7 @@ The **Configuration** page (<kbd>Ctrl</kbd> + <kbd>2</kbd>) sets Hyprland option
 | **Groups** | Window grouping behaviour and the group bar. |
 | **Cursor** | Hiding, warping, and zooming the pointer. |
 | **Windows** | Focus, workspaces, moving focus, and keybind and drag behaviour. |
+| **Window Rules** | Visual rule builder for floating, opacity, size, workspace, and matching rules, plus a live running-window inspector to inspect open windows. |
 | **System** | Adaptive sync and direct scanout, HDR, display wake, the not-responding dialog, and XWayland. |
 
 ## Omarchy settings
@@ -34,7 +35,7 @@ Below the Hyprland pages, the list continues with Omarchy's own settings. These 
 | **Notifications** | Do not disturb and crash capture. |
 | **Default Apps** | The browser, terminal, editor, and dictation; only installed browsers, terminals, and editors are offered, and picking a dictation app installs it. |
 | **Fonts** | The monospace font and the text size for the shell, GTK apps, and terminals. |
-| **Displays** | The focused monitor's resolution, rotation, and scale, night light and its temperature, and the laptop display. |
+| **Displays** | Visual **Monitors** layout canvas, plus the focused monitor's resolution, rotation, and scale, night light and its temperature, and the laptop display. |
 | **Devices** | Touchpad, touchscreen, what the keyboard's top row sends (media keys or F1 to F12), and Bluetooth. |
 | **Network** | The Wi-Fi radio and band, the DNS provider, custom DNS servers, and the computer's name. |
 | **Security** | Fingerprint, FIDO2 key, passwordless sudo, passwordless login, Secure Boot, the SSH server and agent, and sudoless Docker each show whether they are set up and open Omarchy's terminal to set them up or remove them. **Git Identity** sets the name and email on your commits. |
@@ -62,7 +63,7 @@ The page leaves out Hyprland options that do nothing on Omarchy (the default wal
 
 ## How it works
 
-Omarchist keeps only the settings you changed, in `~/.config/omarchist/hyprland/state.json`, and writes them as `hl.config` calls into `~/.config/hypr/omarchist.lua`, which your `hyprland.lua` loads after Omarchy's defaults and your own files. The first time Omarchist runs, it adds one line, `require("hypr.omarchist")`, to your `hyprland.lua` after the line that loads Omarchy's autostart, so Hyprland loads that file. It never changes anything else in your own config files.
+Omarchist keeps only the settings you changed, in `~/.config/omarchist/hyprland/state.json`, and writes them as `hl.config` calls into `~/.config/hypr/omarchist.lua`, which your `hyprland.lua` loads after Omarchy's defaults and toggles. The first time Omarchist runs, it ensures `require("hypr.omarchist")` appears in your `hyprland.lua` **after** `require("default.hypr.toggles")`, so Omarchy defaults and toggles form the baseline while your explicit Omarchist overrides always take precedence. It never changes anything else in your own config files.
 
 To know what a setting goes back to, Omarchist evaluates your `hyprland.lua` with a stub of Hyprland's `hl` API and records every `hl.config` call except its own file, the same way the Keybinds page reads your keybinds. This needs the `lua` interpreter, which Omarchy installs.
 

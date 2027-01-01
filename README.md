@@ -27,7 +27,7 @@ Docs: [omarchist.com](https://omarchist.com/)
 
 ### Theme Designer
 
-Create a theme from scratch or from an image. Omarchist writes `colors.toml`; Omarchy generates your terminals, borders, bar, and editor themes from it.
+Create a theme from scratch or from an image using perceptual Oklch extraction, preview contrast live with WCAG AA/AAA badges, or duplicate any stock/community theme into an editable copy. Omarchist writes `colors.toml`; Omarchy generates your terminals, borders, shell bar, and editor themes from it.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/designer-colors-dark.webp">
@@ -36,7 +36,7 @@ Create a theme from scratch or from an image. Omarchist writes `colors.toml`; Om
 
 ### Configuration
 
-Gaps, borders, blur, keyboard, mouse, and touchpad, applied as you change them. Omarchist writes its values to `~/.config/hypr/omarchist.lua` and only adds the one line to your `hyprland.lua` that loads it.
+Gaps, borders, blur, keyboard, mouse, touchpad, visual **Monitors** layout, and **Window Rules**, applied as you change them. Omarchist writes its values to `~/.config/hypr/omarchist.lua` and ensures `require("hypr.omarchist")` loads after `require("default.hypr.toggles")` in `hyprland.lua` so your overrides always take precedence over Omarchy defaults.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/config-dark.webp">
@@ -45,7 +45,7 @@ Gaps, borders, blur, keyboard, mouse, and touchpad, applied as you change them. 
 
 ### Keybinds
 
-Search and change every Hyprland keybind on your system. Record a combination the way you would in an editor, or type it in Omarchy's syntax for keys the compositor keeps to itself. Your `bindings.lua` is never touched.
+Search and change every Hyprland keybind on your system, explore the interactive **Keyboard map**, or bind unbound Omarchy 4.6 actions. Record a combination the way you would in an editor, or type it in Omarchy's syntax for keys the compositor keeps to itself. Your `bindings.lua` is never touched.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/keybind-dialog-dark.webp">

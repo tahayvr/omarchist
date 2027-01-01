@@ -23,7 +23,9 @@ A warning icon marks keys shared by more than one bind; Hyprland runs all of the
 
 ## Searching
 
-Type to match descriptions, commands, or keys (`super k`, `screenshot`). Press the keyboard button or <kbd>Ctrl</kbd> + <kbd>K</kbd> to search by pressing keys instead. The filters (<kbd>Alt</kbd> + <kbd>1</kbd> … <kbd>5</kbd>) narrow the list to modified binds, conflicts, Omarchy's defaults, or your own.
+Type to match descriptions, commands, or keys (`super k`, `screenshot`). Press the keyboard button or <kbd>Ctrl</kbd> + <kbd>K</kbd> to search by pressing keys instead. The filters in the strip below the toolbar (<kbd>Alt</kbd> + <kbd>1</kbd> … <kbd>6</kbd>) narrow the list to **All**, **Modified**, **Conflicts**, **Omarchy**, **Mine**, or **Unbound** (Omarchy 4.6 actions and flows that are not currently bound).
+
+Toggle **Keyboard** at the top right of the toolbar to switch between the table and the interactive **Keyboard map**, where you can hold modifier buttons and click any keycap to inspect, edit, or bind that chord.
 
 ## Changing a keybind
 
@@ -65,7 +67,7 @@ The **Action** section builds the command for you; the line under it shows exact
 
 ## How it works
 
-Omarchy declares binds in Lua, so Omarchist reads your `hyprland.lua` the same way Omarchy's keybinding menu does and records every bind. Your changes are saved to `~/.config/omarchist/hyprland/keybinds.json` and written as `hl.unbind` and `hl.bind` calls into `~/.config/hypr/omarchist.lua`, which loads after your `bindings.lua`. Hyprland reloads immediately, and your own files are never edited.
+Omarchy declares binds in Lua, so Omarchist reads your `hyprland.lua` the same way Omarchy's keybinding menu does and records every bind. Your changes are saved to `~/.config/omarchist/hyprland/keybinds.json` and written as `hl.unbind` and `hl.bind` calls into `~/.config/hypr/omarchist.lua`, which loads after your `bindings.lua`. Built-in Omarchy 4.6 actions emit zero-fork `hl.dsp.global("omarchy:...")` and `o.workspaces.*` dispatchers. Hyprland reloads immediately, and your own files are never edited.
 
 While recording, Omarchist switches Hyprland into an empty submap so your shortcuts do not fire, and switches back when recording ends. An input method such as fcitx5 keeps its own hotkeys, so type those combinations instead of pressing them. If Omarchist is killed mid-recording and your shortcuts stop responding, press <kbd>Super</kbd> + <kbd>Shift</kbd> + <kbd>Escape</kbd> (the one shortcut the recording submap keeps), start Omarchist again (every launch leaves the submap), or run:
 

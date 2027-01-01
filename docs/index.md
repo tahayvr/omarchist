@@ -5,11 +5,13 @@ Omarchist is a desktop app for [Omarchy](https://omarchy.org/) Linux. Design the
 
 ## Features
 
-- **[Themes](/theming/)**: design a theme from scratch or from an image. Omarchist writes `colors.toml`; Omarchy generates the rest.
-- **[Configuration](/configuring/)**: gaps, borders, blur, keyboard, mouse, and touchpad, applied as you change them.
-- **[Keybinds](/configuring/keybinds)**: search and change every Hyprland keybind, recording keys the way an editor does.
+- **[Dashboard](/dashboard)**: live system gauges, CPU/memory sparklines, active theme swatches, quick settings, pinned flows, and health alerts.
+- **[Themes](/theming/)**: design a theme from scratch or from an image, preview contrast live, or duplicate any stock/community theme. Omarchist writes `colors.toml`; Omarchy generates the rest.
+- **[Configuration](/configuring/)**: gaps, borders, blur, keyboard, mouse, touchpad, visual **Monitors** layout, and **Window Rules**, applied as overrides after Omarchy's defaults and toggles.
+- **[Keybinds](/configuring/keybinds)**: search, filter (including unbound Omarchy 4.6 actions), inspect the interactive **Keyboard map**, and record shortcuts.
 - **[Flows](/flows/)**: chain actions like Shortcuts on a Mac and run them from a keybind, the app launcher, at startup, or the command line. Let [automations](/flows/automations) start them, and find more in the [Catalog](/flows/catalog).
-- **[Keyboard first](/keyboard)**: every page and dialog works without a mouse.
+- **[Software](/software)**: install and remove Omarchy apps, packages, **Web apps**, and **TUI apps**.
+- **[Keyboard first](/keyboard)**: every page and dialog works without a mouse, with the **Omnibox** (<kbd>Ctrl</kbd> + <kbd>K</kbd>) one shortcut away.
 
 ## Installation
 

@@ -15,6 +15,7 @@ Everything in Omarchist works from the keyboard. <kbd>Ctrl</kbd> + <kbd>/</kbd> 
 
 | Keys | Action |
 | --- | --- |
+| <kbd>Ctrl</kbd> + <kbd>0</kbd> | Dashboard |
 | <kbd>Ctrl</kbd> + <kbd>1</kbd> … <kbd>5</kbd> | Themes, Configuration, Keybinds, Flows, Software |
 | <kbd>Ctrl</kbd> + <kbd>,</kbd> | Settings |
 | <kbd>Ctrl</kbd> + <kbd>N</kbd> | Create a new theme |
@@ -22,7 +23,7 @@ Everything in Omarchist works from the keyboard. <kbd>Ctrl</kbd> + <kbd>/</kbd> 
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>R</kbd> | Re-apply the current Omarchy theme |
 | <kbd>Ctrl</kbd> + <kbd>B</kbd> | Show or hide the sidebar |
 | <kbd>Ctrl</kbd> + <kbd>/</kbd>, or <kbd>?</kbd> in a list | Keyboard shortcuts |
-| <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> or <kbd>Ctrl</kbd> + <kbd>P</kbd> | Command palette |
+| <kbd>Ctrl</kbd> + <kbd>K</kbd>, <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd>, or <kbd>Ctrl</kbd> + <kbd>P</kbd> | Omnibox / Command palette |
 | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>L</kbd> / <kbd>D</kbd> | Light or dark look |
 | <kbd>Ctrl</kbd> + <kbd>Q</kbd> | Quit |
 
@@ -52,7 +53,7 @@ In the Theme Designer, <kbd>Ctrl</kbd> + <kbd>PgUp</kbd> / <kbd>PgDn</kbd> or <k
 | <kbd>Ctrl</kbd> + <kbd>F</kbd>, or <kbd>/</kbd> from the table | Search |
 | <kbd>Ctrl</kbd> + <kbd>K</kbd> | Search by pressing keys |
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>N</kbd> | Add a keybind |
-| <kbd>Alt</kbd> + <kbd>1</kbd> … <kbd>5</kbd> | All, Modified, Conflicts, Omarchy, Mine |
+| <kbd>Alt</kbd> + <kbd>1</kbd> … <kbd>6</kbd> | All, Modified, Conflicts, Omarchy, Mine, Unbound |
 | <kbd>↓</kbd> from the search box | Go to the table |
 | <kbd>Escape</kbd> in the search box | Clear the search, then go to the table |
 | <kbd>←</kbd> / <kbd>→</kbd> on the filters | Previous or next filter |
